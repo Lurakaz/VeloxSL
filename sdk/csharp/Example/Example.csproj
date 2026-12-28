@@ -1,0 +1,7 @@
+<Project Sdk="Patina/1.6.0">
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+    <Authors>rust-sl</Authors>
+    <Description>Shows what plugins can do</Description>
+  </PropertyGroup>
+</Project>

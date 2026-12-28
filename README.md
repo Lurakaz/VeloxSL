@@ -3,11 +3,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/rustsl-labs/rust-sl/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/rustsl-labs/rust-sl?style=flat-square&color=E8622C"></a>
-  <a href="https://github.com/rustsl-labs/rust-sl/actions/workflows/release.yml"><img alt="Release build" src="https://img.shields.io/github/actions/workflow/status/rustsl-labs/rust-sl/release.yml?style=flat-square&label=build"></a>
-  <a href="LICENSE"><img alt="License: CC BY-NC-SA 4.0" src="https://img.shields.io/badge/license-CC%20BY--NC--SA%204.0-2B2F36?style=flat-square"></a>
-  <img alt="SCP:SL 15.0" src="https://img.shields.io/badge/SCP%3ASL-15.0-2B2F36?style=flat-square">
-  <img alt="Made in Brazil" src="https://img.shields.io/badge/made%20in-Brazil%20%F0%9F%87%A7%F0%9F%87%B7-009C3B?style=flat-square&labelColor=FFDF00">
+  <a href="https://github.com/rustsl-labs/rust-sl/releases/latest"><img alt="Latest release" src="assets/badges/release.svg"></a>
+  <a href="https://github.com/rustsl-labs/rust-sl/actions/workflows/release.yml"><img alt="Release build" src="https://github.com/rustsl-labs/rust-sl/actions/workflows/release.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: CC BY-NC-SA 4.0" src="assets/badges/license.svg"></a>
+  <img alt="SCP:SL 15.0" src="assets/badges/scpsl.svg">
+  <img alt="Made in Brazil" src="assets/badges/made-in-brazil.svg">
 </p>
 
 # rust-sl: an SCP: Secret Laboratory server in Rust
@@ -36,6 +36,7 @@ the memory and starts in under a second. [Full benchmark →](#performance)
 ## Contents
 
 - [Quick start](#quick-start)
+- [Public server list](#public-server-list)
 - [Plugins](#plugins)
 - [Status](#status)
 - [Performance](#performance)
@@ -86,10 +87,31 @@ Run `overseer --help` for the options. Arguments after `--` go to `sl-server` un
 Logging goes through `tracing`. For example, `RUST_LOG=info,fpc=debug` also logs why position
 updates were rejected or corrected.
 
+## Public server list
+
+A rust-sl server can be on the public server list, with the same commands as the official one.
+Northwood decides who gets on it, so your server has to follow
+[their rules](https://scpslgame.com/CSG.pdf) and be reachable from the internet.
+
+1. Set `contact_email` in `config_gameplay.txt` and restart the server.
+2. Type `!verify static` in its console, or `!verify dynamic` if your IP address changes.
+3. After a few minutes the console shows a link. Open it and accept Northwood's rules. The link
+   contains your token, so don't share it.
+
+The verification counts for your IP address, not for one port. Keep a copy of `verkey.txt`: if you
+lose it, only Northwood can give you a new one.
+
+rust-sl always tells the list that it is a modded server. Try yours with some players first:
+Northwood can take a server off the list if people can't play on it.
+
+> [!IMPORTANT]
+> Is your server verified already? rust-sl uses the same `verkey.txt` as the official server, so it
+> is on the list as soon as it starts. `!private` hides it and `!public` shows it again.
+
 ## Plugins
 
-Plugins are native libraries written in Rust. They run inside the server, without .NET, and use
-safe code only:
+Plugins are made with **Patina**, the plugin API of rust-sl, in Rust or in C# (experimental). The
+server needs no .NET for either. In Rust they are native libraries that run inside the server and use safe code only:
 
 ```rust
 fn enable(config: Config, hooks: &mut Hooks<Self>) -> Result<Self> {
@@ -106,14 +128,36 @@ fn enable(config: Config, hooks: &mut Hooks<Self>) -> Result<Self> {
 }
 ```
 
-The API has about 300 events, most of which can be cancelled or changed, and functions for players,
+In C# they are compiled to WebAssembly, so one file runs on Windows and Linux and a plugin that
+crashes does not take the server with it:
+
+```csharp
+public class Lights : Plugin
+{
+    public override void OnEnable()
+    {
+        Events.PlayerHurting += e =>
+        {
+            if (e.Player.Role == RoleTypeId.Tutorial) e.Cancel();
+        };
+        Commands.Add(new Command("lights") { Permission = "lights.use" }, _ =>
+        {
+            Map.BlackOut(null, 10);
+            return "Lights out.";
+        });
+    }
+}
+```
+
+Patina has about 300 events, most of which can be cancelled or changed, and functions for players,
 items, doors, lifts, rooms, toys, the round, the warhead, C.A.S.S.I.E., respawn waves, SCP-914 and
 more. Plugins get commands with permissions, settings files, timers, background tasks and entries in
-the settings menu of the players. Drop the library in `RustSL/plugins/<port>` and restart, or use
+the settings menu of the players. Drop the file in `RustSL/plugins/<port>` and restart, or use
 `plugins reload`.
 
-[`docs/PLUGINS.md`](docs/PLUGINS.md) explains how to install and write them, and
-[`plugins/example`](plugins/example/src/lib.rs) is a complete one.
+[`docs/PLUGINS.md`](docs/PLUGINS.md) explains how to install plugins and how to write them in Rust,
+and [`docs/PLUGINS-CSHARP.md`](docs/PLUGINS-CSHARP.md) how to do it in C#. There is a complete
+example [in Rust](plugins/example/src/lib.rs) and the same one [in C#](sdk/csharp/Example/Example.cs).
 
 ## Status
 
@@ -125,7 +169,7 @@ under [Known limitations](#known-limitations), and the per-subsystem details are
 |---|---|
 | Networking | LiteNetLib (6 channels, fragmentation, A2S), Mirror runtime, central auth, preauth |
 | Players | connection, bans, mutes, whitelist, reserved slots, Remote Admin, dummies, admin toys |
-| Operation | server console, Query server, server logs, round metrics, UPnP port forwarding, native plugins |
+| Operation | server console, Query server, server logs, round metrics, UPnP port forwarding, public server list, plugins in Rust and C# |
 | World | map generation, doors that crush, lifts, SCP-914, lockers, lighting, generators, intercom, phones, CASSIE, tesla gates, pocket dimension, warhead, decontamination |
 | Gameplay | all roles and damage handlers, first-person movement, ragdolls, respawn waves |
 | SCPs | 049, 049-2, 079, 096, 106, 173, 939, 953, 1507, 3114 |
@@ -227,8 +271,9 @@ python3 tools/bench/report.py results
 | [`sl-physics`](crates/sl-physics) | PhysX 4.1 scene for capsules, queries, ragdolls and pickups | Unity physics |
 | [`sl-game`](crates/sl-game) | Everything else: players, permissions, map, roles, movement, items, SCPs | `Northwood.SCPSL` |
 | [`sl-server`](crates/sl-server) | The binary: arguments, startup sequence, main loop, shutdown | `ServerStatic`, `CustomNetworkManager` |
-| [`sl-plugin`](crates/sl-plugin) | What plugins are written with: events, handles, commands, timers | `LabApi` |
-| [`sl-plugins`](crates/sl-plugins) | Loads the plugin libraries and runs their handlers | `LabApi.Loader` |
+| [`sl-plugin`](crates/sl-plugin) | Patina, the plugin API: events, handles, commands, timers | `LabApi` |
+| [`sl-plugins`](crates/sl-plugins) | Loads the plugins, native and in WebAssembly, and runs their handlers | `LabApi.Loader` |
+| [`sl-csharp`](crates/sl-csharp) | Writes the C# side of Patina, whose SDK is in [`sdk/csharp`](sdk/csharp) | |
 
 The project follows four rules:
 - **Wire compatibility is exact.** Message IDs, field order, dirty masks, channels and timings
@@ -276,11 +321,8 @@ The file formats are described in [`data/README.md`](data/README.md).
 
 ## Known limitations
 
-- **No public server list.** The public source does not include public server list
-  registration or verification, and `!verify` and the other `!` central commands answer that the
-  feature isn't included. It stays out until Northwood approves it.
 - **LabAPI and EXILED plugins don't load.** They are .NET assemblies made for the official
-  server. rust-sl has its own [plugin API](#plugins) for Rust.
+  server. rust-sl has its own plugin API, [Patina](#plugins), for Rust and C#.
 - **Look-at and hand IK** on hitboxes use an in-house solver, because Unity's is closed source.
 - **PhysX version.** rust-sl builds PhysX 4.1.1 and the game uses 4.1.2. Of 9 million recorded
   moves all over the map, 0.05% end more than a centimeter from where the original server puts them.
@@ -293,6 +335,7 @@ with the steps to reproduce it.
 ## Special thanks
 
 - **[Unbistrackted](https://github.com/Unbistrackted)** - For giving me the original idea of rewriting SL Server Code in Rust.
+- **[NotZer0Two](https://github.com/NotZer0Two)** - For the idea of supporting plugins in C# through WebAssembly.
 - **Hubert Moszka** - For creating SCP:SL.
 
 ## License
@@ -302,9 +345,9 @@ licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4
 modify and share it for non-commercial purposes with attribution, and derivatives must use the
 same license. See [`LICENSE`](LICENSE).
 
-The plugin API in [`crates/sl-plugin`](crates/sl-plugin) and the example in
-[`plugins/example`](plugins/example) are under [0BSD](crates/sl-plugin/LICENSE) instead, which asks
-for nothing, not even credit. [`vendor/physx-sys`](vendor/physx-sys) keeps its own licenses, which are
+Patina in [`crates/sl-plugin`](crates/sl-plugin), its C# SDK in [`sdk`](sdk) and the example
+in [`plugins/example`](plugins/example) are under [0BSD](crates/sl-plugin/LICENSE) instead, which
+asks for nothing, not even credit. [`vendor/physx-sys`](vendor/physx-sys) keeps its own licenses, which are
 in its folder.
 
 Neither license covers what comes from the game:
