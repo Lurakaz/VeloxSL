@@ -24,7 +24,7 @@ const ENGAGED: u8 = 16;
 // sharedassets2 variants of the room.
 pub(super) const GATES: [&str; 3] = ["079_FIRST", "079_SECOND", "079_ARMORY"];
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 pub(super) struct Settings {
     permission: u16,
     denied: f32,
@@ -46,7 +46,7 @@ pub(super) struct Controller {
     net: u32,
     component: usize,
     points: Vec<(u8, Vec3)>,
-    config: &'static Settings,
+    config: Settings,
     emergency: Option<&'static Emergency>,
     flags: u8,
     last_activator: Footprint,
@@ -138,7 +138,7 @@ impl World {
         part: &'static Part,
         spawn: &Spawn,
     ) {
-        let config = part.generator.as_ref().unwrap();
+        let config = *part.generator.as_ref().unwrap();
         let data = self.get::<Generator>(net, component).unwrap();
         let dropdown = if part.emergency.is_some() {
             0.
@@ -220,6 +220,12 @@ impl World {
                 } else {
                     allowed!(self, srv, PlayerClosingGenerator { player: by, generator })
                 };
+                // PlayDeniedAnimation, whatever else happens.
+                if self.lab_answer() == Some(true) {
+                    let (flags, _) = self.facility_permissions(player);
+                    let component = self.layout.generators[i].component as u8;
+                    srv.send_rpc(net, component, function_hash(DENIED), &flags.to_le_bytes(), RELIABLE, true);
+                }
                 if !allowed {
                     return true;
                 }
@@ -304,6 +310,10 @@ impl World {
         true
     }
 
+    /// The object and component of every generator, by its number.
+    pub(crate) fn generator_views(&self) -> Vec<(u32, u8)> {
+        self.layout.generators.iter().map(|g| (g.net, g.component as u8)).collect()
+    }
     pub(crate) fn generator_count(&self) -> usize {
         self.layout.generators.len()
     }
@@ -317,6 +327,43 @@ impl World {
             activating: on(ACTIVATING),
             engaged: on(ENGAGED),
             left: if on(ENGAGED) { 0. } else { (g.total - g.current).max(0.) },
+        }
+    }
+    /// What plugins for LabAPI see of a generator and can change with [`Self::set_generator_value`].
+    pub(crate) fn generator_values(&self, i: usize) -> [f64; 6] {
+        let g = &self.layout.generators[i];
+        let left = f64::from((g.total - g.current).max(0.));
+        [g.flags.into(), left, g.total.into(), g.dropdown.into(), g.config.permission.into(), g.config.lever_delay.into()]
+    }
+    pub(crate) fn set_generator_value(&mut self, srv: &Server, i: usize, field: u8, value: f64) {
+        match field {
+            0 => {
+                let flags = value as u8;
+                if flags & ENGAGED != 0 && !self.generator(i).engaged {
+                    return self.finish_generator(i);
+                }
+                if flags & ENGAGED == 0 && self.generator(i).engaged {
+                    let g = &mut self.layout.generators[i];
+                    (g.flags, g.current) = (flags, 0.);
+                    self.sync_generator(i, None);
+                    return;
+                }
+                self.change_generator(srv, i, |s| {
+                    (s.unlocked, s.open, s.activating) = (flags & UNLOCKED != 0, flags & OPEN != 0, flags & ACTIVATING != 0);
+                });
+            }
+            1 => self.change_generator(srv, i, |s| s.left = value as f32),
+            _ => {
+                let g = &mut self.layout.generators[i];
+                match field {
+                    2 => g.total = value as f32,
+                    3 => g.dropdown = value as f32,
+                    4 => g.config.permission = value as u16,
+                    5 => g.config.lever_delay = value as f32,
+                    _ => return,
+                }
+                self.sync_generator(i, None);
+            }
         }
     }
     /// Changes the state of a generator without anybody at its panel.
@@ -422,7 +469,7 @@ impl World {
             }
             let computer = self.has_computer();
             let activator = self.layout.generators[i].last_activator.clone();
-            self.generator_objective(srv, &activator, computer);
+            self.generator_objective(srv, i, &activator, computer);
             // Scp079Recontainer.RefreshAmount reacts to Scp079Generator engagement.
             if self.layout.generators[i].emergency.is_some() {
                 self.engage_emergency(srv, i);

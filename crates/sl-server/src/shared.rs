@@ -3,7 +3,8 @@ use crate::idle::IdleMode;
 use parking_lot::{Mutex, RwLock};
 use sl_auth::bans::{BanHandler, BanType};
 use sl_auth::preauth::{BanDetails, PreauthEvent, PreauthHooks, PluginVerdict, SharedPreauth};
-use sl_auth::rejection::RejectionReason;
+use sl_auth::rejection::{PreauthFlags, RejectionReason};
+use sl_game::{Applicant, Welcome};
 use sl_netlib::data::NetDataWriter;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -13,13 +14,10 @@ use std::time::Duration;
 /// How long the game may take to answer for its plugins.
 const PLUGIN_ANSWER: Duration = Duration::from_secs(5);
 
-/// Somebody who may join unless a plugin objects.
-pub struct Applicant {
-    pub user_id: String,
-    pub ip: String,
-    pub country: String,
-    /// Gets the reason if a plugin objects.
-    pub answer: mpsc::Sender<Result<(), String>>,
+/// Somebody who waits for the plugins to say whether he may join.
+pub struct Waiting {
+    pub who: Applicant,
+    pub answer: mpsc::Sender<Welcome>,
 }
 
 pub struct Shared {
@@ -37,7 +35,7 @@ pub struct Shared {
     pub preauth: Arc<SharedPreauth>,
     /// Whether a plugin wants a say in who joins.
     pub plugins_ask: AtomicBool,
-    pub applicants: Mutex<Vec<Applicant>>,
+    pub applicants: Mutex<Vec<Waiting>>,
     /// ServerLogs lines of the transport, and whether each is an AuthRateLimit.
     pub network_logs: Mutex<Vec<(String, bool)>>,
     pub bans: std::sync::OnceLock<BanHandler>,
@@ -46,6 +44,8 @@ pub struct Shared {
     /// `WhiteList.Users` + `WhiteList.WhitelistEnabled`.
     pub whitelist: RwLock<HashSet<String>>,
     pub whitelist_enabled: AtomicBool,
+    /// Whether plugins let in people who are not on it.
+    pub whitelist_asks: AtomicBool,
     /// `ReservedSlot.Users`.
     pub reserved_slots: RwLock<HashSet<String>>,
     /// `PlayerAuthenticationManager.OnlineMode`.
@@ -73,6 +73,7 @@ impl Shared {
             mute_path: RwLock::default(),
             whitelist: RwLock::new(HashSet::new()),
             whitelist_enabled: AtomicBool::new(false),
+            whitelist_asks: AtomicBool::new(false),
             reserved_slots: RwLock::new(HashSet::new()),
             online_mode: AtomicBool::new(true),
             ban_team_slots: AtomicBool::new(false),
@@ -94,6 +95,12 @@ impl sl_game::Moderation for Shared {
     }
     fn bans(&self) -> Option<&BanHandler> {
         self.bans.get()
+    }
+    fn set_lists(&self, whitelist: Vec<String>, reserved: Vec<String>, on: bool, asked: bool) {
+        *self.whitelist.write() = whitelist.into_iter().collect();
+        *self.reserved_slots.write() = reserved.into_iter().collect();
+        self.whitelist_enabled.store(on, Ordering::Relaxed);
+        self.whitelist_asks.store(asked, Ordering::Relaxed);
     }
     fn set_muted(&self, user: &str, intercom: bool, mute: bool) -> std::io::Result<()> {
         let key = if intercom { format!("ICOM-{user}") } else { user.to_owned() };
@@ -126,6 +133,12 @@ impl sl_game::Moderation for Shared {
     }
 }
 
+impl Shared {
+    fn on_whitelist(&self, user_id: &str) -> bool {
+        !self.whitelist_enabled.load(Ordering::Relaxed) || self.whitelist.read().contains(user_id)
+    }
+}
+
 /// RejectionReason.Custom with its text, cut to what a packet can hold.
 fn custom_rejection(reason: &str) -> Vec<u8> {
     let mut end = reason.len().min(400);
@@ -147,7 +160,8 @@ impl PreauthHooks for Hooks {
         (user_id.and_then(|id| bans.query(BanType::UserId, id)), bans.query(BanType::Ip, ip))
     }
     fn is_whitelisted(&self, user_id: &str) -> bool {
-        !self.0.whitelist_enabled.load(Ordering::Relaxed) || self.is_on_whitelist(user_id)
+        // If plugins have a say, they get it in `on_preauthenticating`.
+        self.0.on_whitelist(user_id) || self.0.whitelist_asks.load(Ordering::Relaxed) && self.0.plugins_ask.load(Ordering::Relaxed)
     }
     fn is_on_whitelist(&self, user_id: &str) -> bool {
         self.0.whitelist.read().contains(user_id)
@@ -180,17 +194,30 @@ impl PreauthHooks for Hooks {
         self.0.network_logs.lock().push((entry.0.into(), entry.1));
     }
     fn on_preauthenticating(&self, e: &PreauthEvent) -> PluginVerdict {
-        let verdict = PluginVerdict::Allow { can_join: e.can_join };
-        if !e.can_join || !self.0.plugins_ask.load(Ordering::Relaxed) {
-            return verdict;
+        if !self.0.plugins_ask.load(Ordering::Relaxed) {
+            return PluginVerdict::Allow { can_join: e.can_join };
         }
         // The plugins run in the game loop, which looks once per frame.
         let (answer, answered) = mpsc::channel();
-        let (user_id, ip, country) = (e.user_id.into(), e.ip.into(), e.region.into());
-        self.0.applicants.lock().push(Applicant { user_id, ip, country, answer });
+        let who = Applicant {
+            user_id: e.user_id.into(),
+            ip: e.ip.into(),
+            country: e.region.into(),
+            fits: e.can_join,
+            listed: self.0.on_whitelist(e.user_id) || e.flags.has(PreauthFlags::IGNORE_WHITELIST) && self.server_verified(),
+            expiration: e.expiration,
+            flags: e.flags.0,
+            signature: e.signature.unwrap_or_default().into(),
+            address: e.addr.to_string(),
+            data: e.data.into(),
+            position: e.read_position as u32,
+        };
+        self.0.applicants.lock().push(Waiting { who, answer });
         match tokio::task::block_in_place(|| answered.recv_timeout(PLUGIN_ANSWER)) {
-            Ok(Ok(())) => verdict,
-            Ok(Err(reason)) => PluginVerdict::Deny { custom_reject: Some(custom_rejection(&reason)), force: false },
+            Ok(Welcome::Yes) => PluginVerdict::Allow { can_join: true },
+            Ok(Welcome::Full) => PluginVerdict::Allow { can_join: false },
+            Ok(Welcome::No(reason)) => PluginVerdict::Deny { custom_reject: Some(custom_rejection(&reason)), force: false },
+            Ok(Welcome::Refused { data, at_once }) => PluginVerdict::Deny { custom_reject: Some(data), force: at_once },
             Err(_) => {
                 tracing::warn!("The plugins did not say in time whether {} may join.", e.user_id);
                 PluginVerdict::Deny { custom_reject: None, force: true }
@@ -231,26 +258,28 @@ async fn plugins_have_a_say_in_who_joins() {
             signature: None,
             addr: "192.0.2.1:5000".parse().unwrap(),
             read_position: 0,
+            data: &[],
         })
     };
     assert!(matches!(ask(&shared, "1@steam", true), PluginVerdict::Allow { can_join: true }));
     shared.plugins_ask.store(true, Ordering::Relaxed);
-    assert!(matches!(ask(&shared, "1@steam", false), PluginVerdict::Allow { can_join: false }));
 
     let game = shared.clone();
     let thread = std::thread::spawn(move || {
         let mut seen = Vec::new();
-        while seen.len() < 2 {
-            for a in std::mem::take(&mut *game.applicants.lock()) {
-                let verdict = if a.user_id == "1@steam" { Ok(()) } else { Err("é".repeat(300)) };
-                a.answer.send(verdict).unwrap();
-                seen.push((a.user_id, a.ip, a.country));
+        while seen.len() < 3 {
+            for Waiting { who, answer } in std::mem::take(&mut *game.applicants.lock()) {
+                let full = if who.fits { Welcome::Yes } else { Welcome::Full };
+                answer.send(if who.user_id == "1@steam" { full } else { Welcome::No("é".repeat(300)) }).unwrap();
+                seen.push((who.user_id, who.ip, who.country));
             }
             std::thread::yield_now();
         }
         seen
     });
-    let (first, second) = tokio::spawn(async move { (ask(&shared, "1@steam", true), ask(&shared, "2@steam", true)) }).await.unwrap();
+    let ask = move |user, fits| ask(&shared, user, fits);
+    let (first, second, full) = tokio::spawn(async move { (ask("1@steam", true), ask("2@steam", true), ask("1@steam", false)) }).await.unwrap();
+    assert!(matches!(full, PluginVerdict::Allow { can_join: false }));
     assert!(matches!(first, PluginVerdict::Allow { can_join: true }));
     let PluginVerdict::Deny { custom_reject: Some(data), force: false } = second else { panic!() };
     assert_eq!((data[0], data.len()), (10, 3 + 400));

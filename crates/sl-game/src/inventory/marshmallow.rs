@@ -189,14 +189,14 @@ impl World {
 
     /// MarshmallowItem.ServerAttack: the player the client reported, or glass.
     fn marshmallow_attack(&mut self, srv: &mut Server, id: u32, serial: u16, attack: &Melee) {
-        let Some(role) = self.current_role(id).map(|r| r.role) else {
+        let Some(team) = self.team_of(id) else {
             return;
         };
         let evil = self.evil_marshmallow(id);
         let target = attack.reported().filter(|&t| {
-            let victim = self.current_role(t).map(|r| r.role);
             t != id
-                && victim.is_some_and(|v| evil || self.role_damageable(role, v))
+                && self.current_role(t).is_some()
+                && (evil || self.may_hurt(team, t))
                 && attack.score(self, srv, t, OFFSET, RADIUS).is_some()
         });
         let mut hit = false;

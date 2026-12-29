@@ -80,6 +80,16 @@ impl Gun {
     pub(super) fn live(&self) -> i32 {
         self.chambers.iter().filter(|&&s| s == LIVE).count() as i32
     }
+    /// What is in the chambers, two bits for each of them.
+    pub(in crate::inventory) fn chamber_states(&self) -> u32 {
+        self.chambers.iter().rev().fold(0, |bits, s| bits << 2 | u32::from(s & 3))
+    }
+    pub(super) fn set_chambers(&mut self, max: usize, states: u32) {
+        self.cached = self.cached.max(max as u8);
+        for (i, chamber) in self.chambers[..max].iter_mut().enumerate() {
+            *chamber = ((states >> (2 * i)) & 3).min(2) as u8;
+        }
+    }
     /// CylinderAmmoModule.ServerPrepareNewChambers.
     pub(super) fn fill_cylinder(&mut self, max: i32) {
         self.cached = self.cached.max(max as u8);
@@ -226,6 +236,7 @@ impl Equipped {
         }
         c.others(DOUBLE, &[3]);
         c.tell_shot();
+        c.trigger_shot(std::iter::once(0), 0);
         let clips = &c.def.audio.as_ref().unwrap().shots[0].3;
         c.play_gunshot(clips[(c.param(15) as usize).min(clips.len() - 1)]);
         if c.consumes() {
@@ -237,9 +248,13 @@ impl Equipped {
     }
 
     /// RevolverRouletteModule.ServerTrySpin and its RPC.
-    pub(super) fn spin(&mut self, c: &mut Ctx) {
-        if self.busy(c, "").is_some() {
-            return;
+    pub(super) fn spin(&mut self, c: &mut Ctx) -> bool {
+        if c.def.index("RevolverRouletteModule").is_none() || self.busy(c, "").is_some() {
+            return false;
+        }
+        let (player, item, _) = c.handles();
+        if lab_ask!(c.world, c.srv, RevolverSpinning { player, item }).is_none() {
+            return false;
         }
         c.send("RevolverRouletteModule", &[]);
         self.double.spinning = true;
@@ -248,5 +263,6 @@ impl Equipped {
         } else {
             self.anim.trigger("Roulette");
         }
+        true
     }
 }

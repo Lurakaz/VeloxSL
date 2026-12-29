@@ -240,6 +240,38 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[tokio::test]
+    async fn a_dummy_shoots_again_after_a_reload_a_plugin_started() {
+        let kind = ItemType::GunCrossvec;
+        let mut l = Lobby::new(1, Default::default()).await;
+        let n = l.world.spawn_dummy(&mut l.server, "Dummy").unwrap();
+        l.set_role(n, Role::ClassD);
+        l.world.update_dummies(&mut l.server, 0.02);
+        let serial = l.world.server_add_item(&mut l.server, n, kind).unwrap();
+        l.world.server_add_ammo(n, ItemType::Ammo9x19, 100);
+        l.world.request_dummy_action(&mut l.server, n, "GunCrossvec_(ANY)", "Equip");
+        let run = |l: &mut Lobby, seconds: f32| {
+            let end = Instant::now() + Duration::from_secs_f32(seconds);
+            while Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+                l.server.begin_frame();
+                l.world.update_firearms(&mut l.server, &[n], 0.005);
+                l.world.update_dummies(&mut l.server, 0.005);
+            }
+        };
+        run(&mut l, 1.5);
+        let total = |l: &Lobby| l.world.inventory.guns.by_serial[&serial].total();
+        assert!(l.world.work_firearm(&mut l.server, serial, 2, 0), "it cannot reload");
+        run(&mut l, 5.);
+        let full = total(&l);
+        assert!(full > 30, "{full}");
+        l.world.request_dummy_action(&mut l.server, n, "GunCrossvec_(ANY)", "Shoot->Hold");
+        run(&mut l, 0.5);
+        let state = &l.world.inventory.guns.active[&serial];
+        let gun = l.world.inventory.guns.by_serial[&serial];
+        assert!(total(&l) < full, "{} {} {} {:?} {:?}", state.reloading, state.ready, gun.flags, state.pending.len(), state.limiter.ready());
+    }
+
+    #[tokio::test]
     async fn a_dummy_revolver_throws_on_live_rounds_and_keeps_firing() {
         let kind = ItemType::GunRevolver;
         let mut l = Lobby::new(1, Default::default()).await;

@@ -1,0 +1,5 @@
+#!/bin/bash
+# clang for Windows, with the C++ library of the MinGW compiler of the system.
+L=$(dirname "$(x86_64-w64-mingw32-g++-posix -print-libgcc-file-name)")
+C=$L/include/c++
+exec clang++ --target=x86_64-w64-mingw32 -mno-ms-bitfields -isystem "$C" -isystem "$C/x86_64-w64-mingw32" -isystem "$C/backward" -L"$L" "$@"

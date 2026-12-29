@@ -72,6 +72,10 @@ impl Scene {
         });
     }
 
+    /// The object and component of every window, by its number.
+    pub(crate) fn window_views(&self) -> Vec<(u32, u8)> {
+        self.windows.iter().map(|w| (w.view.0, w.view.1 as u8)).collect()
+    }
     pub(crate) fn window_count(&self) -> usize {
         self.windows.len()
     }
@@ -176,7 +180,7 @@ impl World {
         }
         if let Some(attacker) = attacker {
             // CheckDamagePerms.
-            if window.protected && matches!(attacker.role.team(), Team::Scps) {
+            if window.protected && matches!(attacker.team(), Team::Scps) {
                 return false;
             }
         }

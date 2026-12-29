@@ -63,6 +63,19 @@ impl World {
         self.edit::<Workstation>(net, component, 1).status = value;
     }
 
+    /// The object of every station, its status and who used it last.
+    pub(crate) fn stations(&self) -> impl Iterator<Item = (u32, u8, Option<u32>)> + '_ {
+        self.layout.stations.iter().map(|s| (s.net, s.status, s.known))
+    }
+    /// What a plugin makes of one.
+    pub(crate) fn change_station(&mut self, srv: &Server, net: u32, status: Option<u8>, known: Option<u32>) {
+        let Some(i) = self.layout.stations.iter().position(|s| s.net == net) else { return };
+        match status {
+            Some(status) => self.set_station_status(i, status.min(ONLINE), srv.local_time()),
+            None => self.layout.stations[i].known = known,
+        }
+    }
+
     pub(crate) fn interact_station(
         &mut self,
         srv: &Server,

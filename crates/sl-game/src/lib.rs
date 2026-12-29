@@ -25,6 +25,7 @@ mod auth;
 mod blockers;
 pub use auth::{Moderation, NewPlayer};
 mod cassie;
+mod chance;
 mod pocket;
 mod hazards;
 mod hints;
@@ -49,7 +50,16 @@ mod outlines;
 mod server_logs;
 mod server_name;
 pub use server_logs::LogOutput;
-pub use layout::{geometry::prepare_physics, Holiday};
+pub use layout::Holiday;
+/// Reads and cooks what would otherwise hold up the frame in which somebody first needs it. Takes half a second.
+pub fn prepare() {
+    movement::prepare();
+    inventory::prepare();
+    layout::rigs::prepare();
+    death::prepare();
+    toys::prepare();
+    layout::geometry::prepare();
+}
 /// TimeManager.Maximum Allowed Timestep in globalgamemanagers: the longest Time.deltaTime.
 pub const MAX_FRAME_TIME: f32 = 1. / 3.;
 mod permissions;
@@ -57,7 +67,10 @@ mod query;
 pub use query::{QueryOutput, QueryRights};
 pub mod roles;
 mod round;
+pub use plugins::{Applicant, Welcome};
 pub use round::{LeadingTeam, NextRoundAction, RoundEvent, RoundRestartMessage, RoundRestartType, SumInfo};
+mod sleepers;
+mod touched;
 mod unity_random;
 mod wire;
 pub use wire::VERSION;
@@ -77,6 +90,8 @@ mod state;
 mod subroutines;
 #[cfg(test)]
 mod hostile;
+#[cfg(test)]
+mod golden;
 #[cfg(test)]
 mod load;
 #[cfg(test)]
@@ -103,6 +118,13 @@ pub trait Game: EntityStore {
     fn message_ids(&self) -> Vec<(u16, bool)> {
         Vec::new()
     }
+    /// Whether plugins look at messages with this id first, [`sl_core::App::examines`].
+    fn examines(&self, _id: u16) -> bool {
+        false
+    }
+    fn examine(&mut self, _srv: &mut Server, _conn: ConnId, _time: f64, _message: &[u8]) -> sl_core::Examined {
+        sl_core::Examined::Fine
+    }
     fn on_message(
         &mut self,
         _srv: &mut Server,
@@ -111,6 +133,14 @@ pub trait Game: EntityStore {
         _r: &mut NetworkReader<'_>,
     ) -> sl_mirror::Result<()> {
         Ok(())
+    }
+    /// Whether a client may load the map now, [`sl_core::App::on_authenticated`].
+    fn on_authenticated(&mut self, _srv: &mut Server, _conn: ConnId) -> bool {
+        true
+    }
+    /// The clients that had to wait and may go on now.
+    fn take_admitted(&mut self) -> Vec<ConnId> {
+        Vec::new()
     }
     fn on_connected(&self, _srv: &mut Server, _conn: ConnId) {}
     /// `OnServerAddPlayer`: spawn the `ReferenceHub` player prefab.

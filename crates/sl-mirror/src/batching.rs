@@ -23,6 +23,8 @@ impl MessageGroup {
         self.ends.clear();
     }
     pub fn push(&mut self, message: &[u8]) {
+        #[cfg(feature = "test-support")]
+        crate::record::message(message);
         compress_var_uint(&mut self.frames, message.len() as u64);
         self.frames.write_bytes(message);
         self.ends.push(self.frames.position());
@@ -68,6 +70,8 @@ impl Batcher {
     /// A single oversized message forms its own batch. Only the first
     /// timestamp in a batch is transmitted.
     pub fn add_message(&mut self, message: &[u8], timestamp: f64) {
+        #[cfg(feature = "test-support")]
+        crate::record::message(message);
         let size = message_header_size(message.len()) + message.len();
         let batch = self.batch(size, timestamp);
         compress_var_uint(batch, message.len() as u64);

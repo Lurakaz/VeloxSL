@@ -1,6 +1,7 @@
 //! Commands shared by the game console and Remote Admin.
 use super::*;
 use crate::join::command_tokens;
+use crate::plugins::Console;
 use sl_plugin::{api::Player, command::CommandOrigin};
 
 /// HelpCommand.GetCommandList.
@@ -54,17 +55,20 @@ impl World {
         let Some((&name, args)) = tokens.split_first() else {
             return;
         };
-        let reply = self.run_command(srv, Some(id), CommandOrigin::ClientConsole, name, args, |world, srv, name, args| {
-            Some(match world.dot_command(srv, id, &name.to_ascii_lowercase(), args)? {
-                Ok(text) => (true, text),
-                Err(text) => (false, text),
-            })
+        let reply = self.run_command(srv, Some(id), (CommandOrigin::ClientConsole, Console::Client), name, args, |world, srv, name, args| {
+            world.game_client_command(srv, id, name, args)
         });
         match reply {
             Some((true, text)) => self.game_console(srv, id, &text, "green"),
             Some((false, text)) => self.game_console(srv, id, &text, "magenta"),
             None => self.game_console(srv, id, "Command not found.", "red"),
         }
+    }
+    pub(crate) fn game_client_command(&mut self, srv: &mut Server, id: u32, name: &str, args: &[&str]) -> Option<(bool, String)> {
+        Some(match self.dot_command(srv, id, &name.to_ascii_lowercase(), args)? {
+            Ok(text) => (true, text),
+            Err(text) => (false, text),
+        })
     }
     fn dot_command(&mut self, srv: &mut Server, id: u32, name: &str, args: &[&str]) -> Option<Result<String, String>> {
         match name {
@@ -90,6 +94,41 @@ impl World {
         change(self, srv);
         tell!(self, srv, PlayerChangedBadge { player, visible });
         Ok(done.into())
+    }
+
+    /// `ServerRoles.TryHideTag`: hides whatever badge somebody shows. False if there is none.
+    pub(crate) fn try_hide_tag(&mut self, srv: &mut Server, id: u32) -> Result<bool, String> {
+        let Some(roles) = self.get::<ServerRoles>(id, 0) else { return Ok(false) };
+        let text = roles.text.0.clone().filter(|t| !t.is_empty());
+        let global = roles.badge.0.as_ref().is_some_and(|b| !b.is_empty());
+        let Some(session) = self.sessions.get(&id) else { return Ok(false) };
+        let hidden = match (text, session.global_text.clone().filter(|_| global)) {
+            (Some(text), _) => Some((global || text.starts_with('[') && text.ends_with(']'), text)),
+            (None, Some(text)) => Some((true, text)),
+            (None, None) if session.bypass_bans => None,
+            _ => return Ok(false),
+        };
+        self.show_badge(srv, id, false, "", |world, srv| {
+            let roles = world.edit::<ServerRoles>(id, 0, 7);
+            (roles.text, roles.color, roles.badge) = (crate::state::Text(None), crate::state::Text(None), crate::state::Text(None));
+            if let Some(session) = world.sessions.get_mut(&id) {
+                session.hidden = None;
+            }
+            if let Some((global, text)) = hidden {
+                world.hide_tag(srv, id, global, text, false);
+            }
+        })
+        .map(|_| true)
+    }
+    /// `ServerRoles.RefreshLocalTag` and `RefreshGlobalTag`: shows the badge of somebody's group, or the one from the central servers.
+    pub(crate) fn show_tag(&mut self, srv: &mut Server, id: u32, global: bool) -> Result<String, String> {
+        if !global {
+            return self.show_badge(srv, id, true, "Local tag refreshed.", |w, srv| w.refresh_local(srv, id, false));
+        }
+        if self.sessions.get(&id).is_none_or(|s| s.badge.is_none()) {
+            return Err("You don't have a global tag.".into());
+        }
+        self.show_badge(srv, id, true, "Global tag refreshed.", |w, srv| w.set_badge(srv, id, true))
     }
 
     /// HelpCommand, with the commands of plugins.
@@ -161,18 +200,14 @@ impl World {
             }
             "globaltag" | "gtag" | "gtg" | "gt" => {
                 if let Some(id) = n {
-                    if self.sessions[&id].badge.is_none() {
-                        Err("You don't have a global tag.".into())
-                    } else {
-                        self.show_badge(srv, id, true, "Global tag refreshed.", |w, srv| w.set_badge(srv, id, true))
-                    }
+                    self.show_tag(srv, id, true)
                 } else {
                     Err(in_game.into())
                 }
             }
             "showtag" | "tag" | "stag" | "st" | "sh" => {
                 if let Some(id) = n {
-                    self.show_badge(srv, id, true, "Local tag refreshed.", |w, srv| w.refresh_local(srv, id, false))
+                    self.show_tag(srv, id, false)
                 } else {
                     Err(in_game.into())
                 }
@@ -181,18 +216,8 @@ impl World {
                 if let Some(id) = n {
                     if self.sessions[&id].hidden.is_some() {
                         Err("Your badge is already hidden.".into())
-                    } else if self
-                        .get::<ServerRoles>(id, 0)
-                        .is_some_and(|r| r.badge.0.as_ref().is_some_and(|b| !b.is_empty()))
-                    {
-                        self.show_badge(srv, id, false, "Tag hidden.", |w, srv| w.set_badge(srv, id, false))
-                    } else if self
-                        .get::<ServerRoles>(id, 0)
-                        .is_some_and(|r| r.text.0.is_some())
-                    {
-                        self.show_badge(srv, id, false, "Tag hidden.", |w, srv| w.refresh_local(srv, id, true))
                     } else {
-                        Err("Your don't have any badge.".into())
+                        self.try_hide_tag(srv, id).and_then(|done| if done { Ok("Tag hidden.".into()) } else { Err("Your don't have any badge.".into()) })
                     }
                 } else {
                     Err(in_game.into())

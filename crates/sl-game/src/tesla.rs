@@ -10,6 +10,7 @@ use crate::{
 };
 use sl_core::{Server, RELIABLE};
 use sl_mirror::{rpc::function_hash, sync, NetworkWriter, Result};
+use crate::plugins::more::TeslaIdling;
 use sl_plugin::{api::{Player, Tesla}, events::TeslaTriggering};
 
 // Serialized TeslaGate fields, identical in every gate prefab
@@ -167,6 +168,9 @@ impl World {
             }
             let gate = &self.teslas.gates[index];
             let mut idle = false;
+            // The original asks for the first one near it, until nobody objects.
+            let ask_idle = self.wants::<TeslaIdling>();
+            let mut idlers = Vec::new();
             // Everybody close enough, if plugins want to choose.
             let choose = self.wants::<TeslaTriggering>();
             let mut near = Vec::new();
@@ -174,14 +178,21 @@ impl World {
                 if !self.current_role(id).is_some_and(|r| r.role.is_alive()) {
                     continue;
                 }
-                if !idle {
-                    idle = self.tesla_idle_range(srv, id, gate);
+                if !idle && self.tesla_idle_range(srv, id, gate) {
+                    if ask_idle { idlers.push(id) } else { idle = true }
                 }
                 if (choose || near.is_empty()) && !gate.in_progress() && self.tesla_player_in_range(srv, id, gate) {
                     near.push(id);
                 }
             }
             let tesla = Tesla(index as u32);
+            for player in idlers.into_iter().map(Player) {
+                if lab_ask!(self, srv, TeslaIdling { player, tesla }).is_some() {
+                    idle = true;
+                    lab_tell!(self, srv, TeslaIdled { player, tesla });
+                    break;
+                }
+            }
             for player in near.into_iter().map(Player) {
                 if allowed!(self, srv, TeslaTriggering { player, tesla }) {
                     self.tesla_server_side_code(srv, index);
@@ -222,6 +233,10 @@ impl World {
     }
 
     /// `NetworkInactiveTime` setter (SCP-2176 overload, SCP-079 hooks, admin tools).
+    pub(crate) fn tesla_inactive(&self, index: usize) -> f32 {
+        let gate = &self.teslas.gates[index];
+        self.get::<TeslaState>(gate.net_id, gate.component).map_or(0., |s| s.inactive_time)
+    }
     pub(crate) fn set_tesla_inactive(&mut self, index: usize, seconds: f32) {
         let gate = &self.teslas.gates[index];
         let (n, c) = (gate.net_id, gate.component);

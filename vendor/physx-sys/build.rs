@@ -607,7 +607,8 @@ fn main() {
             | "aarch64-apple-darwin" => {
                 include.push(target);
             }
-            nix if nix.starts_with("x86_64-unknown-linux") => {
+            // veloxsl: MinGW lays everything out like the compilers of Linux.
+            nix if nix.starts_with("x86_64-unknown-linux") || nix == "x86_64-pc-windows-gnu" => {
                 include.push("x86_64-unknown-linux");
             }
             _ => panic!("unknown TARGET triple '{}'", target),

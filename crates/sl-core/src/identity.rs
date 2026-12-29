@@ -35,6 +35,8 @@ pub struct Identity {
     pub server_only: bool,
     /// `gameObject.activeSelf`.
     pub active: bool,
+    /// Clients do not have it anymore, see [`crate::Server::hide`].
+    pub(crate) away: bool,
     pub position: Vector3,
     pub rotation: Quaternion,
     pub scale: Vector3,
@@ -58,6 +60,7 @@ impl Identity {
             visibility: Visibility::Default,
             server_only: false,
             active: true,
+            away: false,
             position: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0; 3],
@@ -84,6 +87,11 @@ impl Identity {
 
     pub fn observers(&self) -> &[ConnId] {
         &self.observers
+    }
+
+    /// Whether the server took it from the clients and keeps it.
+    pub fn is_away(&self) -> bool {
+        self.away
     }
 
     pub fn is_observed_by(&self, conn: ConnId) -> bool {

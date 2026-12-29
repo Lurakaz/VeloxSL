@@ -12,8 +12,12 @@ use std::{
 
 mod changes;
 mod commands;
+mod lab;
+mod lines;
 mod reach;
 mod target;
+
+pub(crate) use lab::LabSpy;
 
 type Rule = Box<dyn FnMut(&mut Vec<u8>)>;
 /// The number of an event and its data.
@@ -35,19 +39,36 @@ impl Spy {
     fn with_commands(l: &mut Lobby, commands: Vec<Command>) -> Self {
         let spy = Self { commands: Rc::new(commands.into()), ..Default::default() };
         if let Ok(refused) = std::env::var("SL_REFUSE") {
-            let index = EVENTS.iter().position(|e| e.1 == refused).unwrap();
-            assert!(CANCELLABLE[index]);
-            spy.refused.set(Some(index));
+            // Or it is one of those only LabAPI's plugins hear about.
+            let index = EVENTS.iter().position(|e| e.1 == refused);
+            assert!(index.is_none_or(|i| CANCELLABLE[i]));
+            spy.refused.set(index);
         }
         l.world.start_plugins(&mut l.server, Box::new(spy.clone()));
         spy
     }
     /// Lets every test run with a plugin that listens, if `SL_SPY` is set. Spies cancel the event
     /// `SL_REFUSE`. `tools/plugin-events.py` looks at what happens then.
+    /// With `SL_LAB`, the test runs with the plugins for LabAPI in a real folder: see [`dotnet`]. They are used to a map, so there is one
+    /// from the start. `SL_LAB=map` only makes that.
+    /// `tools/labapi-tests.sh` does this for all tests.
     pub fn follow_test(l: &mut Lobby) {
         if std::env::var_os("SL_SPY").is_some() {
             Self::new(l);
+            LabSpy::new(l);
         }
+        // There is one runtime for the whole process.
+        static STARTED: std::sync::Once = std::sync::Once::new();
+        let Some(how) = std::env::var_os("SL_LAB") else { return };
+        STARTED.call_once(|| {
+            let seed = std::mem::replace(&mut l.world.auth.config.map_seed, 1);
+            l.world.spawn_host(&mut l.server);
+            l.world.auth.config.map_seed = seed;
+            l.drain();
+            if how != "map" {
+                dotnet(l);
+            }
+        });
     }
     /// What to do with an event, from now on.
     pub fn on<E: Event>(&self, mut f: impl FnMut(&mut E) + 'static) {
@@ -74,6 +95,24 @@ impl Spy {
         let seen = self.seen.take();
         seen.iter().map(|e| EVENTS[e.0].1).filter(|n| *n != "ServerTick").collect()
     }
+}
+/// Starts the plugins for LabAPI in `SL_DOTNET_APP`, a folder `SCP Secret Laboratory`. `SL_DOTNET` is the folder of a dedicated server.
+/// The server must have run there once: it prepares the game's files.
+pub(crate) fn dotnet(l: &mut Lobby) {
+    let folder = |name| std::path::PathBuf::from(std::env::var_os(name).expect(name));
+    let app_folder = folder("SL_DOTNET_APP");
+    let options = sl_dotnet::Options {
+        install: folder("SL_DOTNET"),
+        config_folder: app_folder.join("config").join("7777"),
+        lab_folder: app_folder.join("LabAPI"),
+        app_folder,
+        port: 7777,
+        game_version: "15.0.0".into(),
+        veloxsl: "test".into(),
+        uptime: 0.,
+    };
+    let _ = tracing_subscriber::fmt().with_env_filter("warn,labapi=info").with_writer(std::io::stderr).try_init();
+    l.world.start_lab(&mut l.server, |server| Some(Rc::new(sl_dotnet::Dotnet::start(&options, server).unwrap())));
 }
 /// Writes in the file `SL_SPY` which test an event comes up in, once.
 fn list(name: &'static str) {

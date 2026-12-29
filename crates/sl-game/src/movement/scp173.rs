@@ -5,7 +5,7 @@ use super::{Role, World};
 use crate::{
     damage::{translations, DamageHandler, KILL},
     layout::geometry::{self, NATIVE_PLAYER_NO_SCP_ONLY},
-    roles::{is_enemy, Team},
+    roles::Team,
     subroutines::{AbilityCooldown, Recipients},
 };
 use rapier3d::{
@@ -263,12 +263,10 @@ impl World {
         let player = Player(id);
         let team = Team::Scps;
         for &hub in ids {
-            let enemy = self
-                .current_role(hub)
-                .is_some_and(|r| is_enemy(team, r.role.team()));
+            let enemy = self.enemy_of(team, hub);
             let known = observers.contains(&hub);
             if !enemy {
-                if known {
+                if known && lab_ask!(self, srv, ObserverRemoving { player, target: Player(hub) }).is_some() {
                     observers.retain(|&v| v != hub);
                     count -= 1;
                     removed.push(hub);
@@ -282,7 +280,7 @@ impl World {
                     count += 1;
                     added.push(hub);
                 }
-            } else if !sees && known {
+            } else if !sees && known && lab_ask!(self, srv, ObserverRemoving { player, target: Player(hub) }).is_some() {
                 observers.retain(|&v| v != hub);
                 count -= 1;
                 removed.push(hub);
@@ -412,6 +410,10 @@ impl World {
 
     /// Scp173AudioPlayer.ServerSendSound.
     pub(crate) fn scp173_sound(&mut self, srv: &mut Server, id: u32, sound: u8) {
+        let Some(sound) = lab_ask!(self, srv, PeanutSounding { player: Player(id), sound }).map(|e| e.sound) else { return };
+        // Sounds plugins made up are none.
+        let Some(&range) = SOUND_DISTANCE.get(usize::from(sound)) else { return };
+        lab_tell!(self, srv, PeanutSounded { player: Player(id), sound });
         let Some(position) = srv.identity(id).map(|i| i.position) else {
             return;
         };
@@ -420,7 +422,6 @@ impl World {
         };
         st.sound = sound;
         st.sound_pos = position;
-        let range = SOUND_DISTANCE[usize::from(sound)];
         let s = self.snapshot(srv, id);
         let positions: crate::HashMap<u32, [f32; 3]> = self
             .hub_ids()
@@ -565,10 +566,7 @@ impl World {
         let Ok(Some(target)) = self.read_hub(r) else {
             return;
         };
-        let Some(role) = self.current_role(target).map(|r| r.role) else {
-            return;
-        };
-        if !is_enemy(Team::Scps, role.team()) || !self.movement.active(target) {
+        if !self.enemy_of(Team::Scps, target) || !self.movement.active(target) {
             return;
         }
         let Some(target_pos) = srv.identity(target).map(|i| Vector::from(i.position)) else {
@@ -597,6 +595,8 @@ impl World {
         if !allowed!(self, srv, Scp173Snapping { player, target: hub }) {
             return false;
         }
+        let target = self.lab_answer().filter(|&other| self.movement.active(other)).unwrap_or(target);
+        let hub = Player(target);
         let handler = DamageHandler::scp(self.footprint(id), KILL, translations::SCP173);
         if self.deal_damage(srv, target, handler) {
             self.hitmarker(srv, id, true);
@@ -715,8 +715,7 @@ impl World {
         {
             return None;
         }
-        let role = self.current_role(target)?.role;
-        is_enemy(Team::Scps, role.team()).then_some(target)
+        self.enemy_of(Team::Scps, target).then_some(target)
     }
 
     /// Scp173TantrumAbility.ServerProcessCmd.

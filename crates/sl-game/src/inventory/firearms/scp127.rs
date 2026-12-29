@@ -1,7 +1,7 @@
 //! SCP-127: Scp127TierManagerModule, Scp127MagazineModule, Scp127HumeModule
 //! and the tiers of its action and hitreg modules.
 use crate::HashMap;
-use super::{autosync, Ctx, Gun, ItemType, World, TIERS};
+use super::{autosync, Ctx, Gun, ItemType, Tuned, World, TIERS};
 use crate::{
     damage::{DamageHandler, Kind},
     roles::RoleTypeId as Role,
@@ -30,7 +30,7 @@ pub(super) struct Settings {
     damage_pause: f32,
     unequip_delay: f32,
     /// Scp127MagazineModule by tier: bullets per second and post fire delay.
-    regeneration: Vec<(f32, f32)>,
+    pub regeneration: Vec<(f32, f32)>,
     kill_ammo: i32,
     rank_ammo: i32,
     /// Scp127TierManagerModule.
@@ -97,7 +97,7 @@ impl Scp127 {
 }
 
 impl Ctx<'_> {
-    fn tier(&self) -> usize {
+    pub(super) fn tier(&self) -> usize {
         self.world.scp127_tier(self.serial, self.id).into()
     }
     /// Scp127ActionModule.BaseFireRate.
@@ -116,7 +116,7 @@ impl Ctx<'_> {
     /// Scp127MagazineModule.ServerOnFired.
     pub(super) fn scp127_fired(&mut self) {
         if let Some(settings) = &self.def.scp127 {
-            self.instance().pause = settings.regeneration[self.tier()].1;
+            self.instance().pause = self.tuned(Tuned::Pause, settings.regeneration[self.tier()].1);
             self.voice_fired();
         }
     }
@@ -176,6 +176,22 @@ impl World {
     fn scp127_tier(&self, serial: u16, owner: u32) -> u8 {
         self.inventory.guns.scp127.stats.get(&(serial, owner)).map_or(0, |s| s.tier)
     }
+    /// The tier, counted from 0, and the experience SCP-127 has with the one who carries it.
+    pub(in crate::inventory) fn scp127_progress(&self, serial: u16) -> (u8, f32) {
+        let guns = &self.inventory.guns;
+        let stats = guns.instances.get(&serial).and_then(|i| guns.scp127.stats.get(&(serial, i.owner)));
+        stats.map_or((0, 0.), |s| (s.tier, s.exp))
+    }
+    /// Scp127TierManagerModule.ServerSetStats.
+    pub(in crate::inventory) fn set_scp127_exp(&mut self, srv: &mut Server, serial: u16, exp: f32) {
+        let Some(owner) = self.inventory.guns.instances.get(&serial).map(|i| i.owner) else { return };
+        let settings = settings();
+        let stats = self.inventory.guns.scp127.stats.entry((serial, owner)).or_default();
+        stats.exp = crate::plugins::finite(exp);
+        stats.tier = settings.tier(stats.exp);
+        stats.progress = settings.progress(stats.tier, stats.exp);
+        self.send_tier(srv, serial, owner);
+    }
     /// Scp127TierManagerModule.ServerSendStats.
     fn send_tier(&self, srv: &mut Server, serial: u16, owner: u32) {
         let stats = self.inventory.guns.scp127.stats.get(&(serial, owner)).copied().unwrap_or_default();
@@ -206,8 +222,11 @@ impl World {
         let amount = crate::plugins::finite(asked.amount);
         let old = self.inventory.guns.scp127.stats.get(&(serial, owner)).copied().unwrap_or_default();
         let mut tier = settings.tier(old.exp + amount);
-        if tier != old.tier && !allowed!(self, srv, Scp127LevelingUp { player, item, tier: u32::from(tier) + 1 }) {
-            tier = old.tier;
+        if tier != old.tier {
+            tier = match allowed!(self, srv, Scp127LevelingUp { player, item, tier: u32::from(tier) + 1 }) {
+                true => self.lab_answer::<u8>().map_or(tier, |other| other.min(2) as _),
+                false => old.tier,
+            };
         }
         let stats = self.inventory.guns.scp127.stats.entry((serial, owner)).or_default();
         stats.exp += amount;
@@ -316,6 +335,10 @@ impl World {
         (max, guns.scp127.sessions.iter().find(|s| s.hub == id).map_or(0., |s| s.regen))
     }
     fn scp127_shield(&self, serial: u16, id: u32) -> f32 {
+        let instance = self.inventory.guns.instances.get(&serial);
+        if let Some(max) = instance.and_then(|i| i.tuned.as_ref()?[Tuned::Shield as usize]) {
+            return max;
+        }
         let ahp = self.stats(id).map_or(0., |s| s.cur(StatId::Ahp));
         (settings().shield[usize::from(self.scp127_tier(serial, id))] - ahp).max(0.)
     }
@@ -334,6 +357,7 @@ impl World {
         for (serial, owner) in carried {
             let speed = settings.regeneration[usize::from(self.scp127_tier(serial, owner))].0;
             let mut c = self.firearm_ctx(srv, owner, serial).unwrap();
+            let speed = c.tuned(Tuned::Regeneration, speed).min(1e3);
             c.update_voice();
             let instance = c.instance();
             if instance.pause > 0. {

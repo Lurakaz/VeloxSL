@@ -35,6 +35,8 @@ pub(crate) struct Computer {
     current: u16,
     axes: Option<[u8; 5]>,
     aux: f32,
+    /// What plugins last heard of it.
+    told_aux: f32,
     sent: u16,
     recovery: f64,
     speaking: bool,
@@ -297,6 +299,23 @@ impl World {
         }
     }
 
+    /// Scp079AuxManager.CurrentAux: plugins see what SCP-079 pays and gets, and can change it.
+    pub(crate) fn settle_energy(&mut self, srv: &mut Server, id: u32) {
+        let Some(pc) = self.computers.get_mut(&id) else { return };
+        let (old, value) = (std::mem::replace(&mut pc.told_aux, pc.aux), pc.aux);
+        if old == value {
+            return;
+        }
+        let player = Player(id);
+        let asked = lab_ask!(self, srv, EnergyChanging { player, old, value });
+        let Some(pc) = self.computers.get_mut(&id) else { return };
+        let value = asked.as_ref().map_or(old, |a| crate::plugins::finite(a.value).clamp(0., pc.max_aux()));
+        (pc.aux, pc.told_aux) = (value, value);
+        if asked.is_some() {
+            lab_tell!(self, srv, EnergyChanged { player, old, value });
+        }
+    }
+
     pub(crate) fn tick_computer(&mut self, srv: &mut Server, id: u32, dt: f32) {
         let Some(pc) = self.computers.get_mut(&id) else {
             return;
@@ -319,6 +338,7 @@ impl World {
             tell!(self, srv, Scp079ChangedCamera { player: Player(id), camera: Camera(current.into()) });
         }
         self.tick_devices(srv, id, dt);
+        self.settle_energy(srv, id);
         self.tick_scanner(srv, id);
         let pc = self.computers.get_mut(&id).unwrap();
         pc.aux = if pc.lost(now) {
@@ -333,6 +353,8 @@ impl World {
             };
             (pc.aux + dt * rate).min(pc.max_aux())
         };
+        self.settle_energy(srv, id);
+        let Some(pc) = self.computers.get_mut(&id) else { return };
         let aux = pc.aux as u16;
         let changed = pc.sent != aux;
         pc.sent = aux;
@@ -431,6 +453,11 @@ mod tests {
         assert_eq!(press(&mut l, "Scp079LockdownRoomAbility").1, 80.);
         assert_eq!(spy.took::<Scp079LockedRoom>()[0].room, Room(room as u32));
         l.world.computers.get_mut(&a).unwrap().next_lockdown -= 7.;
+        let lab = crate::plugins::tests::LabSpy::new(&mut l);
+        lab.on(|e: &mut crate::plugins::more::LockdownEnding| e.allowed = false);
+        l.world.tick_devices(&mut l.server, a, 0.02);
+        assert!(spy.took::<Scp079UnlockedRoom>().is_empty() && !l.world.computers[&a].lockdown.is_empty());
+        lab.on(|_: &mut crate::plugins::more::LockdownEnding| {});
         l.world.tick_devices(&mut l.server, a, 0.02);
         let e = spy.took::<Scp079UnlockedRoom>();
         assert_eq!((e.len(), e[0].player, e[0].room), (1, player, Room(room as u32)));
@@ -458,7 +485,7 @@ mod tests {
         cmd(&mut l, 27, vec![]);
         assert_eq!(l.world.computers[&a].aux, 60.);
         let room = l.world.layout.camera(cam).unwrap().room;
-        l.world.shatter_camera(&mut l.server, room);
+        l.world.shatter_camera(&mut l.server, room, 0);
         assert!(l.world.computers[&a].lost(l.server.local_time()));
         l.world.tick_computer(&mut l.server, a, 0.1);
         assert_eq!(l.world.computers[&a].aux, 0.);

@@ -5,6 +5,8 @@ pub mod batching;
 pub mod compression;
 pub mod messages;
 pub mod reader;
+#[cfg(feature = "test-support")]
+pub mod record;
 pub mod rpc;
 pub mod sync;
 pub mod writer;

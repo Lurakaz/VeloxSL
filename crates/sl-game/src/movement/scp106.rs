@@ -3,7 +3,6 @@
 use super::{Motor, MovementEffect, PlayerId, Role, StatId, World};
 use crate::{
     layout::doors::Kind,
-    roles::is_enemy,
     state::PlayerEffectsController,
     subroutines::{InconsistentAbilityCooldown, Recipients},
 };
@@ -233,11 +232,7 @@ impl World {
         };
         let safe = self.atlas_safe_position(id, position, request);
         let distance = horizontal(safe, position);
-        let now = srv.local_time();
-        let stats = self.stats_mut(id);
-        let vigor = stats.cur(StatId::Vigor)
-            - (request.cost.min(distance * atlas::COST_PER_METER) + atlas::BASE_COST_PER_USE);
-        stats.set(StatId::Vigor, vigor.clamp(0., 1.), now);
+        self.add_vigor(srv, id, -(request.cost.min(distance * atlas::COST_PER_METER) + atlas::BASE_COST_PER_USE));
         self.override_position(srv, id, safe);
         self.movement.motors.get_mut(&id).unwrap().sinkhole.atlas = None;
         self.disclose_106(srv, id, ATLAS, Recipients::Ready);
@@ -398,6 +393,21 @@ impl World {
         });
     }
 
+    /// Scp106VigorAbilityBase.VigorAmount. Returns what there is then.
+    pub(super) fn add_vigor(&mut self, srv: &mut Server, id: u32, more: f32) -> f32 {
+        let old = self.stats_mut(id).cur(StatId::Vigor);
+        let mut value = old + more;
+        let player = Player(id);
+        match lab_ask!(self, srv, VigorChanging { player, old, value }) {
+            Some(asked) => value = crate::plugins::finite(asked.value).clamp(0., 1.),
+            None => return old,
+        }
+        let now = srv.local_time();
+        self.stats_mut(id).set(StatId::Vigor, value, now);
+        lab_tell!(self, srv, VigorChanged { player, old, value });
+        value
+    }
+
     pub(super) fn tick_106(&mut self, srv: &mut Server, id: u32, dt: f32) {
         let Some(position) = srv.identity(id).map(|i| i.position) else {
             return;
@@ -421,7 +431,14 @@ impl World {
         if let Some((ability, _)) = wanted {
             sink.last_ability = Some(ability);
         }
-        let changed = wanted.is_some() != sink.submerged;
+        let mut changed = wanted.is_some() != sink.submerged;
+        if changed && self.wants::<crate::plugins::more::SinkholeChanging>() {
+            changed = lab_ask!(self, srv, SinkholeChanging { player: Player(id), submerged: wanted.is_some() }).is_some();
+        }
+        let Some(m) = self.movement.motors.get_mut(&id) else {
+            return;
+        };
+        let sink = &mut m.sinkhole;
         if changed {
             let time = wanted.map_or(atlas::EMERGE_TIME, |w| w.1);
             sink.transition(now, wanted.is_some(), time);
@@ -453,6 +470,7 @@ impl World {
             self.server_send_rpc(srv, id, SINKHOLE, Recipients::Ready, |w| {
                 self.movement.motors[&id].sinkhole.write(w);
             });
+            lab_tell!(self, srv, SinkholeChanged { player: Player(id), submerged: wanted.is_some() });
             return;
         }
         if sink.animating() {
@@ -476,10 +494,7 @@ impl World {
             return;
         };
         let grounded = m.grounded;
-        let stats = self.stats_mut(id);
-        let vigor = (stats.cur(StatId::Vigor) + dt * rate).clamp(0., 1.);
-        stats.set(StatId::Vigor, vigor, now);
-        if active && grounded && vigor == 0. {
+        if self.add_vigor(srv, id, dt * rate) == 0. && active && grounded {
             self.set_stalk(srv, id, false);
         }
     }
@@ -495,10 +510,7 @@ impl World {
         let mut damage = std::mem::take(&mut m.sinkhole.damage);
         damage.clear();
         for &other in ids {
-            let Some(role) = self.current_role(other) else {
-                continue;
-            };
-            if !is_enemy(Role::Scp106.team(), role.role.team())
+            if !self.enemy_of(Role::Scp106.team(), other)
                 || !self.movement.motors.contains_key(&other)
             {
                 continue;
@@ -598,7 +610,7 @@ mod tests {
         l.set_role(human, Role::ClassD);
         l.drain();
         let player = l.world.player_id(id).unwrap() as u8;
-        let header = sl_mirror::message_id(MESSAGE).to_le_bytes();
+        let header = const { sl_mirror::message_id(MESSAGE) }.to_le_bytes();
         command(&mut l, id);
         assert_eq!(
             l.outgoing(id, MESSAGE),
@@ -667,8 +679,8 @@ mod tests {
             .find(|&i| l.world.doors.list[i].kind == crate::layout::doors::Kind::Breakable)
             .unwrap();
         l.world.door_set_target(door, false);
-        l.world.update_doors(5.);
-        l.world.update_doors(5.);
+        l.world.update_doors(&mut l.server, 5.);
+        l.world.update_doors(&mut l.server, 5.);
         let (net, component) = l.world.doors.list[door].views[0];
         let leaf = l.world.layout.scene.leaves(net, component)[0].2;
         let at = Vector::from(l.world.door_position(door)) + Vector::y() * 1.2;
@@ -680,9 +692,39 @@ mod tests {
         assert!(crossing(&l), "{leaf:?}");
         l.world.door_set_scp106_passable(door, false);
         l.world.door_change_lock(door, 8, true);
-        l.world.update_doors(0.02);
+        l.world.update_doors(&mut l.server, 0.02);
         assert!(!l.world.doors.scp106_passable(door));
         assert!(!crossing(&l));
+    }
+
+    #[tokio::test]
+    async fn labapi_holds_the_vigor_and_the_sinkhole() {
+        use crate::plugins::{more::*, tests::LabSpy};
+        let mut l = Lobby::new(1, Default::default()).await;
+        let id = l.players[0];
+        l.world.spawn_host(&mut l.server);
+        l.set_role(id, Role::Scp106);
+        let spy = LabSpy::new(&mut l);
+        l.world.stats_mut(id).set(StatId::Vigor, 0.5, 0.);
+        spy.on(|e: &mut VigorChanging| e.allowed = false);
+        assert_eq!(l.world.add_vigor(&mut l.server, id, 0.2), 0.5);
+        spy.on(|e: &mut VigorChanging| e.value = 3.);
+        assert_eq!(l.world.add_vigor(&mut l.server, id, 0.2), 1.);
+        assert_eq!(l.world.stats(id).unwrap().cur(StatId::Vigor), 1.);
+        l.world.run_plugin_jobs(&mut l.server);
+        let changed = spy.took::<VigorChanged>();
+        assert_eq!((changed.len(), changed[0].old, changed[0].value), (1, 0.5, 1.));
+
+        l.world.movement.motors.get_mut(&id).unwrap().effects.stalking = true;
+        spy.on(|e: &mut SinkholeChanging| e.allowed = false);
+        l.world.tick_106(&mut l.server, id, 0.02);
+        assert!(!l.world.scp106_submerged(id));
+        spy.on(|_: &mut SinkholeChanging| {});
+        l.world.tick_106(&mut l.server, id, 0.02);
+        assert!(l.world.scp106_submerged(id));
+        l.world.run_plugin_jobs(&mut l.server);
+        let changed = spy.took::<SinkholeChanged>();
+        assert_eq!((changed.len(), changed[0].submerged), (1, true));
     }
 
     #[tokio::test]

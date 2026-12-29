@@ -93,9 +93,9 @@ fn message(hint: Hint) -> NetworkWriter {
         Hint::ItemsFull(max) => (5, Some(3), vec![Byte(max)]),
     };
     let mut w = NetworkWriter::new();
-    w.write_u16(message_id(MESSAGE));
-    // HintType.Translation, then DisplayableObject.DurationScalar.
-    w.write_u8(0);
+    w.write_u16(const { message_id(MESSAGE) });
+    // HintMessageTypes.TranslationHint, then DisplayableObject.DurationScalar.
+    w.write_u8(2);
     w.write_f32(if pulses.is_some() { 2. } else { 1.5 });
     if let Some(count) = pulses {
         w.write_i32(1);
@@ -118,7 +118,8 @@ fn message(hint: Hint) -> NetworkWriter {
 /// A TextHint, whose text goes through string.Format with its parameters.
 fn text_message(text: &str, seconds: f32) -> NetworkWriter {
     let mut w = NetworkWriter::new();
-    w.write_u16(message_id(MESSAGE));
+    w.write_u16(const { message_id(MESSAGE) });
+    // HintMessageTypes.TextHint.
     w.write_u8(1);
     w.write_f32(seconds);
     w.write_i32(0);
@@ -132,20 +133,24 @@ fn text_message(text: &str, seconds: f32) -> NetworkWriter {
 
 impl World {
     /// Shows a text in the lower half of a player's screen.
-    pub(crate) fn show_text(&self, srv: &mut Server, id: u32, text: &str, seconds: f32) {
-        if let Some(s) = self.sessions.get(&id) {
-            srv.send_bytes(s.conn, text_message(text, seconds).as_slice(), RELIABLE);
+    pub(crate) fn show_text(&mut self, srv: &mut Server, id: u32, text: &str, seconds: f32) {
+        self.send_hint(srv, id, &text_message(text, seconds));
+    }
+    fn send_hint(&mut self, srv: &mut Server, id: u32, hint: &NetworkWriter) {
+        // Plugins that draw everything on the screen themselves add this to it.
+        if self.patched(crate::plugins::Point::Hint) {
+            self.tell_patches(crate::plugins::Point::Hint, &(id, hint.as_slice()));
+        } else if let Some(s) = self.sessions.get(&id) {
+            srv.send_bytes(s.conn, hint.as_slice(), RELIABLE);
         }
     }
     /// HintDisplay.Show.
-    pub(crate) fn show_hint(&self, srv: &mut Server, id: u32, hint: Hint) {
+    pub(crate) fn show_hint(&mut self, srv: &mut Server, id: u32, hint: Hint) {
         // HintDisplay.SuppressedReceivers, while the kept items are collected.
         if self.inventory.collecting == Some(id) {
             return;
         }
-        if let Some(s) = self.sessions.get(&id) {
-            srv.send_bytes(s.conn, message(hint).as_slice(), RELIABLE);
-        }
+        self.send_hint(srv, id, &message(hint));
     }
 }
 

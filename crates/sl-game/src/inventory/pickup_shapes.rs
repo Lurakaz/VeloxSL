@@ -72,6 +72,11 @@ struct Parts {
     triggers: Vec<(Isometry3<f32>, SharedShape)>,
 }
 
+pub(crate) fn prepare() {
+    for (_, shape) in shapes().values().flat_map(|p| &p.all) {
+        sl_physics::prepare(shape);
+    }
+}
 fn shapes() -> &'static HashMap<i64, Parts> {
     static DATA: OnceLock<HashMap<i64, Parts>> = OnceLock::new();
     DATA.get_or_init(|| {
@@ -120,6 +125,18 @@ impl Body {
         }
     }
 
+    /// The box around its solid colliders: the middle and the size.
+    pub(crate) fn bounds(&self) -> ([f32; 3], [f32; 3]) {
+        let at = Isometry3::from_parts(self.position.into(), self.rotation);
+        let boxes = self.solids().0.iter().map(|p| p.shape.compute_aabb(&(at * p.local))).reduce(|a, b| rapier3d::prelude::BoundingVolume::merged(&a, &b));
+        boxes.map_or((self.position.into(), [0.; 3]), |b| (b.center().coords.into(), b.extents().into()))
+    }
+
+    /// Its solid parts and where they are.
+    pub(crate) fn parts_at(&self) -> impl Iterator<Item = (SharedShape, Isometry3<f32>)> {
+        let at = Isometry3::from_parts(self.position.into(), self.rotation);
+        self.solids().0.into_owned().into_iter().map(move |p| (p.shape, at * p.local))
+    }
     /// The nearest solid collider on a ray that starts outside of it: how far away it is, and
     /// its normal.
     pub(crate) fn raycast(&self, ray: &rapier3d::prelude::Ray, max: f32) -> Option<(f32, Vector<f32>)> {

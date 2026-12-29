@@ -1,5 +1,6 @@
 //! What the game and the loader of plugins need of each other.
 use crate::abi::{self, status, HostRef, Lent, Tick};
+use crate::api::Player;
 use crate::command::{Command, CommandCall};
 use std::ffi::c_void;
 
@@ -51,4 +52,36 @@ pub trait Plugins {
     fn stop(&mut self, server: &mut dyn Caller);
     /// The list of the `plugins` command.
     fn describe(&self) -> String;
+}
+
+/// Plugins that stay reachable while one of them runs, unlike [`Plugins`]. They expect that everything a change brings
+/// about has happened, and was shown to them, when the call for the change is over.
+pub trait Nested {
+    /// Whether somebody listens to each event, by its index, if that is another answer than the last one.
+    fn listened(&self) -> Option<Vec<bool>>;
+    /// Shows an event. Whether there is an answer: then `data` holds the event as it is now, and what belongs to the answer besides.
+    fn emit(&self, event: usize, data: &mut Vec<u8>, server: &mut dyn Caller) -> bool;
+    /// Once per frame, with the time of the server and the seconds since the last frame.
+    fn tick(&self, now: f64, delta: f32, server: &mut dyn Caller);
+    /// The commands for the console of the server, for the Remote Admin panel and for the consoles of players, if they are not
+    /// the same as the last time.
+    fn commands(&self) -> Option<[Vec<Command>; 3]>;
+    /// Runs a command from one of the three lists of [`Self::commands`]. `None` if it is not there.
+    fn command(&self, list: usize, call: &CommandCall, server: &mut dyn Caller) -> Option<Result<String, String>>;
+    /// A message of a client that the game does not know, or that these plugins want to see too.
+    fn message(&self, player: Player, message: &[u8], server: &mut dyn Caller);
+    /// A message of a client before the game gets it, if [`Self::examined`] has its id, and the client's time in it. `look` is whether
+    /// something but messages of this kind happened since the last one. Whether the game may have it, if they did not let it go on themselves.
+    fn examine(&self, _player: Player, _look: bool, _time: f64, _message: &[u8], _server: &mut dyn Caller) -> bool {
+        true
+    }
+    /// The ids of the messages these plugins want to look at first, if they are not the same as the last time.
+    fn examined(&self) -> Option<Vec<u16>> {
+        None
+    }
+    fn stop(&self, server: &mut dyn Caller);
+    /// The lines for the `plugins` command.
+    fn describe(&self, server: &mut dyn Caller) -> String;
+    /// Whether one of them wants to end the process.
+    fn wants_shutdown(&self) -> bool;
 }

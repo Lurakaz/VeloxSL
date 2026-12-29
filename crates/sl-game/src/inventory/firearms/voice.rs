@@ -59,13 +59,17 @@ impl Ctx<'_> {
         if !friends.get(&self.serial).is_some_and(|f| f.contains(&self.id)) {
             return;
         }
+        let (player, item, _) = self.handles();
+        let Some(asked) = lab_ask!(self.world, self.srv, GunTalking { player, item, line, priority: priority as u8 }) else { return };
+        let (line, priority) = (asked.line, asked.priority);
         let mut w = NetworkWriter::new();
-        w.write_bytes(&[PLAY_LINE, assets().scp127.trigger(trigger), line, priority as u8]);
+        w.write_bytes(&[PLAY_LINE, assets().scp127.trigger(trigger), line, priority]);
         if owner {
             // Scp127GreetingsVoiceTrigger.WriteOwner.
             crate::movement::write_hub(self.world, &mut w, Some(self.id));
         }
         self.send(MANAGER, w.as_slice());
+        lab_tell!(self.world, self.srv, GunTalked { player, item, line, priority });
         // Scp127IdleChatterVoiceTrigger.ResetIdleTimer.
         let now = self.srv.local_time();
         self.voice().idle = Some(now);

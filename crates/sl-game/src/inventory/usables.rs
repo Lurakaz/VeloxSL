@@ -1,6 +1,6 @@
 //! UsableItemsController with the consumables (Medkit, Painkillers, Adrenaline,
 //! SCP-500, SCP-207, Anti-SCP-207, SCP-1853, SCP-021-J) and SCP-268.
-use crate::HashMap;
+use crate::{plugins::Point, HashMap};
 use crate::blockers::blocked::{ITEM_CONSUMPTION, ITEM_PRIMARY_ACTION, ITEM_USAGE};
 use super::effects::index::*;
 use super::{template, ItemType, World, INVENTORY};
@@ -68,6 +68,8 @@ struct Handler {
 pub(crate) struct Usables {
     handlers: HashMap<u32, Handler>,
     global: HashMap<u16, f64>,
+    /// UsableItem.UseTime of those where a plugin wrote another one.
+    use_times: HashMap<u16, f32>,
     /// Scp268._isWorn with its stopwatch start, by serial.
     worn: HashMap<u16, f64>,
     /// Time.timeSinceLevelLoad, advanced by the usable update.
@@ -93,12 +95,18 @@ fn supported(kind: ItemType) -> bool {
 
 pub(super) fn status(status: u8, serial: u16) -> NetworkWriter {
     let mut w = NetworkWriter::with_capacity(5);
-    w.write_u16(message_id(STATUS));
+    w.write_u16(const { message_id(STATUS) });
     w.write_u8(status);
     w.write_u16(serial);
     w
 }
 
+impl Usables {
+    /// Scp268.IsWorn.
+    pub(super) fn is_worn(&self, serial: u16) -> bool {
+        self.worn.contains_key(&serial)
+    }
+}
 impl World {
     pub(crate) fn held_serial(&self, id: u32) -> u16 {
         self.get::<super::Inventory>(id, INVENTORY as usize).map_or(0, |i| i.item.1)
@@ -120,7 +128,7 @@ impl World {
     pub(super) fn send_cooldown(&self, srv: &mut Server, id: u32, serial: u16, cooldown: f32) {
         if let Some(session) = self.sessions.get(&id) {
             let mut w = NetworkWriter::with_capacity(8);
-            w.write_u16(message_id(COOLDOWN));
+            w.write_u16(const { message_id(COOLDOWN) });
             w.write_u16(serial);
             w.write_f32(cooldown);
             srv.send_bytes(session.conn, w.as_slice(), RELIABLE);
@@ -298,8 +306,55 @@ impl World {
         self.scp_item_holstered(srv, id, serial, kind);
     }
 
+    /// What plugins of LabAPI see of one: whether it is used, how long its owner has to wait for this kind, how long
+    /// everybody has to wait for this one, and how long it takes.
+    pub(crate) fn usable_values(&self, serial: u16) -> Option<[f64; 4]> {
+        let (id, kind) = self.holder_of(serial)?;
+        let u = &self.inventory.usables;
+        let personal = u.handlers.get(&id).and_then(|h| h.personal.get(&kind));
+        let left = |until: Option<&f64>| until.map_or(0., |until| (until - u.time).max(0.));
+        let time = self.use_time(serial, usable(kind)?);
+        Some([f64::from(u8::from(self.using_item(id) == Some(serial))), left(personal), left(u.global.get(&serial)), time.into()])
+    }
+    pub(crate) fn set_usable_value(&mut self, serial: u16, field: u8, value: f64) -> Option<()> {
+        let (id, kind) = self.holder_of(serial)?;
+        usable(kind)?;
+        let until = self.inventory.usables.time + value.max(0.);
+        match field {
+            1 => self.set_personal_cooldown(id, kind, value.max(0.)),
+            2 => drop(self.inventory.usables.global.insert(serial, until)),
+            3 => drop(self.inventory.usables.use_times.insert(serial, value.max(0.) as f32)),
+            _ => return None,
+        }
+        Some(())
+    }
+    /// A plugin lets the owner start or stop to use it, or says that the use is over.
+    pub(crate) fn use_for_plugin(&mut self, srv: &mut Server, serial: u16, what: u8) -> Option<()> {
+        const FINISH: u8 = 2;
+        let (id, kind) = self.holder_of(serial)?;
+        if what != FINISH {
+            self.receive_usable_status(srv, id, what, serial);
+            return Some(());
+        }
+        usable(kind)?;
+        if let Some(handler) = self.inventory.usables.handlers.get_mut(&id).filter(|h| h.current.is_some_and(|c| c.serial == serial)) {
+            handler.current = None;
+        }
+        let start = self.inventory.usables.time;
+        self.complete_usable(srv, id, Current { serial, kind, start, activation: f64::MAX, activated: false });
+        Some(())
+    }
+    fn holder_of(&self, serial: u16) -> Option<(u32, ItemType)> {
+        let has = |id: &u32| Some((*id, self.inventory(*id)?.items.get(serial)?.kind));
+        self.inventory.users.keys().find_map(has)
+    }
+    fn use_time(&self, serial: u16, data: &Usable) -> f32 {
+        self.inventory.usables.use_times.get(&serial).copied().unwrap_or(data.use_time)
+    }
+
     /// ItemBase.OnRemoved of the usables, before the instance is destroyed.
     pub(super) fn usable_removed(&mut self, srv: &mut Server, id: u32, serial: u16, kind: ItemType) {
+        self.inventory.usables.use_times.remove(&serial);
         if usable(kind).is_none() {
             self.scp_item_removed(srv, id, serial, kind);
             return;
@@ -307,7 +362,7 @@ impl World {
         let now = self.inventory.usables.time;
         if let Some(c) = self.inventory.usables.handlers.get(&id).and_then(|h| h.current) {
             if c.serial == serial && consumable(kind) && !c.activated && now - c.start >= c.activation {
-                self.activate_effects(srv, id, kind);
+                self.activate_effects(srv, id, serial, kind);
             }
         }
         // Consumable.OnRemoved clears the handler whatever is being used.
@@ -319,6 +374,15 @@ impl World {
         self.scp_item_removed(srv, id, serial, kind);
     }
 
+    /// Scp268.IsWorn as plugins write it: the hat is seen, but nobody gets invisible, and it does not come off on its own.
+    pub(super) fn wear_scp268(&mut self, srv: &mut Server, id: u32, serial: u16, on: bool) {
+        if on {
+            self.inventory.usables.worn.insert(serial, f64::INFINITY);
+            self.enable_wearables(srv, id, HAT);
+        } else if self.inventory.usables.worn.remove(&serial).is_some() {
+            self.disable_wearables(srv, id, HAT);
+        }
+    }
     /// Scp268.SetState.
     fn scp268_set_state(&mut self, srv: &mut Server, id: u32, serial: u16, state: bool) {
         if state {
@@ -387,7 +451,13 @@ impl World {
                 | SCP559 => {
                     kind == SCP500
                 }
-                BLEEDING => kind == Medkit,
+                BLEEDING => {
+                    // Bleeding.IsHealable.
+                    if kind == SCP500 {
+                        self.calm_bleeding(id);
+                    }
+                    kind == Medkit
+                }
                 BURNED => matches!(kind, Medkit | SCP500),
                 CONCUSSED => matches!(kind, SCP500 | Adrenaline | Painkillers),
                 CARDIAC_ARREST => matches!(kind, SCP500 | Adrenaline),
@@ -414,10 +484,12 @@ impl World {
     }
 
     /// Consumable.ActivateEffects and each OnEffectsActivated.
-    fn activate_effects(&mut self, srv: &mut Server, id: u32, kind: ItemType) {
-        if self.has_block(id, ITEM_CONSUMPTION) {
-            return;
+    fn activate_effects(&mut self, srv: &mut Server, id: u32, serial: u16, kind: ItemType) {
+        if !self.has_block(id, ITEM_CONSUMPTION) {
+            self.between_patches(srv, Point::Consumed, &(id, serial), move |world, srv| world.consume(srv, id, kind));
         }
+    }
+    fn consume(&mut self, srv: &mut Server, id: u32, kind: ItemType) {
         let now = srv.local_time();
         match kind {
             ItemType::Medkit => {
@@ -504,7 +576,7 @@ impl World {
         if consumable(current.kind) {
             self.edit::<super::Inventory>(id, INVENTORY as usize, 1).item = Item(-1, 0);
             if !current.activated {
-                self.activate_effects(srv, id, current.kind);
+                self.activate_effects(srv, id, current.serial, current.kind);
             }
             if let Some(h) = self.inventory.usables.handlers.get_mut(&id) {
                 h.current = None;
@@ -516,7 +588,8 @@ impl World {
             ItemType::SCP268 => {
                 self.enable_wearables(srv, id, HAT);
                 self.scp268_set_state(srv, id, current.serial, true);
-                self.set_personal_cooldown(id, current.kind, SCP268_COOLDOWN);
+                let cooldown = self.patched_answer(srv, Point::HatCooldown, &(id, current.serial), SCP268_COOLDOWN as f32);
+                self.set_personal_cooldown(id, current.kind, cooldown.max(0.).into());
             }
             kind => self.scp_item_completed(srv, id, current.serial, kind),
         }
@@ -576,7 +649,17 @@ impl World {
                 continue;
             }
             let speed = self.item_speed_multiplier(id, current.kind);
-            if now >= current.start + f64::from(data.use_time / speed) {
+            if now >= current.start + f64::from(self.use_time(current.serial, data) / speed) {
+                if self.wants::<crate::plugins::more::ItemEffectsApplying>() {
+                    let mut event = crate::plugins::more::ItemEffectsApplying { player: Player(id), item: api::Item(current.serial.into()), again: false, allowed: true };
+                    self.emit(srv, &mut event);
+                    if !event.allowed {
+                        if let Some(handler) = self.inventory.usables.handlers.get_mut(&id).filter(|_| !event.again) {
+                            handler.current = None;
+                        }
+                        continue;
+                    }
+                }
                 self.inventory.usables.handlers.get_mut(&id).unwrap().current = None;
                 self.usable_completed(srv, id, current);
             }
@@ -592,7 +675,7 @@ impl World {
             // Consumable.EquipUpdate activates once the activation time passes.
             if let Some(c) = self.inventory.usables.handlers.get(&id).and_then(|h| h.current) {
                 if c.serial == serial && consumable(c.kind) && !c.activated && now - c.start >= c.activation {
-                    self.activate_effects(srv, id, c.kind);
+                    self.activate_effects(srv, id, c.serial, c.kind);
                 }
             }
             if let Some(&start) = self.inventory.usables.worn.get(&serial) {

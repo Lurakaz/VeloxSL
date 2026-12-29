@@ -11,7 +11,8 @@ sl-mirror = { path = "../sl-mirror" }
 tracing = { workspace = true }
 
 [dev-dependencies]
+rand = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [features]
-test-support = []
+test-support = ["sl-mirror/test-support"]

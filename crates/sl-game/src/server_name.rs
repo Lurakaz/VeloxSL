@@ -1,5 +1,6 @@
 //! `ServerConsole.NameFormatter`: the `{command,argument}` expressions of the server name and
 //! the player list title, and the loop that refreshes the title.
+use crate::plugins::Point;
 use crate::{
     roles::{RoleTypeId as Role, Team},
     World,
@@ -378,11 +379,14 @@ impl World {
         Formatter { world: self, srv }.process(raw).map_err(|e| e.describe(source))
     }
     /// RAConfigCommand's PLAYER_LIST_TITLE: `PlayerList.RefreshTitle` and the new title.
-    pub(crate) fn set_title(&mut self, srv: &Server, title: &str) -> std::result::Result<String, String> {
+    pub(crate) fn set_title(&mut self, srv: &mut Server, title: &str) -> std::result::Result<String, String> {
         self.auth.config.player_list_title = title.into();
+        let own = self.patches_allow(srv, Point::TitleCommand, &());
         let raw = if title.is_empty() { &self.auth.config.server_name } else { title };
         let name = Formatter { world: self, srv }.process(raw).map_err(Error::message)?;
-        self.scene_config.name.clone_from(&name);
+        if own {
+            self.scene_config.name.clone_from(&name);
+        }
         Ok(name)
     }
     /// RefreshServerNameSafe; the title loop prints the errors.
@@ -391,11 +395,13 @@ impl World {
     }
 
     /// `PlayerList._RefreshTitleLoop`.
-    pub(crate) fn update_title(&mut self, srv: &Server, dt: f32) {
+    pub(crate) fn update_title(&mut self, srv: &mut Server, dt: f32) {
         self.title_in -= dt;
         if self.title_in <= 0. {
             self.title_in = self.auth.config.player_list_title_rate;
-            self.refresh_title(srv);
+            if self.patches_allow(srv, Point::Title, &()) {
+                self.refresh_title(srv);
+            }
         }
     }
     /// `PlayerList.RefreshTitleSafe`.
@@ -459,13 +465,13 @@ mod tests {
     async fn the_title_follows_the_players() {
         let config = sl_config::GameConfig { server_name: "{player_count} online".into(), ..Default::default() };
         let mut l = Lobby::new(1, config).await;
-        l.world.update_title(&l.server, 0.02);
+        l.world.update_title(&mut l.server, 0.02);
         assert_eq!(l.world.scene_config.name, "1 online");
         assert_eq!(l.world.online_users().len(), 1);
         l.world.sessions.clear();
-        l.world.update_title(&l.server, 1.);
+        l.world.update_title(&mut l.server, 1.);
         assert_eq!(l.world.scene_config.name, "1 online");
-        l.world.update_title(&l.server, 5.);
+        l.world.update_title(&mut l.server, 5.);
         assert_eq!(l.world.scene_config.name, "0 online");
         l.world.auth.config.player_list_title = "Title".into();
         l.world.refresh_title(&l.server);

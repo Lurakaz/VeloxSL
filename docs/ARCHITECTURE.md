@@ -18,6 +18,7 @@ from values extracted from the game's assets (see [`data/README.md`](../data/REA
 | `sl-server` | The binary: arguments, startup, main loop, wiring | `CustomNetworkManager`, `ServerConsole` |
 | `sl-plugin` | The SDK of plugins: events, handles, commands, timers, settings | `LabApi` |
 | `sl-plugins` | Loads plugin libraries and runs their handlers | `LabApi.Loader` |
+| `sl-dotnet` | VeloxSL: starts the .NET runtime of the dedicated server, for plugins made for LabAPI | `UnityPlayer` |
 
 ## Plugins
 
@@ -41,6 +42,24 @@ calls and answers cross the border encoded with `postcard`.
 
 `tools/plugin-events.py` runs the tests of `sl-game` with a plugin that listens to everything, and
 then cancels every event in turn to see that what comes after it does not happen.
+
+## Plugins made for LabAPI
+
+[`LABAPI.md`](LABAPI.md) says what works. This is how it works inside.
+
+- **The game's files.** `dotnet/Weaver` writes a copy of the game's DLLs in which everything that would talk to the engine or to the
+  original server calls `dotnet/Bridge` instead. A class of the bridge says with `[On(typeof(...))]` whose methods it takes over, and
+  with `[Replace]` or `[Before]` which. The server has both files inside and starts itself as a second process for this, once per version of
+  the game and of VeloxSL (`crates/sl-dotnet/src/lib.rs`).
+- **The runtime** is the Mono of the dedicated server, loaded as a library (`crates/sl-dotnet/src/mono.rs`). It runs in the thread of the game.
+- **Copies.** The bridge has an object of the game's own class for every player, item, door and so on, made from the prefabs in the game's files.
+  In every frame, and before every event, the server tells what is new about them (`plugins/lab.rs`, `dotnet/Bridge/Game/Copies.cs`).
+- **Acts.** What a plugin does to a copy becomes a call of Patina, or one of the acts in `plugins/lab/acts.rs` if Patina has none for it. Changes happen at
+  once when the game is not in the middle of something. Otherwise they wait in the queue Patina has for this.
+- **Events** are Patina's and a few more. `dotnet/Bridge/Events` makes LabAPI's out of them.
+- **Patches.** Harmony changes methods of the game. If the server has its own code for one, the bridge notices the patch
+  (`Game/Patched.cs`), and the server asks when it gets to that point: the points are in `plugins/lab/points.rs`.
+- **Tests.** Every test of `sl-game` can run with real plugins that listen: `tools/labapi-tests.sh`.
 
 ## Protocol reference
 

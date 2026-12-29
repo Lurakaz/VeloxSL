@@ -33,6 +33,9 @@ impl<G: Game> EntityStore for ServerApp<G> {
     fn on_spawned(&mut self, identity: &sl_core::Identity) {
         self.game.on_spawned(identity)
     }
+    fn changed(&mut self, ids: &mut Vec<u32>) -> bool {
+        self.game.changed(ids)
+    }
     fn has_changes(&self, n: u32, c: usize) -> bool {
         self.game.has_changes(n, c)
     }
@@ -54,6 +57,10 @@ impl<G: Game> EntityStore for ServerApp<G> {
 }
 
 impl<G: Game> App for ServerApp<G> {
+    fn on_authenticated(&mut self, srv: &mut Server, conn: ConnId) -> bool {
+        self.game.on_authenticated(srv, conn)
+    }
+
     fn on_connected(&mut self, srv: &mut Server, conn: ConnId) {
         // CustomNetworkManager.ServerOnClientConnected -> ServerSceneProgressSynchronizer.
         self.scene.on_connected(srv, conn);
@@ -77,6 +84,14 @@ impl<G: Game> App for ServerApp<G> {
 
     fn on_command(&mut self, srv: &mut Server, conn: ConnId, net_id: u32, component: u8, hash: u16, payload: &[u8]) {
         self.game.on_command(srv, conn, net_id, component, hash, payload);
+    }
+
+    fn examines(&self, id: u16) -> bool {
+        self.game.examines(id)
+    }
+
+    fn examine(&mut self, srv: &mut Server, conn: ConnId, time: f64, message: &[u8]) -> sl_core::Examined {
+        self.game.examine(srv, conn, time, message)
     }
 
     fn on_message(&mut self, srv: &mut Server, conn: ConnId, id: u16, r: &mut NetworkReader<'_>) -> sl_mirror::Result<()> {
@@ -144,7 +159,7 @@ mod tests {
         assert_eq!(r.read_string().unwrap().unwrap().len(), 128);
         assert!(srv.connection(1).unwrap().is_ready);
         w.reset();
-        w.write_u16(sl_mirror::message_id("VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage"));
+        w.write_u16(const { sl_mirror::message_id("VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage") });
         batch.add_message(w.as_slice(), 0.);
         srv.on_transport_data(0, batch.pop_batch().unwrap(), &mut app);
         assert!(!srv.connection(1).unwrap().is_ready);

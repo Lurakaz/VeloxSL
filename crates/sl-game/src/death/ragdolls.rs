@@ -89,6 +89,9 @@ struct Data {
     /// Scp3114RagdollToBonesConverter._boneParts.
     bones: Vec<Body>,
 }
+pub(super) fn prepare() {
+    data();
+}
 fn data() -> &'static Data {
     #[derive(Deserialize)]
     struct Raw {
@@ -182,6 +185,8 @@ impl Piece {
                 sleeping: false,
                 kinematic: false,
                 upright: false,
+                locks: 0,
+                weightless: false,
             },
         }
     }
@@ -380,6 +385,21 @@ impl Rigs {
     pub(crate) fn remove(&mut self, net: u32) {
         self.0.remove(&net);
     }
+    /// The simulation gets its parts under the new number.
+    pub(crate) fn renumber(&mut self, old: u32, new: u32) {
+        if let Some(rig) = self.0.remove(&old) {
+            self.0.insert(new, rig);
+        }
+    }
+    /// Whether every part of every ragdoll lies still, with nothing to do for any.
+    pub(crate) fn rest(&self) -> bool {
+        let still = |p: &Piece| p.state.kinematic || p.state.sleeping;
+        self.0.values().all(|r| !r.stale && r.delay == 0 && r.pieces.iter().all(still))
+    }
+    /// Whether the simulation holds the parts of all of them.
+    pub(crate) fn simulated(&self, simulation: &Simulation) -> bool {
+        self.0.keys().all(|&net| simulation.contains(part_id(net, 0)))
+    }
     /// Whether the simulated parts of this ragdoll still belong to it.
     pub(crate) fn keeps(&self, net: u32) -> bool {
         self.0.get(&net).is_some_and(|r| !r.stale)
@@ -457,7 +477,9 @@ impl World {
             Kind::Scp939 { hit, .. } => self.layout.absolute(hit.waypoint, hit.relative).map(Vector::from),
             _ => None,
         };
-        let mut rig = Rig::new(body.role, asset, root, Vector::from(body.scale).mean());
+        // One as large as the map, or a point, would take the simulation forever.
+        let scale = Vector::from(body.scale).mean().clamp(0.05, 10.);
+        let mut rig = Rig::new(body.role, asset, root, scale);
         if let Some(rig) = &mut rig {
             rig.process(&body.handler, at, hit);
         }

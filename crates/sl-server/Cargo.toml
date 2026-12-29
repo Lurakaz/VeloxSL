@@ -8,6 +8,8 @@ description = "SCP:SL dedicated server binary"
 [dependencies]
 sl-game = { path = "../sl-game" }
 sl-plugins = { path = "../sl-plugins" }
+sl-dotnet = { path = "../sl-dotnet" }
+sl-plugin = { path = "../sl-plugin" }
 sl-netlib = { path = "../sl-netlib" }
 sl-mirror = { path = "../sl-mirror" }
 sl-core = { path = "../sl-core" }
@@ -26,6 +28,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = { workspace = true }
 regex = "1"
+mimalloc = { version = "0.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading"] }

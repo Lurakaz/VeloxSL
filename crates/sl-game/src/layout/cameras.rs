@@ -63,6 +63,10 @@ impl Layout {
             }
         }
     }
+    /// Where the cameras and speakers are, by their SyncId, which starts at one.
+    pub(crate) fn camera_places(&self) -> Vec<Vec3> {
+        self.cameras.ordered.iter().map(|(_, c)| c.position).collect()
+    }
     pub(crate) fn camera(&self, id: u16) -> Option<Camera> {
         let &(kind, cam) = self.cameras.ordered.get(usize::from(id.checked_sub(1)?))?;
         (kind != Kind::Speaker).then_some(cam)

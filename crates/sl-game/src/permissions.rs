@@ -199,6 +199,17 @@ impl Permissions {
             configs,
         }
     }
+    /// Takes the groups and their members from a plugin that keeps them itself. The settings around them stay.
+    pub(crate) fn give(&mut self, groups: Vec<(String, Group)>, members: HashMap<String, String>) {
+        self.order = groups.iter().map(|g| g.0.clone()).collect();
+        self.groups = groups.into_iter().collect();
+        self.members = members;
+        self.members.retain(|_, g| self.groups.contains_key(g));
+    }
+    /// Keeps the groups and members of the permissions before a reload.
+    pub(crate) fn keep(&mut self, before: Self) {
+        (self.order, self.groups, self.members) = (before.order, before.groups, before.members);
+    }
     /// `PermissionsHandler.StaffAccess`.
     pub fn staff_access(&self) -> bool {
         self.staff
@@ -328,7 +339,7 @@ pub(crate) fn node<'a>(commands: &'a [Node], name: &str) -> Option<&'a Node> {
 }
 
 /// The CommandData the panel completes commands with: the game's and then those of plugins.
-pub(crate) fn commands(plugins: &[sl_plugin::command::Command]) -> Vec<u8> {
+pub(crate) fn commands(plugins: &[&sl_plugin::command::Command]) -> Vec<u8> {
     let mut w = sl_mirror::NetworkWriter::new();
     let mut count = 0;
     let mut add = |name: &str, usage: Option<&[&str]>, description: Option<&str>, aliases: &[String], hidden| {
@@ -359,7 +370,7 @@ pub(crate) fn commands(plugins: &[sl_plugin::command::Command]) -> Vec<u8> {
         let usage: Option<Vec<&str>> = c.usage.as_ref().map(|u| u.iter().map(String::as_str).collect());
         add(&c.command, usage.as_deref(), c.description.as_deref(), &c.aliases, c.hidden);
     }
-    for c in plugins.iter().filter(|c| c.audiences().0) {
+    for c in plugins {
         let (name, aliases, description, usage) = c.describe();
         let usage: Vec<&str> = usage.split_whitespace().collect();
         add(name, Some(&usage), Some(description), aliases, false);

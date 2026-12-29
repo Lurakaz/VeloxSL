@@ -10,7 +10,7 @@ pub const MESSAGE: &str = "PlayerRoles.Subroutines.SubroutineMessage";
 /// SubroutineMessage.Write: the payload length is a byte, with 255 adding a
 /// ushort extension; anything past 65790 bytes is sent empty.
 pub fn write_message(w: &mut NetworkWriter, index: u8, player: i32, role: Role, payload: &[u8]) {
-    w.write_u16(message_id(MESSAGE));
+    w.write_u16(const { message_id(MESSAGE) });
     w.write_u8(index);
     if index == 0 {
         return;
@@ -206,6 +206,7 @@ impl World {
         let (payload, w) = &mut *self.subroutines.writers.borrow_mut();
         payload.reset();
         write(payload);
+        self.show_ability(id, index, role, payload.as_slice());
         w.reset();
         write_message(
             w,
@@ -240,7 +241,7 @@ impl World {
             .filter(|&hub| condition(hub))
             .filter_map(|hub| self.sessions.get(&hub).map(|s| s.conn))
             .collect();
-        if conns.is_empty() {
+        if conns.is_empty() && !self.lab_runs() {
             return;
         }
         let Some(role) = self.current_role(id).map(|r| r.role) else {
@@ -252,6 +253,7 @@ impl World {
         let (payload, w) = &mut *self.subroutines.writers.borrow_mut();
         payload.reset();
         write(payload);
+        self.show_ability(id, index, role, payload.as_slice());
         w.reset();
         write_message(w, index, self.player_id(id).unwrap_or(0), role, payload.as_slice());
         for conn in conns {
@@ -292,9 +294,13 @@ impl World {
             | "Scp079DoorStateChanger"
             | "Scp079DoorLockChanger"
             | "Scp079DoorLockReleaser"
-            | "Scp079LockdownRoomAbility" => self.computer_device(srv, sender, class, &mut r),
+            | "Scp079LockdownRoomAbility" => {
+                self.computer_device(srv, sender, class, &mut r);
+                self.settle_energy(srv, sender)
+            }
             "Scp079CurrentCameraSync" | "Scp079CameraRotationSync" => {
-                self.computer_input(srv, sender, class, &mut r)
+                self.computer_input(srv, sender, class, &mut r);
+                self.settle_energy(srv, sender)
             }
             "Scp079MapToggler"
             | "Scp079ScannerMenuToggler"
@@ -303,7 +309,10 @@ impl World {
             | "Scp079BlackoutRoomAbility"
             | "Scp079BlackoutZoneAbility"
             | "Scp079PingAbility"
-            | "Scp079LandlinePhoneAbility" => self.computer_menu(srv, sender, class, &mut r),
+            | "Scp079LandlinePhoneAbility" => {
+                self.computer_menu(srv, sender, class, &mut r);
+                self.settle_energy(srv, sender)
+            }
             "Scp106StalkAbility" => self.toggle_stalk(srv, sender),
             "Scp106HuntersAtlasAbility" => self.hunters_atlas(srv, sender, &mut r),
             "Scp173BreakneckSpeedsAbility"
@@ -376,7 +385,7 @@ mod tests {
     fn message_framing_and_length_extension() {
         let mut w = NetworkWriter::new();
         write_message(&mut w, 10, 300, Role::Scp953, &[1, 2]);
-        let id = message_id(MESSAGE).to_le_bytes();
+        let id = const { message_id(MESSAGE) }.to_le_bytes();
         assert_eq!(
             w.as_slice(),
             [id[0], id[1], 10, 255, 45, Role::Scp953 as u8, 2, 1, 2]
@@ -475,7 +484,7 @@ mod tests {
         l.world.enable_rage_input(&mut l.server, a);
         let now = l.server.local_time();
         let player = l.world.player_id(a).unwrap() as u8;
-        let id = message_id(MESSAGE).to_le_bytes();
+        let id = const { message_id(MESSAGE) }.to_le_bytes();
         let mut expected = vec![id[0], id[1], 8, player, Role::Scp096 as u8, 16];
         expected.extend((now + 10.).to_le_bytes());
         expected.extend(now.to_le_bytes());

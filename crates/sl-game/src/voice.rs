@@ -8,8 +8,11 @@ use crate::{
 use sl_core::{Server, RELIABLE, UNRELIABLE};
 use sl_mirror::{message_id, NetworkWriter, WireWrite};
 use sl_plugin::{api::{Item, Player}, types::IntercomState};
+use crate::plugins::{more::{RadioDraining, VoiceReceiving, VoiceSending}, Point};
 
 pub(crate) const MESSAGE: &str = "VoiceChat.Networking.VoiceMessage";
+/// VoiceChatSettings.MaxEncodedSize.
+const MAX_VOICE: usize = 512;
 const PROX: u8 = 1;
 const RADIO: u8 = 2;
 const SCP: u8 = 3;
@@ -81,7 +84,7 @@ impl Default for Radio {
 impl Radio {
     fn status(self, id: u32) -> NetworkWriter {
         let mut w = NetworkWriter::new();
-        w.write_u16(message_id("InventorySystem.Items.Radio.RadioStatusMessage"));
+        w.write_u16(const { message_id("InventorySystem.Items.Radio.RadioStatusMessage") });
         w.write_i8(if self.enabled { self.range as i8 } else { -1 });
         w.write_u8(self.battery.round_ties_even() as u8);
         w.write_u32(id);
@@ -236,11 +239,16 @@ impl World {
             (_, false) => 10.,
             (_, true) => 200.,
         };
-        let prev = radio.battery.round_ties_even();
-        radio.battery = (radio.battery - cost * dt / 120.).max(0.);
-        radio.enabled = radio.battery > 0.;
-        if !radio.enabled || prev != radio.battery.round_ties_even() {
-            self.send_radio(srv, id)
+        let (player, item) = (Player(id), Item(serial.into()));
+        if let Some(RadioDraining { drain, .. }) = lab_ask!(self, srv, RadioDraining { player, item, drain: cost * dt / 120. }) {
+            let Some(radio) = self.inventory.radios.get_mut(&serial) else { return };
+            let prev = radio.battery.round_ties_even();
+            radio.battery = (radio.battery - crate::plugins::finite(drain)).clamp(0., 100.);
+            radio.enabled = radio.battery > 0.;
+            if !radio.enabled || prev != radio.battery.round_ties_even() {
+                self.send_radio(srv, id)
+            }
+            lab_tell!(self, srv, RadioDrained { player, item, drain });
         }
         if talking {
             let mut w = NetworkWriter::new();
@@ -559,6 +567,44 @@ impl World {
         }
         Some(resolved)
     }
+    /// The channel a listener hears it in, with what patches make of that.
+    fn voice_heard(&mut self, srv: &mut Server, from: u32, to: u32, channel: u8, global: bool) -> Option<u8> {
+        let own = self.voice_receive(srv, from, to, channel, global);
+        if !self.patched(Point::VoiceHeard) || !self.sessions.get(&to).is_some_and(|s| s.user.is_some()) {
+            return own;
+        }
+        let heard = self.patched_voice(srv, from, to, channel, own.unwrap_or(0));
+        (heard != 0).then_some(heard)
+    }
+    /// LabAPI shows a packet for every listener, also for those who cannot hear it, and plugins can let them.
+    fn relay_as_plugins_want(&mut self, srv: &mut Server, id: u32, channel: u8, global: bool, data: &[u8]) {
+        let mut listeners = Vec::new();
+        for to in self.hub_ids() {
+            let resolved = self.voice_heard(srv, id, to, channel, global).unwrap_or(0);
+            let heard = resolved == 0 || allowed!(self, srv, PlayerReceivingVoice { player: Player(to), sender: Player(id) });
+            if !self.sessions.get(&to).is_none_or(|s| s.dummy) {
+                listeners.push((Player(to), if heard { resolved } else { 0 }));
+            }
+        }
+        let mut event = VoiceReceiving { player: Player(id), channel, data: data.to_vec(), listeners, own: Vec::new() };
+        self.emit(srv, &mut event);
+        let VoiceReceiving { listeners, own, .. } = event;
+        let same = listeners.into_iter().map(|(to, channel)| (to.0, id, channel, data));
+        for (to, speaker, channel, data) in same.chain(own.iter().map(|(to, speaker, channel, data)| (to.0, speaker.0, *channel, data.as_slice()))) {
+            let Some(number) = self.player_id(speaker).filter(|_| channel != 0 && !data.is_empty() && data.len() <= MAX_VOICE) else { continue };
+            let Some(conn) = self.sessions.get(&to).filter(|s| !s.dummy).map(|s| s.conn) else { continue };
+            let mut w = NetworkWriter::new();
+            w.write_u16(const { message_id(MESSAGE) });
+            PlayerId(number).write_to(&mut w).unwrap();
+            w.write_u8(channel);
+            w.write_u16(data.len() as u16);
+            w.write_bytes(data);
+            if channel == RADIO {
+                self.achievements_radio(srv, id, to);
+            }
+            srv.send_bytes(conn, w.as_slice(), UNRELIABLE);
+        }
+    }
     pub(crate) fn relay_voice(
         &mut self,
         srv: &mut Server,
@@ -571,8 +617,15 @@ impl World {
         if speaker == 0
             || self.player_id(id) != Some(speaker as i32)
             || data.is_empty()
-            || !self.voice_send(id, channel, now)
         {
+            return;
+        }
+        let sent = self.voice_send(id, channel, now);
+        if !sent && !self.patched(Point::VoiceSent) {
+            return;
+        }
+        let channel = self.patched_answer(srv, Point::VoiceSent, &(id, channel), if sent { channel } else { 0 });
+        if channel == 0 {
             return;
         }
         let s = self.sessions.get_mut(&id).unwrap();
@@ -580,6 +633,15 @@ impl World {
             return;
         }
         if !allowed!(self, srv, PlayerSendingVoice { player: Player(id) }) {
+            return;
+        }
+        let mut changed = None;
+        if self.wants::<VoiceSending>() {
+            let Some(asked) = lab_ask!(self, srv, VoiceSending { player: Player(id), channel, data: data.to_vec() }) else { return };
+            changed = Some((asked.channel, asked.data));
+        }
+        let (channel, data) = changed.as_ref().map_or((channel, data), |(channel, data)| (*channel, data.as_slice()));
+        if data.is_empty() || data.len() > MAX_VOICE || channel == 0 || !self.sessions.contains_key(&id) {
             return;
         }
         let s = self.sessions.get_mut(&id).unwrap();
@@ -591,10 +653,13 @@ impl World {
         let global = self.intercom_perms(srv, id, channel);
         let s = self.sessions.get_mut(&id).unwrap();
         s.voice.broadcast = global;
+        if self.wants::<VoiceReceiving>() {
+            return self.relay_as_plugins_want(srv, id, channel, global, data);
+        }
         let mut w = NetworkWriter::new();
         let mut previous = 0;
         for to in self.hub_ids() {
-            let Some(resolved) = self.voice_receive(srv, id, to, channel, global) else {
+            let Some(resolved) = self.voice_heard(srv, id, to, channel, global) else {
                 continue;
             };
             if !allowed!(self, srv, PlayerReceivingVoice { player: Player(to), sender: Player(id) }) {
@@ -602,7 +667,7 @@ impl World {
             }
             if resolved != previous {
                 w.reset();
-                w.write_u16(message_id(MESSAGE));
+                w.write_u16(const { message_id(MESSAGE) });
                 PlayerId(speaker as i32).write_to(&mut w).unwrap();
                 w.write_u8(resolved);
                 w.write_u16(data.len() as u16);
@@ -628,7 +693,7 @@ pub(crate) mod tests {
             let mut b = sl_mirror::Unbatcher::new();
             b.add_batch(&bytes).unwrap();
             while let Some((frame, _)) = b.get_next_message().unwrap() {
-                if frame.starts_with(&message_id(MESSAGE).to_le_bytes()) {
+                if frame.starts_with(&const { message_id(MESSAGE) }.to_le_bytes()) {
                     frames.push(frame[2..].to_vec())
                 }
             }
@@ -648,13 +713,13 @@ pub(crate) mod tests {
             speaker,
             channel,
             data,
-        } = crate::incoming::read(message_id(MESSAGE), &mut r).unwrap()
+        } = crate::incoming::read(const { message_id(MESSAGE) }, &mut r).unwrap()
         else {
             unreachable!()
         };
         assert_eq!((speaker, channel, data), (300, 1, &[42u8][..]));
         let mut r = sl_mirror::NetworkReader::new(&[1, 1, 1, 2]);
-        assert!(crate::incoming::read(message_id(MESSAGE), &mut r).is_err());
+        assert!(crate::incoming::read(const { message_id(MESSAGE) }, &mut r).is_err());
     }
     #[tokio::test]
     async fn voice_wire_ownership_channels_and_mutes() {
@@ -672,7 +737,7 @@ pub(crate) mod tests {
             .on_message(
                 &mut l.server,
                 conn,
-                message_id(MESSAGE),
+                const { message_id(MESSAGE) },
                 &mut sl_mirror::NetworkReader::new(&frame),
             )
             .unwrap();

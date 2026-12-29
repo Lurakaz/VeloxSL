@@ -87,7 +87,14 @@ impl World {
         self.auth.config = game;
         self.refresh_protection();
         self.warhead_config_reloaded();
-        self.permissions = Permissions::shared(roles, sharing, groups, members);
+        let before = std::mem::replace(&mut self.permissions, Permissions::shared(roles, sharing, groups, members));
+        // A plugin that has the groups from elsewhere hands them over again if they changed. Until then nobody loses his.
+        let kept = self.plugins.groups_given();
+        if kept {
+            self.permissions.keep(before);
+        }
+        self.reload_scene_config(roles);
+        self.plugins.files_changed();
         for id in self.hub_ids() {
             let Some(s) = self.sessions.get_mut(&id) else {
                 continue;
@@ -106,6 +113,9 @@ impl World {
                 if s.mutes.0 != old {
                     srv.send_bytes(s.conn, wire::mute_message(s.mutes.0).as_slice(), RELIABLE);
                 }
+            }
+            if kept {
+                continue;
             }
             let was_global = s.hidden.as_ref().is_some_and(|(global, _)| *global);
             let global_visible = self

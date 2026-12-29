@@ -7,6 +7,7 @@ use crate::{
     state::{BlastDoor, Warhead, WarheadInfo, WarheadPanel},
     World,
 };
+use crate::plugins::Point;
 use sl_config::GameConfig;
 use sl_core::{Server, RELIABLE};
 use sl_mirror::rpc::function_hash;
@@ -41,11 +42,17 @@ impl WarheadInfo {
         }
     }
 
+    /// What a plugin made of it.
+    fn with(self, start: f64, scenario: u8, kind: u8) -> Self {
+        let known = [Scenario::Start, Scenario::Resume, Scenario::DeadmanSwitch].into_iter().find(|k| *k as u8 == kind);
+        Self { start: if start.is_finite() { start } else { self.start }, scenario, kind: known.unwrap_or(self.kind) }
+    }
     fn timing(self) -> (u8, f32, u8) {
+        // Plugins can pick a scenario, and not all of them exist.
         let i = usize::from(self.scenario);
         match self.kind {
-            Scenario::Start => (START[i], 11.6, 24),
-            Scenario::Resume => (RESUME[i], 7.2, 26),
+            Scenario::Start => (START[i.min(START.len() - 1)], 11.6, 24),
+            Scenario::Resume => (RESUME[i.min(RESUME.len() - 1)], 7.2, 26),
             Scenario::DeadmanSwitch => (90, 14., 31),
         }
     }
@@ -99,6 +106,9 @@ pub(crate) struct Controller {
     pub(crate) deadman_active: bool,
     pub(crate) deadman_force_countdown: bool,
     pub(crate) deadman_left: f32,
+    /// Whether patches of plugins let it wait, and when they are asked again.
+    deadman_waits: bool,
+    deadman_asked: f64,
     lever: Option<Panel>,
     surface: Option<Panel>,
     last_switch: f32,
@@ -113,6 +123,8 @@ impl Controller {
             net,
             component,
             deadman_left: config.dms_activation_time,
+            deadman_waits: false,
+            deadman_asked: 0.,
             initial: WarheadInfo::initial(config.warhead_tminus_start_duration),
             automatic_at: (auto > 0.).then_some(f64::from(auto)),
             ..Default::default()
@@ -186,6 +198,59 @@ impl World {
         info.start = srv.local_time() + f64::from(seconds - info.duration());
         self.sync_warhead(info, cooldown);
     }
+    /// AlphaWarheadController.ForceTime.
+    pub(crate) fn force_warhead_time(&mut self, srv: &mut Server, remaining: f32) {
+        let Some(mut info) = self.warhead_state().map(|s| s.info) else { return };
+        info.start = 0.;
+        self.sync_warhead(info, 0.);
+        self.start_warhead(srv, false, true, None);
+        info.start = srv.local_time() + f64::from(remaining - info.duration());
+        self.sync_warhead(info, 0.);
+    }
+    /// What plugins for LabAPI see of the warhead and can change with [`Self::set_warhead_value`].
+    pub(crate) fn warhead_values(&self) -> [f64; 13] {
+        let on = |b: bool| f64::from(u8::from(b));
+        let (info, cooldown) = self.warhead_state().map_or((None, 0.), |s| (Some(s.info), s.cooldown));
+        let info = info.map_or([0.; 3], |i| [i.start, i.scenario.into(), f64::from(i.kind as u8)]);
+        [
+            on(self.warhead.locked),
+            cooldown,
+            info[0],
+            info[1],
+            info[2],
+            on(self.warhead_switch(false)),
+            on(self.warhead_switch(true)),
+            on(self.warhead.deadman_active),
+            on(self.warhead.deadman_force_countdown),
+            self.warhead.deadman_left.into(),
+            on(self.warhead.detonated),
+            self.auth.config.dms_activation_time.into(),
+            on(self.auth.config.dms_enabled),
+        ]
+    }
+    pub(crate) fn set_warhead_value(&mut self, field: u8, value: f64) {
+        let on = value != 0.;
+        match field {
+            0 => self.warhead.locked = on,
+            5 => self.set_warhead_switch(false, on),
+            6 => self.set_warhead_switch(true, on),
+            8 => self.warhead.deadman_force_countdown = on,
+            9 => self.warhead.deadman_left = value as f32,
+            11 => self.auth.config.dms_activation_time = value as f32,
+            12 => self.auth.config.dms_enabled = on,
+            1..=4 => {
+                let Some((mut info, mut cooldown)) = self.warhead_state().map(|s| (s.info, s.cooldown)) else { return };
+                match field {
+                    1 => cooldown = value,
+                    2 => info.start = value,
+                    3 => info.scenario = value as u8,
+                    _ => info.kind = [Scenario::Start, Scenario::Resume, Scenario::DeadmanSwitch].into_iter().find(|k| *k as u8 as f64 == value).unwrap_or(info.kind),
+                }
+                self.sync_warhead(info, cooldown);
+            }
+            _ => {}
+        }
+    }
     fn warhead_panel(&self, surface: bool) -> Option<Panel> {
         if surface { self.warhead.surface } else { self.warhead.lever }
     }
@@ -204,6 +269,21 @@ impl World {
     pub(crate) fn warhead_button(&self, near: impl Fn([f32; 3]) -> bool) -> Option<bool> {
         let at = |panel: Option<Panel>, id: u8| panel.is_some_and(|p| p.points.iter().any(|&(i, point)| i == id && near(point)));
         if at(self.warhead.surface, 0) { Some(false) } else { at(self.warhead.lever, 1).then_some(true) }
+    }
+    /// BlastDoor.ServerSetTargetState.
+    pub(crate) fn set_blast_door(&mut self, srv: &mut Server, net: u32, open: bool) {
+        if let Some(i) = self.warhead.blast_doors.iter().position(|d| d.0 == net) {
+            self.move_blast_door(srv, i, open);
+        }
+    }
+    fn move_blast_door(&mut self, srv: &mut Server, index: usize, open: bool) {
+        let object = self.warhead.blast_doors[index].0;
+        let Some(open) = lab_ask!(self, srv, BlastDoorChanging { object, open }).map(|e| e.open) else { return };
+        let (_, component, door) = &mut self.warhead.blast_doors[index];
+        door.set(open);
+        let component = *component;
+        self.edit::<BlastDoor>(object, component, 1).open = open;
+        lab_tell!(self, srv, BlastDoorChanged { object, open });
     }
     /// The shake of a detonation, without the achievements.
     pub(crate) fn shake_warhead(&self, srv: &mut Server) {
@@ -238,13 +318,21 @@ impl World {
         }
         let (mut info, cooldown) = (state.info, state.cooldown);
         let by = player.map(Player);
+        info.start = now;
+        self.lab_extra(&(silent, info.start, info.scenario, info.kind as u8));
         if !allowed!(self, srv, WarheadStarting { player: by, automatic }) {
             if automatic {
                 self.warhead.automatic_at = None;
             }
             return;
         }
-        info.start = now;
+        let (mut automatic, mut silent, mut player) = (automatic, silent, player);
+        if let Some(answer) = self.lab_answer::<(bool, bool, Option<u32>, (f64, u8, u8))>() {
+            (automatic, silent, player) = (answer.0, answer.1, answer.2);
+            let (start, id, kind) = answer.3;
+            info = info.with(start, id, kind);
+        }
+        let by = player.map(Player);
         self.sync_warhead(info, cooldown);
         self.warhead.trigger = player.or(self.host);
         self.log(crate::server_logs::Module::Warhead, crate::server_logs::Type::GameEvent, "Countdown started.");
@@ -266,6 +354,7 @@ impl World {
             let (seconds, _, kind) = info.timing();
             self.send_authenticated(srv, &subtitle(kind, Some(&seconds.to_string())));
         }
+        self.lab_extra(&silent);
         tell!(self, srv, WarheadStarted { player: by, automatic });
     }
 
@@ -282,6 +371,8 @@ impl World {
         if !allowed!(self, srv, WarheadStopping { player: by }) {
             return;
         }
+        let player = self.lab_answer().unwrap_or(player);
+        let by = player.map(Player);
         if let Some(id) = player.filter(|_| info.remaining(now) <= 15.) {
             self.achieve(srv, id, crate::achievements::Name::ThatWasClose);
         }
@@ -363,12 +454,7 @@ impl World {
                         .filter(|n| n.is_finite())
                         .ok_or("The specified time must be a valid number.")?
                 };
-                let mut info = state.info;
-                info.start = 0.;
-                self.sync_warhead(info, 0.);
-                self.start_warhead(srv, false, true, None);
-                info.start = srv.local_time() + f64::from(remaining - info.duration());
-                self.sync_warhead(info, 0.);
+                self.force_warhead_time(srv, remaining);
                 if subcommand == "settime" {
                     return Ok(format!(
                         "Time remaining to detonation set to {remaining} second{}.",
@@ -506,6 +592,15 @@ impl World {
         if (automatic || self.warhead.deadman_force_countdown)
             && !self.warhead.deadman_active && !self.warhead.detonated
         {
+            // Plugins have waves of their own, and then it can wait for those as well.
+            let now = srv.local_time();
+            if self.patched(crate::plugins::Point::Deadman) && now >= self.warhead.deadman_asked {
+                self.warhead.deadman_asked = now + 0.5;
+                self.warhead.deadman_waits = !self.patches_allow(srv, crate::plugins::Point::Deadman, &());
+            }
+            if self.warhead.deadman_waits && self.patched(crate::plugins::Point::Deadman) {
+                return;
+            }
             self.warhead.deadman_left -= dt;
             if self.warhead.deadman_left < 0. {
                 self.initiate_deadman_switch(srv, self.waves.full_count());
@@ -706,10 +801,7 @@ impl World {
             if !self.warhead.blast_shut && remaining < 2. {
                 self.warhead.blast_shut = true;
                 for i in 0..self.warhead.blast_doors.len() {
-                    let (net, component, door) = &mut self.warhead.blast_doors[i];
-                    door.set(false);
-                    let (net, component) = (*net, *component);
-                    self.edit::<BlastDoor>(net, component, 1).open = false;
+                    self.move_blast_door(srv, i, false);
                 }
             }
             if !self.warhead.doors_opened
@@ -735,7 +827,13 @@ impl World {
 
     fn detonate(&mut self, srv: &mut Server) {
         let player = self.warhead.trigger.filter(|t| self.host != Some(*t)).map(Player);
-        if !allowed!(self, srv, WarheadDetonating { player }) {
+        let allowed = allowed!(self, srv, WarheadDetonating { player });
+        let other = self.lab_answer().filter(|_| allowed);
+        if let Some(trigger) = other {
+            self.warhead.trigger = Some(trigger);
+        }
+        let player = other.filter(|t| self.host != Some(*t)).map(Player).or(player);
+        if !allowed {
             let now = srv.local_time();
             if let Some(info) = self.warhead_state().map(|s| s.info) {
                 self.sync_warhead(info.cancelled(now), now + f64::from(self.auth.config.warhead_cooldown));
@@ -751,16 +849,20 @@ impl World {
             self.log(crate::server_logs::Module::Administrative, crate::server_logs::Type::GameChanging, text);
         }
         self.warhead.detonated = true;
+        // AlphaWarheadController.CanBeDetonated for everybody with a body.
+        let mut inside = Vec::new();
+        for id in self.hub_ids().into_iter().filter(|&id| self.movement.active(id)) {
+            let Some(at) = srv.identity(id).map(|i| i.position) else { continue };
+            inside.push((id, self.layout.room_zone(at) != Some(4) || self.layout.inside_lift(at)));
+        }
+        let ids: Vec<u32> = inside.iter().map(|i| i.0).collect();
+        let hit: Vec<bool> = self.patched_answer(srv, Point::Detonated, &ids, inside.iter().map(|i| i.1).collect());
         for id in self.hub_ids() {
             if !self.current_role(id).is_some_and(|r| r.role.is_alive()) {
                 continue;
             }
-            if self.movement.active(id)
-                && srv.identity(id).is_some_and(|p| {
-                    self.layout.room_zone(p.position) == Some(4)
-                        && !self.layout.inside_lift(p.position)
-                })
-            {
+            let place = ids.iter().position(|&i| i == id);
+            if place.is_some_and(|i| !hit.get(i).copied().unwrap_or(inside[i].1)) {
                 continue;
             }
             // IWarheadImmuneRole.IsImmuneToWarhead.

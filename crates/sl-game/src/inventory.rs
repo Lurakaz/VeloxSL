@@ -40,6 +40,7 @@ mod projectiles;
 pub(crate) mod search;
 mod snowballs;
 mod throwables;
+mod values;
 pub(crate) use firearms::primary_ammo;
 pub(crate) use keycards::is_keycard;
 pub(crate) use throwables::{read_request as read_throwable, Request as ThrowRequest};
@@ -138,6 +139,11 @@ impl Template {
     }
 }
 
+pub(crate) fn prepare() {
+    template(ItemType::None);
+    keycards::prepare();
+    pickups::shapes::prepare();
+}
 pub(crate) fn template(item: ItemType) -> Option<&'static Template> {
     static DATA: OnceLock<HashMap<i32, Template>> = OnceLock::new();
     DATA.get_or_init(|| serde_json::from_str(include_str!("../../../data/items.json")).unwrap())
@@ -355,6 +361,8 @@ pub(crate) struct Inventories {
     scp330: scp330::Scp330,
     scp1344: scp1344::Scp1344,
     jailbirds: jailbird::Jailbirds,
+    /// What plugins made of the protection of single pieces of armor, by their serials.
+    armors: HashMap<u16, [i32; 2]>,
     pub(crate) micro_hids: micro_hid::MicroHids,
     pub(crate) scp1509: scp1509::Scp1509,
     pub(crate) marshmallows: marshmallow::Marshmallows,
@@ -382,6 +390,14 @@ impl Inventories {
         }
         self.last_serial += 1;
         self.last_serial
+    }
+    /// A pickup goes on under another number.
+    pub(crate) fn renumber(&mut self, old: u32, new: u32) {
+        self.scp244.renumber(old, new);
+        self.throwables.renumber(old, new);
+        self.lockers.renumber(old, new);
+        let kept = self.previous.values_mut().flatten();
+        kept.filter(|net| **net == old).for_each(|net| *net = new);
     }
 }
 
@@ -427,7 +443,7 @@ impl World {
         let tails = crate::unity_random::stream().value() >= 0.5;
         let Some(asked) = ask!(self, srv, PlayerFlippingCoin { player, item, tails }) else { return };
         let mut w = NetworkWriter::with_capacity(7);
-        w.write_u16(sl_mirror::message_id(AUTOSYNC));
+        w.write_u16(const { sl_mirror::message_id(AUTOSYNC) });
         w.write_u16(serial);
         w.write_u8(kind);
         w.write_u8(1);
@@ -443,10 +459,26 @@ impl World {
     }
 
     pub(crate) fn armor_type(&self, id: u32) -> Option<ItemType> {
+        self.worn_armor(id).map(|(_, kind)| kind)
+    }
+    fn worn_armor(&self, id: u32) -> Option<(u16, ItemType)> {
         self.inventory(id)?
             .items
             .iter()
-            .find_map(|(_, item)| template(item.kind)?.armor.as_ref().map(|_| item.kind))
+            .find_map(|(serial, item)| template(item.kind)?.armor.as_ref().map(|_| (serial, item.kind)))
+    }
+    /// How much of the damage somebody's armor keeps off his head and his body, in percent.
+    pub(crate) fn armor_protection(&self, id: u32) -> Option<[i32; 2]> {
+        let (serial, kind) = self.worn_armor(id)?;
+        let usual = template(kind)?.armor.as_ref().map(|a| [a.helmet, a.vest])?;
+        Some(if self.inventory.armors.is_empty() { usual } else { self.inventory.armors.get(&serial).copied().unwrap_or(usual) })
+    }
+    /// What a plugin made of the armor with a serial. `None` if it is as usual again.
+    pub(crate) fn tune_armor(&mut self, serial: u16, protection: Option<[i32; 2]>) {
+        match protection {
+            Some(p) => self.inventory.armors.insert(serial, p.map(|v| v.clamp(-10_000, 10_000))),
+            None => self.inventory.armors.remove(&serial),
+        };
     }
 
     pub(crate) fn inventory(&self, id: u32) -> Option<&UserInventory> {
@@ -945,7 +977,7 @@ mod tests {
         let kind = ItemType::Coin as u8;
         let request = [lo, hi, kind, 0];
         let crate::incoming::Incoming::Autosync { serial, kind, payload } = crate::incoming::read(
-            sl_mirror::message_id(AUTOSYNC), &mut sl_mirror::NetworkReader::new(&request),
+            const { sl_mirror::message_id(AUTOSYNC) }, &mut sl_mirror::NetworkReader::new(&request),
         ).unwrap() else { panic!() };
         l.world.process_autosync(&mut l.server, a, serial, kind, payload);
         l.world.uptime += COIN_RATE_LIMIT;

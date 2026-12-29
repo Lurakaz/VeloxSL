@@ -4,7 +4,6 @@ use super::{MovementEffect, PlayerId, Role, Scp096State, StatId, World};
 use crate::{
     damage::{DamageHandler, Kind, Scp096Attack, SPAWN_PROTECTED},
     layout::{self, doors, geometry},
-    roles::is_enemy,
     state::PlayerEffectsController,
     subroutines::{AbilityCooldown, Recipients, TolerantAbilityCooldown},
 };
@@ -14,7 +13,7 @@ use rapier3d::{
 };
 use sl_core::Server;
 use sl_mirror::{NetworkBehaviourRef, NetworkReader, NetworkWriter, WireWrite};
-use sl_plugin::api::{Door, Player};
+use sl_plugin::api::{self, Door, Player, Window};
 use Scp096State::*;
 
 /// Scp096ChargeAbility.DamageObjects.
@@ -259,9 +258,7 @@ impl World {
         }
         let face = self.face(srv, id);
         for &other in ids {
-            if !self
-                .current_role(other)
-                .is_some_and(|r| is_enemy(Role::Scp096.team(), r.role.team()))
+            if !self.enemy_of(Role::Scp096.team(), other)
             {
                 self.movement
                     .motors
@@ -293,18 +290,79 @@ impl World {
     }
 
     pub(crate) fn scp096_input(&mut self, srv: &mut Server, id: u32, index: u8) {
-        let Some(m) = self.movement.motors.get_mut(&id) else {
+        self.scp096_cycle(srv, id, index, 20.);
+    }
+    /// Scp096RageManager.EnragedTimeLeft and TotalRageTime.
+    pub(crate) fn scp096_rage(&self, id: u32) -> (f32, f32) {
+        self.movement.motors.get(&id).map_or((0., 0.), |m| (m.rage.remaining, m.rage.total))
+    }
+    /// What plugins do with the rage: Scp096RageManager and Scp096TargetsTracker.
+    pub(crate) fn command_scp096(&mut self, srv: &mut Server, id: u32, what: u8, target: u32, value: f32) -> Option<()> {
+        self.current_role(id).filter(|r| r.role == Role::Scp096)?;
+        let now = srv.local_time();
+        let m = self.movement.motors.get_mut(&id)?;
+        let raging = matches!(m.effects.scp096, Distressed | Enraged | Charging | PryingGate);
+        match what {
+            // ServerEnrage.
+            0 if !raging => {
+                m.effects.scp096 = Calm;
+                m.rage.activation.trigger(now, 1.);
+                self.scp096_cycle(srv, id, 8, value.max(0.));
+            }
+            // ServerEndEnrage.
+            1 if raging => {
+                if m.effects.scp096 == Distressed {
+                    m.effects.scp096 = Enraged;
+                }
+                self.scp096_input(srv, id, 8);
+            }
+            2 => {
+                self.sessions.get(&target)?;
+                self.add_096_target(srv, id, target, value != 0.);
+            }
+            3 => m.rage.remove_target(target),
+            4 => m.rage.clear(),
+            // EnragedTimeLeft.
+            5 if raging => {
+                m.rage.remaining = value.max(0.);
+                if m.rage.remaining == 0. {
+                    return self.command_scp096(srv, id, 1, 0, 0.);
+                }
+                self.sync_096(srv, id, 6);
+            }
+            // ServerIncreaseDuration.
+            6 if raging => {
+                m.rage.extend(value);
+                self.sync_096(srv, id, 6);
+            }
+            _ => {}
+        }
+        // Plugins see at once what became of the targets.
+        if std::mem::take(&mut self.movement.motors.get_mut(&id)?.rage.dirty) {
+            self.sync_096(srv, id, 3);
+        }
+        Some(())
+    }
+    fn scp096_cycle(&mut self, srv: &mut Server, id: u32, index: u8, mut seconds: f32) {
+        let Some(m) = self.movement.motors.get(&id) else {
             return;
         };
         let now = srv.local_time();
         let player = Player(id);
-        let mut seconds = 20.;
         match (index, m.effects.scp096) {
             (8, Calm | TryingNotToCry) if !m.rage.activation.is_ready(now) => {
                 let Some(asked) = ask!(self, srv, Scp096Enraging { player, seconds }) else {
                     return;
                 };
                 seconds = crate::plugins::finite(asked.seconds).max(0.);
+                if lab_ask!(self, srv, RageChanging { player, state: 1 }).is_none() {
+                    return;
+                }
+            }
+            (8, Enraged | Charging | PryingGate) => {
+                if lab_ask!(self, srv, RageChanging { player, state: 3 }).is_none() {
+                    return;
+                }
             }
             (5, Enraged)
                 if !m.rage.attacking
@@ -380,6 +438,11 @@ impl World {
             Distressed | Calming => {
                 rage.transition -= dt;
                 if rage.transition < 0. {
+                    let state = if prev == Distressed { 2 } else { 0 };
+                    if lab_ask!(self, srv, RageChanging { player: Player(id), state }).is_none() {
+                        return;
+                    }
+                    let m = self.movement.motors.get_mut(&id).unwrap();
                     m.effects.scp096 = if prev == Distressed { Enraged } else { Calm };
                     if prev == Distressed {
                         self.clamp_rage_shield(srv, id);
@@ -441,23 +504,30 @@ impl World {
     /// Scp096HitHandler.AttackHitboxIdentity with each ability's damage and
     /// OnPlayerHit concussion.
     fn hit_096(&mut self, srv: &mut Server, id: u32, victim: u32, attack: Scp096Attack) -> u8 {
-        let target = self.movement.motors[&id].rage.has_target(victim);
-        let (amount, duration) = match (attack, target) {
+        let damage = |target: bool| match (attack, target) {
             (Scp096Attack::Charge, true) => (90., 10.),
             (Scp096Attack::Charge, false) => (35., 4.),
             // Scp096PrygateAbility.HumanDamage, with no concussion.
             (Scp096Attack::GateKill, _) => (200., 0.),
             (_, true) => (60., 2.5),
-            (_, false) => return 0,
+            (_, false) => (0., 0.),
         };
-        let (player, hub) = (Player(id), Player(victim));
+        let target = self.movement.motors[&id].rage.has_target(victim);
+        if damage(target).0 == 0. {
+            return 0;
+        }
+        let (player, hub, shown) = (Player(id), Player(victim), attack as u8);
+        self.lab_extra(&(target, shown));
         if !allowed!(self, srv, Scp096Attacking { player, target: hub }) {
             return 0;
         }
+        let target = self.lab_answer().unwrap_or(target);
+        let (amount, duration) = damage(target);
         let h = DamageHandler::new(Kind::Scp096(attack), amount, self.footprint(id));
         if !self.deal_damage(srv, victim, h) {
             return 0;
         }
+        self.lab_extra(&(target, shown));
         tell!(self, srv, Scp096Attacked { player, target: hub });
         if self.is_dead(victim) {
             return 12;
@@ -493,9 +563,7 @@ impl World {
         let center = origin + rotation * Vector::from(hitbox.offset);
         let mut result = 0;
         for &other in ids {
-            if !self
-                .current_role(other)
-                .is_some_and(|r| is_enemy(Role::Scp096.team(), r.role.team()))
+            if !self.enemy_of(Role::Scp096.team(), other)
             {
                 continue;
             }
@@ -561,9 +629,7 @@ impl World {
         let mut result = 0;
         for other in self.hub_ids() {
             if !self.movement.motors[&id].rage.has_target(other)
-                || !self
-                    .current_role(other)
-                    .is_some_and(|r| is_enemy(Role::Scp096.team(), r.role.team()))
+                || !self.enemy_of(Role::Scp096.team(), other)
             {
                 continue;
             }
@@ -618,10 +684,15 @@ impl World {
                 continue;
             }
             hits.push(net);
+            let (player, window, hand) = (Player(id), Window(pane.window as u32), if charge { 2 } else { 0 });
+            if lab_ask!(self, srv, WindowAttacking { player, window, hand }).is_none() {
+                continue;
+            }
             let attacker = self.footprint(id);
             if self.damage_window(srv, pane.window, damage, Some(&attacker)) {
                 result = 1;
             }
+            lab_tell!(self, srv, WindowAttacked { player, window, hand });
         }
         result
     }
@@ -641,7 +712,12 @@ impl World {
             if self.doors.list[door].kind == doors::Kind::Breakable && self.doors.exact(door) == 1. {
                 continue;
             }
+            let (player, hit, hand) = (Player(id), api::Door(door as u32), if charge { 2 } else { 0 });
+            if lab_ask!(self, srv, DoorAttacking { player, door: hit, hand }).is_none() {
+                continue;
+            }
             self.damage_door(srv, door, damage, doors::damage::SCP_096, Some(id));
+            lab_tell!(self, srv, DoorAttacked { player, door: hit, hand });
         }
     }
 
@@ -708,9 +784,7 @@ impl World {
         let center = self.doors.list[door].position.coords + Vector::y() * height;
         let mut result = 0;
         for &other in ids {
-            if !self
-                .current_role(other)
-                .is_some_and(|r| is_enemy(Role::Scp096.team(), r.role.team()))
+            if !self.enemy_of(Role::Scp096.team(), other)
             {
                 continue;
             }
@@ -783,11 +857,11 @@ impl World {
 
     /// IsActive = false: CastRole.ResetAbilityState while still trying not to cry.
     fn stop_crying(&mut self, srv: &mut Server, id: u32) {
-        let Some(m) = self.movement.motors.get_mut(&id) else {
-            return;
-        };
-        if m.effects.scp096 == TryingNotToCry {
-            m.effects.scp096 = Calm;
+        if self.movement.motors.get(&id).is_some_and(|m| m.effects.scp096 == TryingNotToCry) {
+            if lab_ask!(self, srv, CryingStarting { player: Player(id) }).is_none() {
+                return;
+            }
+            self.movement.motors.get_mut(&id).unwrap().effects.scp096 = Calm;
             self.sync_096(srv, id, 1);
             tell!(self, srv, Scp096StartedCrying { player: Player(id) });
         }
@@ -953,6 +1027,34 @@ mod tests {
         assert_eq!(frame(&mut l, 0.01), [Scp096State::Distressed]);
         assert_eq!(frame(&mut l, 0.01), []);
         assert_eq!(frame(&mut l, 6.11), [Scp096State::Enraged]);
+    }
+
+    #[tokio::test]
+    async fn labapi_holds_back_the_rage() {
+        use crate::plugins::{more::RageChanging, tests::LabSpy};
+        let mut l = setup().await;
+        let id = l.players[0];
+        let spy = LabSpy::new(&mut l);
+        let refuse = |refused: u8| spy.on(move |e: &mut RageChanging| e.allowed = e.state != refused);
+        let state = |l: &Lobby| l.world.movement.motors[&id].effects.scp096;
+        l.world.tick_096(&mut l.server, id, 0.01, &l.players);
+        refuse(1);
+        input(&mut l, 8, vec![]);
+        assert_eq!(state(&l), Calm);
+        refuse(2);
+        input(&mut l, 8, vec![]);
+        assert_eq!(state(&l), Distressed);
+        l.world.tick_096(&mut l.server, id, 6.11, &l.players);
+        assert_eq!(state(&l), Distressed);
+        refuse(3);
+        l.world.tick_096(&mut l.server, id, 0.01, &l.players);
+        assert_eq!(state(&l), Enraged);
+        input(&mut l, 8, vec![]);
+        assert_eq!(state(&l), Enraged);
+        refuse(9);
+        input(&mut l, 8, vec![]);
+        assert_eq!(state(&l), Calming);
+        assert_eq!(spy.took::<RageChanging>().iter().map(|e| e.state).collect::<std::collections::BTreeSet<_>>().len(), 3);
     }
 
     #[tokio::test]

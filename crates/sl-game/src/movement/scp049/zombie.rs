@@ -1,5 +1,5 @@
 //! ZombieAttackAbility sends a trigger and a separately backtracked hit.
-use super::{is_enemy, DamageHandler, Kind, Recipients, Role, World};
+use super::{DamageHandler, Kind, Recipients, Role, World};
 use sl_core::Server;
 use sl_mirror::NetworkReader;
 
@@ -26,9 +26,7 @@ impl World {
         };
         let mut best = None;
         for other in self.hub_ids() {
-            if !self
-                .current_role(other)
-                .is_some_and(|r| is_enemy(Role::Scp0492.team(), r.role.team()))
+            if !self.enemy_of(Role::Scp0492.team(), other)
             {
                 continue;
             }

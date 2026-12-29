@@ -81,6 +81,9 @@ pub trait Moderation: Send + Sync {
     fn whitelisted(&self, _user: &str) -> bool {
         false
     }
+    /// Replaces [`Self::whitelisted`]'s list and that of the reserved slots. `on` is whether only people on the whitelist may
+    /// join, `asked` whether plugins say who else may.
+    fn set_lists(&self, _whitelist: Vec<String>, _reserved: Vec<String>, _on: bool, _asked: bool) {}
     fn muted(&self, user: &str, intercom: bool) -> bool;
     fn set_muted(&self, _user: &str, _intercom: bool, _mute: bool) -> std::io::Result<()> {
         Ok(())
@@ -94,6 +97,10 @@ pub struct Auth {
     pub central: Arc<CentralKey>,
 }
 pub fn random(len: usize) -> String {
+    #[cfg(test)]
+    if crate::chance::SEEDED.with_borrow(|rng| rng.is_some()) {
+        return Alphanumeric.sample_string(&mut crate::chance::Chance, len);
+    }
     Alphanumeric.sample_string(&mut OsRng, len)
 }
 pub fn hash_id(id: &str) -> String {
@@ -210,7 +217,7 @@ impl Signed {
         }
         let parse =
             |s: &str| OffsetDateTime::parse(s, &Rfc3339).map_err(|_| "invalid token timestamp");
-        let now = OffsetDateTime::now_utc();
+        let now = crate::chance::utc();
         if parse(&t.expiration_time)? < now {
             return error(format!("expired token used for {usage}"));
         }

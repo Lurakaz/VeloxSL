@@ -7,13 +7,13 @@ use crate::{
 use serde::Deserialize;
 use sl_config::{yaml::parse_comma_separated_string, GameConfig, YamlConfig};
 use sl_core::{ComponentMeta, Identity, Server, Visibility, RELIABLE};
-use sl_mirror::{sync, NetworkWriter, Result, WireWrite};
+use sl_mirror::{sync, NetworkReader, NetworkWriter, Result, WireRead, WireWrite};
 use std::sync::OnceLock;
 
 /// SubtitleMessageExtensions.WriteSubtitleMessage for a single part.
 pub(crate) fn subtitle(kind: u8, argument: Option<&str>) -> NetworkWriter {
     let mut w = NetworkWriter::new();
-    w.write_u16(sl_mirror::message_id("Subtitles.SubtitleMessage"));
+    w.write_u16(const { sl_mirror::message_id("Subtitles.SubtitleMessage") });
     w.write_u8(1);
     w.write_bool(argument.is_some());
     if let Some(arg) = argument {
@@ -42,6 +42,24 @@ impl World {
         srv.send_rpc(host, 10, hash, w.as_slice(), RELIABLE, true);
     }
 
+    /// IServerInteractable.ServerInteract of whatever the object is, after its verification rule.
+    pub(crate) fn use_object(&mut self, srv: &mut Server, n: u32, target: u32, panel: u8) {
+        if !self.interact_warhead(srv, n, target, panel)
+            && !self.interact_toy(srv, n, target, panel)
+            && !self.interact_generator(srv, n, target, panel)
+            && !self.interact_station(srv, n, target, panel)
+            && !self.interact_phone(srv, n, target, panel)
+            && !self.interact_audio_log(srv, n, target, panel)
+            && !self.interact_snowpile(srv, n, target, panel)
+            && !self.interact_cake(srv, n, target, panel)
+            && !self.interact_tree(srv, n, target, panel)
+            && !self.try_interact_scp330(srv, n, target, panel)
+            && !self.interact_scp914(srv, n, target, panel)
+        {
+            self.interact(srv, n, target, panel);
+        }
+    }
+
     /// StandardDistanceVerification.Default.
     pub(crate) fn verify_facility_interaction(&mut self, srv: &Server, player: u32, point: [f32; 3]) -> bool {
         self.verify_interaction_within(srv, player, point, 2.42)
@@ -49,6 +67,9 @@ impl World {
 
     /// StandardDistanceVerification.ServerCanInteract.
     pub(crate) fn verify_interaction_within(&mut self, srv: &Server, player: u32, point: [f32; 3], reach: f32) -> bool {
+        if self.used_by_plugin() {
+            return true;
+        }
         if self.cuffs_block_interaction(player) || self.has_block(player, crate::blockers::blocked::GENERAL) {
             return false;
         }
@@ -328,8 +349,13 @@ impl Lobby {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Ammo(u8, u16);
+impl<'a> WireRead<'a> for Ammo {
+    fn read_from(r: &mut NetworkReader<'a>) -> Result<Self> {
+        Ok(Self(r.read_u8()?, r.read_u16()?))
+    }
+}
 impl WireWrite for Ammo {
     fn write_to(&self, w: &mut NetworkWriter) -> Result<()> {
         w.write_u8(self.0);
@@ -337,7 +363,7 @@ impl WireWrite for Ammo {
         Ok(())
     }
 }
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Template(i32, String, String);
 impl Template {
     fn parse(value: String) -> Option<Self> {
@@ -349,6 +375,13 @@ impl Template {
             .find(|(u, _)| secs >= *u)
             .unwrap_or((1, "s"));
         Some(Self(secs / 60, format!("{}{suffix}", secs / unit), reason))
+    }
+}
+impl<'a> WireRead<'a> for Template {
+    fn read_from(r: &mut NetworkReader<'a>) -> Result<Self> {
+        let duration = r.read_i32()?;
+        let mut text = || Ok(r.read_string()?.unwrap_or_default().to_owned());
+        Ok(Self(duration, text()?, text()?))
     }
 }
 impl WireWrite for Template {
@@ -364,17 +397,44 @@ pub(crate) struct SyncConfig {
     categories: [i8; 10],
     ammo: Vec<Ammo>,
     templates: Vec<Template>,
+    /// EnableRemoteAdminPredefinedBanTemplates.
+    offer: bool,
     pub(crate) flags: u8,
     pub(crate) name: String,
     pub(crate) mode: String,
     pub(crate) url: String,
     pub(crate) token: String,
+    /// The lists that are other ones since the last changes went out.
+    anew: u64,
 }
+/// Says that lists changed, in a place no field has.
+const LISTS: u64 = 1 << 63;
 impl SyncConfig {
-    /// The SyncVars, keeping the synchronized lists.
-    pub(crate) fn copy_vars(&mut self, other: &Self) {
-        self.flags = other.flags;
-        self.name.clone_from(&other.name);
+    /// Takes the values of another one, and says which are new.
+    pub(crate) fn renew(&mut self, next: &Self) -> u64 {
+        let lists = [self.categories != next.categories, self.ammo != next.ammo, self.templates != next.templates];
+        let fields = [self.flags != next.flags, self.name != next.name, self.offer != next.offer, self.mode != next.mode, self.url != next.url];
+        let bits = |all: &[bool]| all.iter().enumerate().map(|(i, &on)| u64::from(on) << i).sum::<u64>();
+        let anew = self.anew | bits(&lists);
+        *self = Self { anew, ..next.clone() };
+        bits(&fields) | if anew == 0 { 0 } else { LISTS }
+    }
+    /// The state a plugin gave its copy.
+    pub(crate) fn read(&self, state: &[u8]) -> Result<Self> {
+        let r = &mut NetworkReader::new(state);
+        let mut next = self.clone();
+        let categories = sync::read_snapshot::<i8>(r)?.0;
+        for (to, from) in next.categories.iter_mut().zip(categories) {
+            *to = from;
+        }
+        next.ammo = sync::read_snapshot(r)?.0;
+        next.templates = sync::read_snapshot(r)?.0;
+        next.flags = r.read_u8()?;
+        next.name = r.read_string()?.unwrap_or_default().into();
+        next.offer = r.read_bool()?;
+        next.mode = r.read_string()?.unwrap_or_default().into();
+        next.url = r.read_string()?.unwrap_or_default().into();
+        Ok(next)
     }
     pub(crate) fn achievements_enabled(&self) -> bool {
         self.flags & 2 == 0
@@ -390,6 +450,8 @@ impl SyncConfig {
             Vec::new()
         };
         Self {
+            anew: 0,
+            offer: !templates.is_empty(),
             categories: game.category_limits,
             ammo: [29, 22, 28, 27, 19]
                 .into_iter()
@@ -410,17 +472,31 @@ impl SyncConfig {
 }
 impl Behaviour for SyncConfig {
     fn serialize_objects(&self, w: &mut NetworkWriter, initial: bool) -> Result<()> {
-        sync::write_sync_objects(w, initial, 3, 0, |i, w| match i {
-            0 => sync::write_snapshot(w, &self.categories, 0),
-            1 => sync::write_snapshot(w, &self.ammo, 0),
-            _ => sync::write_snapshot(w, &self.templates, 0),
+        /// All of a list, or that it was emptied and filled again. Whoever gets all of it now skips the changes that follow.
+        fn list<T: WireWrite + Clone>(w: &mut NetworkWriter, initial: bool, anew: bool, items: &[T]) -> Result<()> {
+            if initial {
+                return sync::write_snapshot(w, items, if anew { items.len() as u32 + 1 } else { 0 });
+            }
+            let adds = items.iter().cloned().map(sync::ListOp::Add);
+            sync::write_delta(w, &std::iter::once(sync::ListOp::Clear).chain(adds).collect::<Vec<_>>())
+        }
+        sync::write_sync_objects(w, initial, 3, self.anew, |i, w| {
+            let anew = self.anew & 1 << i != 0;
+            match i {
+                0 => list(w, initial, anew, &self.categories),
+                1 => list(w, initial, anew, &self.ammo),
+                _ => list(w, initial, anew, &self.templates),
+            }
         })
     }
+    fn clear(&mut self) {
+        self.anew = 0;
+    }
     fn serialize(&self, w: &mut NetworkWriter, initial: bool, dirty: u64) -> Result<()> {
-        sync::write_sync_vars(w, initial, 31, dirty, |i, w| match i {
+        sync::write_sync_vars(w, initial, 31, dirty & !LISTS, |i, w| match i {
             0 => self.flags.write_to(w),
             1 => w.write_string(Some(&self.name)),
-            2 => (!self.templates.is_empty()).write_to(w),
+            2 => self.offer.write_to(w),
             3 => w.write_string(Some(&self.mode)),
             _ => w.write_string(Some(&self.url)),
         })

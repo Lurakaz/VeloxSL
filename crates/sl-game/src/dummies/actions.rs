@@ -193,10 +193,39 @@ impl World {
         }
     }
 
+    /// DummyKeyEmulator.AddEntry and RemoveEntry of an item, or of an ability by its SyncIndex, which plugins call:
+    /// 0 presses a key once, 1 holds it and 2 lets go.
+    pub(crate) fn press_dummy_key(&mut self, srv: &mut Server, id: u32, item: Option<u16>, ability: u8, key: &str, press: u8) {
+        let Some(key) = Key::named(key).filter(|_| self.is_dummy(id)) else { return };
+        let press = [Press::Click, Press::Hold, Press::Release][usize::from(press.min(2))];
+        let act = match item {
+            Some(serial) if self.inventory(id).is_some_and(|i| i.items.get(serial).is_some()) => Act::Item(serial, key, press),
+            None if (1..=self.dummy_classes(id).len()).contains(&usize::from(ability)) => Act::Ability(ability, key, press),
+            _ => return,
+        };
+        if self.dummies.busy == Some(id) {
+            self.dummies.late.push(act);
+        } else {
+            self.run_dummy_action(srv, id, act);
+        }
+    }
+
     /// Update of the subroutines and EquipUpdate of the items of every dummy,
     /// then DummyKeyEmulator.LateUpdate.
     pub(crate) fn update_dummies(&mut self, srv: &mut Server, dt: f32) {
         for id in self.dummy_ids() {
+            self.dummies.busy = Some(id);
+            self.update_dummy(srv, id, dt);
+            self.dummies.busy = None;
+            for act in std::mem::take(&mut self.dummies.late) {
+                if self.is_dummy(id) {
+                    self.run_dummy_action(srv, id, act);
+                }
+            }
+        }
+    }
+    fn update_dummy(&mut self, srv: &mut Server, id: u32, dt: f32) {
+        {
             let mut input = self.dummies.input.remove(&id).unwrap_or_default();
             if self.dummies.reset.remove(&id) {
                 input.abilities.clear();
@@ -216,7 +245,7 @@ impl World {
                 self.update_dummy_item(srv, id, serial, input.items.entry(serial).or_default(), dt);
             }
             if !self.is_dummy(id) {
-                continue;
+                return;
             }
             for a in input.abilities.values_mut() {
                 a.keys.late_update();

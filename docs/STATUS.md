@@ -2,7 +2,7 @@
 
 Every subsystem below is implemented and reviewed against the decompiled C#, the game's
 assets and the automated test suite. Known differences from the original are in the
-[README](../README.md#known-limitations).
+[README of rust-sl](https://github.com/rustsl-labs/rust-sl#known-limitations).
 
 ## Networking
 
@@ -14,7 +14,8 @@ ACKs, merging, fragmentation, ping and A2S queries.
 **Central server and preauth.** Cached central public key, ECDSA signatures, preauth
 challenges and idle mode. Server name expressions (`{player_count}`, `{if,...}`). Player
 reports reach staff, the Discord webhook and Northwood. The public server list, with its
-verification and the `!` central commands; see the [README](../README.md#public-server-list).
+verification and the `!` central commands; see the
+[README of rust-sl](https://github.com/rustsl-labs/rust-sl#public-server-list).
 
 **Configuration.** `YamlConfig` with the original semantics, the dedicated server folder
 layout and `config_gameplay.txt`. `cmdbinding.txt` is synced to clients when
@@ -25,7 +26,8 @@ password, permissions and kick power from the config, command responses, and con
 subscriptions.
 
 **Plugins.** Native libraries in Rust with about 300 events, commands, permissions, settings,
-timers and server-specific settings menus. See [`PLUGINS.md`](PLUGINS.md).
+timers and server-specific settings menus, or the same in C#. See [`PLUGINS.md`](PLUGINS.md).
+VeloxSL also runs plugins made for LabAPI: [`LABAPI.md`](LABAPI.md).
 
 **Logs and metrics.** `ServerLogs` files with the original modules and types, and the round
 metrics JSON of `save_metrics`.

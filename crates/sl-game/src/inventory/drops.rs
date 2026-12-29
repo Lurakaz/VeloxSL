@@ -72,6 +72,10 @@ impl World {
 
     /// InventoryLimits.GetCategoryLimit.
     pub(crate) fn category_limit(&self, id: u32, category: u8) -> i8 {
+        self.patched_limit(id, category).unwrap_or_else(|| self.usual_category_limit(id, category))
+    }
+    /// The same without the patches of plugins.
+    pub(crate) fn usual_category_limit(&self, id: u32, category: u8) -> i8 {
         let mut limit = match self.auth.config.category_limits.get(usize::from(category)) {
             Some(&n) => i32::from(n),
             None => return i8::MAX,
@@ -87,15 +91,28 @@ impl World {
     /// ItemBase.ServerDropItem with the item overrides.
     pub(crate) fn server_drop_item(&mut self, srv: &mut Server, id: u32, serial: u16) -> Option<u32> {
         let kind = self.inventory(id)?.items.get(serial)?.kind;
-        if let Some(result) = self.scp_item_drop(srv, id, serial, kind) {
-            return result;
+        let net = match self.scp_item_drop(srv, id, serial, kind) {
+            Some(result) => result,
+            None => self.server_drop_item_base(srv, id, serial),
+        };
+        self.dropped_for_patches(srv, id, serial, net)
+    }
+    /// Patches of ItemBase.ServerDropItem see what became of the item, and can do something else with it.
+    pub(super) fn dropped_for_patches(&mut self, srv: &mut Server, id: u32, serial: u16, net: Option<u32>) -> Option<u32> {
+        if let Some(net) = net.filter(|_| self.patched(crate::plugins::Point::Dropped)) {
+            self.patches_see(srv, crate::plugins::Point::Dropped, &(id, serial, net));
         }
-        self.server_drop_item_base(srv, id, serial)
+        net
     }
 
     /// ItemBase.ServerDropItem: spawn the pickup, then remove the instance.
     pub(super) fn server_drop_item_base(&mut self, srv: &mut Server, id: u32, serial: u16) -> Option<u32> {
         let item = *self.inventory(id)?.items.get(serial)?;
+        // What was thrown is on its way and only stays in the hand until the animation is over.
+        if self.throwable_pending_removal(serial) {
+            self.server_remove_item(srv, id, serial);
+            return None;
+        }
         template(item.kind)?.pickup?;
         let info = Info {
             kind: item.kind,
@@ -164,6 +181,9 @@ impl World {
         let Some((camera, rotation)) = self.camera_pose(srv, id) else {
             return;
         };
+        if lab_ask!(self, srv, ItemThrowing { player: Player(id), pickup: Pickup(net) }).is_none() {
+            return;
+        }
         let velocity = self.hub_velocity(id);
         let weight = self.pickup(net).map_or(1., |p| p.info.weight).max(0.001);
         let forward = rotation * Vector::z();

@@ -4,7 +4,6 @@ use super::{motor, scp106_attack, scp173, scp939, Melee, SpawnPoint, World};
 use crate::{
     dummies::keys::{Edge, Key, Listener},
     layout::geometry::ATTACK,
-    roles::is_enemy,
     subroutines::Received,
 };
 use rapier3d::{na::UnitQuaternion, prelude::Vector};
@@ -89,7 +88,7 @@ impl World {
         };
         let at = Vector::from(at.position);
         let hubs = self.hub_ids().into_iter().filter(|&hub| {
-            let enemy = self.current_role(hub).is_some_and(|r| is_enemy(role.role.team(), r.role.team()));
+            let enemy = self.enemy_of(role.role.team(), hub);
             hub != id && enemy && self.movement.active(hub)
         });
         hubs.filter_map(|hub| Some((hub, Vector::from(srv.identity(hub)?.position))))
@@ -113,8 +112,8 @@ impl World {
         }
         let end = camera + forward * nearest;
         let clear = !self.layout.scene.obstructed(camera.into(), end.into(), ATTACK);
-        let team = self.current_role(id)?.role.team();
-        hit.filter(|(o, _)| clear && self.current_role(*o).is_some_and(|r| is_enemy(team, r.role.team())))
+        let team = self.team_of(id)?;
+        hit.filter(|(o, _)| clear && self.enemy_of(team, *o))
     }
 
     /// RagdollAbilityBase.CanFindCorpse: the body the camera points at.

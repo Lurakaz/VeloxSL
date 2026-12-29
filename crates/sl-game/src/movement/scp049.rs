@@ -4,7 +4,6 @@ use super::{MovementEffect, PlayerId, PlayerRoleManager, Role, World};
 use crate::{
     damage::{DamageHandler, Footprint, Kind, KILL},
     layout::{geometry, settings},
-    roles::is_enemy,
     state::PlayerEffectsController,
     subroutines::{AbilityCooldown, Recipients},
 };
@@ -257,9 +256,7 @@ impl World {
         }
         let doc = &self.movement.doctors[&id];
         if let Some(target) = doc.target {
-            let valid = self
-                .current_role(target)
-                .is_some_and(|r| is_enemy(Role::Scp049.team(), r.role.team()))
+            let valid = self.enemy_of(Role::Scp049.team(), target)
                 && self.movement.active(target)
                 && !doc.tracking.is_ready(now);
             if !valid || !self.validate_visibility(srv, id, target).0 {
@@ -323,9 +320,7 @@ impl World {
         let Some(m) = self.movement.motors.get(&target) else {
             return;
         };
-        if !self
-            .current_role(target)
-            .is_some_and(|r| is_enemy(Role::Scp049.team(), r.role.team()))
+        if !self.enemy_of(Role::Scp049.team(), target)
         {
             return;
         }
@@ -339,6 +334,7 @@ impl World {
             if !allowed!(self, srv, Scp049UsingSense { player, target: Some(Player(target)) }) {
                 return;
             }
+            let target = self.lab_answer().filter(|&other| self.movement.active(other)).unwrap_or(target);
             let doc = self.movement.doctors.get_mut(&id).unwrap();
             doc.tracking.trigger(now, 20.);
             doc.target = Some(target);
@@ -373,14 +369,17 @@ impl World {
             .values[MovementEffect::CardiacArrest as usize]
             != 0;
         let hub = Player(target);
+        let sensed = self.movement.doctors[&id].target == Some(target);
+        self.lab_extra(&sensed);
         let Some(asked) = ask!(self, srv, Scp049Attacking { player, target: hub, instant_kill: instant }) else {
             return;
         };
         let instant = asked.instant_kill;
+        let (sensed, pause): (bool, f32) = self.lab_answer().unwrap_or((sensed, 1.5));
         let doc = self.movement.doctors.get_mut(&id).unwrap();
-        doc.attack.trigger(now, 1.5);
+        doc.attack.trigger(now, crate::plugins::finite(pause).into());
         doc.instant = instant;
-        doc.sensed = doc.target == Some(target);
+        doc.sensed = sensed;
         let attacker = self.footprint(id);
         if instant {
             self.deal_damage(
@@ -404,6 +403,7 @@ impl World {
         }
         self.sync_doctor(srv, id, ATTACK, Recipients::Ready);
         self.hitmarker(srv, id, false);
+        self.lab_extra(&sensed);
         tell!(self, srv, Scp049Attacked { player, target: hub, instant_kill: instant });
     }
 
@@ -465,7 +465,7 @@ impl World {
             return;
         };
         let b = &mut m.bloodlust;
-        b.looking = looking;
+        let turned = std::mem::replace(&mut b.looking, looking) != looking;
         b.timer = (b.timer + if looking { dt } else { -dt }).clamp(0., 5.);
         if b.timer > 0.3 {
             b.active = true;
@@ -479,6 +479,9 @@ impl World {
             let speed =
                 (m.speeds[2] + if b.active { 0.125 } else { -0.25 }).clamp(speeds[2], speeds[3]);
             m.speeds[2..4].fill(speed);
+        }
+        if turned {
+            lab_tell!(self, srv, StareChanged { player: Player(id), looking });
         }
         self.server_send_rpc(srv, id, BLOODLUST, Recipients::Ready, |w| {
             w.write_bool(looking)
@@ -520,7 +523,7 @@ mod tests {
         trigger(&mut l, doc, 5, &[]);
         trigger(&mut l, doc, 5, &[]);
         let player = l.world.player_id(doc).unwrap() as u8;
-        let code = sl_mirror::message_id(MESSAGE).to_le_bytes();
+        let code = const { sl_mirror::message_id(MESSAGE) }.to_le_bytes();
         let mut packet = vec![code[0], code[1], 5, player, 5, 32];
         packet.extend([0; 16]);
         packet.extend((now + 20.).to_le_bytes());

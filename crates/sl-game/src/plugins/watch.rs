@@ -1,11 +1,13 @@
 //! Events about changes nobody announces: the game compares every frame with the one before.
-use super::{ev, facility::tint_of, finite};
+use super::{ev, facility::tint_of, finite, more};
 use crate::{movement::Scp096State as Rage, state::PlayerEffectsController, World};
 use sl_core::Server;
 use sl_plugin::{
-    api::{Door, Elevator, Player, Room},
+    api::{Door, Elevator, Pickup, Player, Room, Toy},
     types::{DoorLock, Effect, ElevatorSequence, FacilityZone, MovementState, Scp096State},
 };
+
+use std::collections::BTreeMap;
 
 /// Component index of PlayerEffectsController.
 const EFFECTS: usize = 2;
@@ -39,6 +41,8 @@ pub(crate) struct Seen {
 /// The state of the map in the last frame, by index.
 #[derive(Default)]
 pub(crate) struct Facility {
+    /// Who and what is in an elevator or in the waypoint of a toy, by its waypoint.
+    riders: BTreeMap<u32, u8>,
     locks: Vec<Last<u16>>,
     lifts: Vec<Last<i32>>,
     lights: Vec<Last<bool>>,
@@ -173,9 +177,35 @@ impl World {
         self.get::<PlayerEffectsController>(id, EFFECTS).map(|e| e.values.clone()).unwrap_or_default()
     }
 
+    /// ElevatorWaypoint and AdminToyWaypoint, which know what they carry.
+    fn watch_riders(&mut self, srv: &mut Server, last: BTreeMap<u32, u8>) -> BTreeMap<u32, u8> {
+        if !(self.wants::<more::LiftPassenger>() || self.wants::<more::ToyPassenger>()) {
+            return last;
+        }
+        let carried = |w: &World, id: u8| id != 0 && (id < 32 || w.layout.toy_waypoint(id).is_some());
+        let people = self.hub_ids().into_iter().filter(|&id| self.movement.active(id));
+        let people = people.filter_map(|id| Some((id, self.layout.relative(srv.identity(id)?.position, 0.)?.waypoint)));
+        let things = self.inventory.pickups.bodies.iter().map(|(&net, body)| (net, body.waypoint));
+        let now: BTreeMap<u32, u8> = people.chain(things).filter(|&(_, id)| carried(self, id)).collect();
+        let left = last.iter().filter(|(net, id)| now.get(net) != Some(id)).map(|(&net, &id)| (net, id, false));
+        let came = now.iter().filter(|(net, id)| last.get(net) != Some(id)).map(|(&net, &id)| (net, id, true));
+        for (net, id, inside) in left.chain(came) {
+            let pickup = self.inventory.pickups.bodies.contains_key(&net).then_some(Pickup(net));
+            let player = self.sessions.contains_key(&net).then_some(Player(net));
+            if pickup.is_none() && player.is_none() {
+                continue;
+            }
+            if let Some(lift) = self.layout.elevator_index(id) {
+                lab_tell!(self, srv, LiftPassenger { lift: Elevator(lift as u32), player, pickup, inside });
+            } else if let Some(toy) = self.toy_with_waypoint(id) {
+                lab_tell!(self, srv, ToyPassenger { toy: Toy(toy), player, pickup, inside });
+            }
+        }
+        now
+    }
     pub(super) fn watch_facility(&mut self, srv: &mut Server) {
         let mut last = std::mem::take(&mut self.plugins.facility);
-        let mut seen = Facility::default();
+        let mut seen = Facility { riders: self.watch_riders(srv, std::mem::take(&mut last.riders)), ..Facility::default() };
         if self.wants::<ev::DoorLockChanged>() {
             let now = self.doors.list.iter().map(|d| d.vars.locks);
             for (i, old, locks) in changes(&mut last.locks, now) {

@@ -32,6 +32,15 @@ struct Client {
     rights: Option<QueryRights>,
 }
 
+/// Somebody a plugin runs a command for, who is neither a player nor on a query connection.
+#[derive(Debug)]
+pub(crate) struct Speaker {
+    /// The number by which the plugin's side knows him.
+    pub id: u32,
+    pub name: String,
+    pub rights: QueryRights,
+}
+
 #[derive(Default)]
 pub(crate) struct Query {
     /// CustomNetworkManager.QueryServer != null.
@@ -39,13 +48,43 @@ pub(crate) struct Query {
     clients: BTreeMap<u64, Client>,
     /// The client whose command is running.
     sender: Option<u64>,
+    /// Comes before the client.
+    speaker: Option<Speaker>,
+    /// What the speaker was told instead of an answer.
+    refusal: Option<(bool, String)>,
     /// The client that asked for the config reload in progress.
     reloading: Option<u64>,
     output: Vec<(u64, QueryOutput)>,
 }
 
 impl Query {
+    /// Lets somebody else speak from now on, or the server itself. Gives back who did before, for [`Self::speak_again`].
+    pub(crate) fn speak(&mut self, who: Option<Speaker>) -> (Option<u64>, Option<Speaker>) {
+        (self.sender.take(), std::mem::replace(&mut self.speaker, who))
+    }
+    pub(crate) fn speak_again(&mut self, before: (Option<u64>, Option<Speaker>)) {
+        (self.sender, self.speaker) = before;
+    }
+    pub(crate) fn refusal(&mut self) -> Option<(bool, String)> {
+        self.refusal.take()
+    }
+    /// Whoever runs the command of the moment without being a player: his number or that of his connection, and what he may do.
+    pub(crate) fn who(&self) -> Option<(u32, u64, &str, u64, u8)> {
+        let (name, rights) = self.current()?;
+        let id = self.speaker.as_ref().map_or(0, |s| s.id);
+        Some((id, self.sender.unwrap_or_default(), name, rights.permissions, rights.kick_power))
+    }
+    /// Tells a client something it did not ask for with a command.
+    pub(crate) fn tell(&mut self, key: u64, admin: bool, success: bool, text: &str) {
+        if self.clients.get(&key).is_some_and(|c| c.rights.is_some()) {
+            let text = text.into();
+            self.send(key, if admin { QueryOutput::RemoteAdmin { success, text } } else { QueryOutput::Console(text) });
+        }
+    }
     fn current(&self) -> Option<(&str, &QueryRights)> {
+        if let Some(speaker) = &self.speaker {
+            return Some((&speaker.name, &speaker.rights));
+        }
         let client = self.clients.get(&self.sender?)?;
         Some((&client.id, client.rights.as_ref()?))
     }
@@ -164,6 +203,16 @@ impl World {
         self.query.sender = None;
     }
 
+    /// Whether a client may ask the central servers something in the name of the server. If not, it is told.
+    pub fn query_may_use_console(&mut self, key: u64) -> bool {
+        const SERVER_CONSOLE: u64 = 1 << 16;
+        let may = self.query.clients.get(&key).and_then(|c| c.rights.as_ref()).is_some_and(|r| r.permissions & SERVER_CONSOLE != 0);
+        if !may {
+            let text = "You don't have permissions to execute this command.\nRequired permission: ServerConsoleCommands";
+            self.query.tell(key, true, false, text);
+        }
+        may
+    }
     fn run_query_command(&mut self, srv: &mut Server, key: u64, line: &str) -> Option<QueryOutput> {
         if let Some(text) = line.strip_prefix('@').filter(|t| !t.is_empty()) {
             const ADMIN_CHAT: u64 = 1 << 23;
@@ -202,6 +251,9 @@ impl World {
         self.query.reloading = None;
         if let Some(key) = self.query.sender {
             self.query.send(key, QueryOutput::RemoteAdmin { success, text });
+        } else if self.query.speaker.is_some() {
+            let text = text.split_once('#').map_or(&*text, |(_, text)| text).into();
+            self.query.refusal = Some((success, text));
         }
     }
 

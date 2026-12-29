@@ -136,6 +136,11 @@ impl Lobby {
 }
 impl Drop for Lobby {
     fn drop(&mut self) {
+        // The plugins hear the rest, and may tell what they saw, even if the test failed.
+        if std::env::var_os("SL_LAB").is_some() {
+            self.world.update_plugins(&mut self.server, 0.);
+            self.world.stop_lab(&mut self.server);
+        }
         self.server.net().stop();
     }
 }

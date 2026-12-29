@@ -112,7 +112,7 @@ pub(crate) fn write_message(
     kind: MessageType,
     value: f32,
 ) {
-    w.write_u16(message_id(STAT_MESSAGE));
+    w.write_u16(const { message_id(STAT_MESSAGE) });
     w.write_u32(net_id);
     w.write_u8(stat as u8);
     w.write_u8(kind as u8);
@@ -150,6 +150,8 @@ pub(crate) struct PlayerStats {
     essence_full: Option<f64>,
     essence_regen: Option<f64>,
     pub(crate) hume_next_regen: f64,
+    /// What a plugin made of RegenerationRate and RegenerationCooldown of the role's shield.
+    pub(crate) hume_tuned: [Option<f32>; 2],
     pub(crate) hurt_timestamp: f64,
 }
 impl Default for PlayerStats {
@@ -164,6 +166,7 @@ impl Default for PlayerStats {
             essence_full: None,
             essence_regen: None,
             hume_next_regen: 0.,
+            hume_tuned: [None; 2],
             hurt_timestamp: 0.,
         }
     }
@@ -428,6 +431,7 @@ impl PlayerStats {
         // AdminFlagsStat keeps its flags across roles.
         dirty(&mut self.stats[StatId::AdminFlags as usize]);
         // HumeShieldStat
+        self.hume_tuned = [None; 2];
         dirty(&mut self.stats[StatId::HumeShield as usize]);
         if !hume_role {
             self.set_max(StatId::HumeShield, f32::MIN, now);
@@ -501,11 +505,17 @@ impl World {
         let (role, item, gun) = (self.role_hume(srv, id), self.item_hume(id), self.scp127_hume(id));
         (role.0 + item.0 + gun.0, role.1 + item.1 + gun.1)
     }
+    /// HumeShieldModuleBase.HsMax and HsRegeneration of a role that has a shield.
+    pub(crate) fn role_shield(&self, srv: &Server, id: u32) -> Option<(f32, f32)> {
+        self.hume_module(id)?;
+        Some(self.role_hume(srv, id))
+    }
     fn role_hume(&self, srv: &Server, id: u32) -> (f32, f32) {
         let (Some(hume), Some(stats)) = (self.hume_module(id), self.stats(id)) else {
             return (0., 0.);
         };
         let now = srv.local_time();
+        let rate = stats.hume_tuned[0].unwrap_or(hume.regen);
         let mut max = templates::evaluate(&hume.curve, stats.normalized(StatId::Health));
         // Every controller derives from DynamicHumeShieldController.HsMax.
         if let Some(multiplier) = self.scp_overflow {
@@ -514,7 +524,7 @@ impl World {
         let blocked = self.rage_blocks_shield(id) || self.hypothermia_blocks_shield(id);
         let dynamic = if stats.hume_next_regen < now && !blocked {
             // Scp096TryNotToCryAbility.HumeRegenerationMultiplier.
-            hume.regen * if self.trying_not_to_cry(id) { 2. } else { 1. }
+            rate * if self.trying_not_to_cry(id) { 2. } else { 1. }
         } else {
             0.
         };
@@ -530,7 +540,7 @@ impl World {
             }
             // This controller intentionally bypasses the normal damage cooldown.
             "Scp106HumeShieldController" if self.motor_stalking(id) && self.sinkhole_hidden(id) => {
-                hume.regen * max
+                rate * max
             }
             "Scp106HumeShieldController" => 0.,
             "Scp953HumeShieldController" => {
@@ -565,7 +575,7 @@ impl World {
             && !(role == Role::Scp3114 && self.current_role(id).unwrap().disguise.is_some());
         if new <= 0. && prev > 0. && role.team() == crate::roles::Team::Scps && sound {
             let mut w = NetworkWriter::new();
-            w.write_u16(message_id(SHIELD_BREAK));
+            w.write_u16(const { message_id(SHIELD_BREAK) });
             w.write_u32(id);
             self.send_to_ready(srv, w.as_slice());
         }
@@ -697,6 +707,16 @@ impl World {
     }
 
     /// PlayerStats.Update for one hub: send dirty values, then module logic.
+    /// RegenerationRate and RegenerationCooldown of the role's shield, if it has one.
+    pub(crate) fn hume_numbers(&self, id: u32) -> Option<[f32; 2]> {
+        let (hume, stats) = (self.hume_module(id)?, self.stats(id)?);
+        Some([stats.hume_tuned[0].unwrap_or(hume.regen), stats.hume_tuned[1].unwrap_or(hume.cooldown)])
+    }
+    /// HumeShieldStat.MaxValue as it is after the next update.
+    pub(crate) fn most_hume(&self, srv: &Server, id: u32) -> f32 {
+        let stats = self.stats(id).filter(|s| s.hume_override);
+        stats.map_or_else(|| self.hume_provider(srv, id).0, |s| s.max(StatId::HumeShield))
+    }
     fn update_hub_stats(&mut self, srv: &mut Server, id: u32, dt: f32) {
         let now = srv.local_time();
         for stat in ALL {
@@ -869,7 +889,7 @@ mod tests {
                 write_message(&mut w, 0, StatId::Health, CurrentValue, 0.);
                 w.into_vec()
             }[..2],
-            &message_id(STAT_MESSAGE).to_le_bytes()
+            &const { message_id(STAT_MESSAGE) }.to_le_bytes()
         );
     }
 

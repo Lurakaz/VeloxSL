@@ -8,6 +8,7 @@ use crate::{
     round::LeadingTeam,
     World,
 };
+use crate::plugins::Point;
 use sl_core::{Server, RELIABLE};
 use sl_mirror::{message_id, NetworkWriter};
 use sl_plugin::api::Player;
@@ -97,11 +98,16 @@ impl World {
             return;
         }
         // The host never receives one.
+        if self.sessions.contains_key(&id) {
+            self.between_patches(srv, Point::Achieved, &(id, name as u8), move |world, srv| world.grant_achievement(srv, id, name));
+        }
+    }
+    fn grant_achievement(&mut self, srv: &mut Server, id: u32, name: Name) {
         let Some(session) = self.sessions.get(&id) else {
             return;
         };
         let mut w = NetworkWriter::new();
-        w.write_u16(message_id("Achievements.AchievementManager+AchievementMessage"));
+        w.write_u16(const { message_id("Achievements.AchievementManager+AchievementMessage") });
         w.write_u8(name as u8);
         srv.send_bytes(session.conn, w.as_slice(), RELIABLE);
         #[cfg(test)]
@@ -490,6 +496,27 @@ mod tests {
     }
     fn gun(kind: ItemType) -> Kind {
         Kind::Firearm(Firearm { weapon: kind as i32 as i8, ..Default::default() })
+    }
+
+    #[tokio::test]
+    async fn a_kill_right_after_being_invisible_counts() {
+        use crate::inventory::effects::index::INVISIBLE;
+        let mut l = Lobby::new(2, Default::default()).await;
+        let [a, b] = l.players[..] else { unreachable!() };
+        l.set_role(a, Role::Scientist);
+        for expected in [false, true, false] {
+            l.set_role(b, Role::ClassD);
+            if expected {
+                for intensity in [1, 0] {
+                    l.world.server_set_effect(a, INVISIBLE, intensity);
+                    l.world.update_item_effects(&mut l.server, 0.02);
+                }
+            }
+            sent(&mut l);
+            let handler = DamageHandler::new(gun(ItemType::GunE11SR), 50., l.world.footprint(a));
+            l.world.kill_player(&mut l.server, b, handler);
+            assert_eq!(sent(&mut l).contains(&(a, HatsOffToYou)), expected);
+        }
     }
 
     #[tokio::test]

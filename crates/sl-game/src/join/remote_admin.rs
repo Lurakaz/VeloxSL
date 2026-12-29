@@ -28,7 +28,10 @@ use crate::{
     stats::{admin, StatId},
     World,
 };
+use crate::plugins::Point;
+use crate::plugins::more::{AdminInfoAsked, AdminListAsking, AdminListLine, AdminListing};
 use sl_core::Server;
+use sl_plugin::api::Player;
 use std::fmt::Write;
 
 impl Session {
@@ -55,6 +58,10 @@ impl Session {
         }
     }
 }
+
+/// PlayerPermissions.ViewHiddenBadges and ViewHiddenGlobalBadges.
+const LOCAL_BADGES: u64 = 1 << 17;
+const GLOBAL_BADGES: u64 = 1 << 24;
 
 impl NicknameSync {
     /// MyNick.
@@ -132,6 +139,31 @@ fn role_string(role: &ServerRoles) -> String {
     }
 }
 
+/// A line of the list of players in the Remote Admin panel.
+struct ListLine {
+    prefix: String,
+    overwatch: bool,
+    muted: bool,
+    hidden: bool,
+    body: String,
+}
+impl ListLine {
+    fn write(&self, text: &mut String) {
+        text.push_str(&self.prefix);
+        if self.overwatch {
+            text.push_str("<link=RA_OverwatchEnabled><color=white>[</color><color=#03f8fc>\u{f06e}</color><color=white>]</color></link> ");
+        }
+        if self.muted {
+            text.push_str("<link=RA_Muted><color=white>[</color>🔇<color=white>]</color></link> ");
+        }
+        if self.hidden {
+            text.push_str("<link=RA_HiddenSpectatable><color=white>[</color>👓<color=white>]</color></link> ");
+        }
+        text.push_str(&self.body);
+        text.push('\n');
+    }
+}
+
 impl World {
     fn ra_role(&self, id: u32) -> Role {
         self.current_role(id).map_or(Role::None, |r| r.role)
@@ -143,6 +175,9 @@ impl World {
     pub(crate) fn ra_targets(&self, args: &[&str]) -> (Vec<u32>, Vec<String>) {
         if args.is_empty() {
             return Default::default();
+        }
+        if let Some(list) = self.lab_list(args) {
+            return list;
         }
         let players: Vec<_> = self
             .hub_ids()
@@ -157,10 +192,25 @@ impl World {
         let Some((number, data)) = request.split_once(' ') else {
             return;
         };
+        let number = number.parse::<i32>();
+        if let Ok(number) = number {
+            if !self.patches_allow(srv, Point::AdminData, &(n, number, data)) || !self.sessions.contains_key(&n) {
+                return;
+            }
+        }
+        if let Some(&selection) = data.split(' ').collect::<Vec<_>>().get(if number == Ok(1) { 1 } else { 0 }) {
+            self.lab_reads_lists(srv, &[selection]);
+        }
         let viewer = &self.sessions[&n];
-        match number.parse::<i32>() {
+        match number {
             Ok(0) => {
-                let Some((text, log)) = self.player_list(viewer.permissions, data) else {
+                let bits = viewer.permissions;
+                let list = if self.wants::<AdminListing>() || self.wants::<AdminListLine>() || self.wants::<AdminListAsking>() {
+                    self.player_list_with_plugins(srv, n, bits, data)
+                } else {
+                    self.player_list(bits, data)
+                };
+                let Some((text, log)) = list else {
                     return;
                 };
                 self.sessions.get_mut(&n).unwrap().panel(srv, log, &text);
@@ -195,7 +245,8 @@ impl World {
         }
     }
 
-    pub(crate) fn player_list(&self, bits: u64, data: &str) -> Option<(String, bool)> {
+    /// What a request for the list asks for: whether the answer goes to the log, the order, and whether it is reversed.
+    fn list_request(data: &str) -> Option<(bool, u8, bool)> {
         let mut fields = data.split(' ');
         let log = fields.next()?.parse::<i32>().ok()? != 1;
         let order = fields.next()?.parse::<i32>().ok()?;
@@ -203,6 +254,10 @@ impl World {
         if fields.next().is_some() || !(0..=3).contains(&order) {
             return None;
         }
+        Some((log, order as u8, desc))
+    }
+    /// The players of the list in the order a request asks for.
+    fn list_order(&self, order: u8, desc: bool) -> Vec<u32> {
         let mut ids = self.hub_ids();
         ids.retain(|id| self.sessions.get(id).is_some_and(|s| s.user.is_some()));
         ids.sort_by(|&a, &b| {
@@ -223,37 +278,79 @@ impl World {
                 cmp
             }
         });
+        ids
+    }
+    /// One line of it.
+    fn list_line(&self, id: u32, bits: u64) -> Option<ListLine> {
+        let session = &self.sessions[&id];
+        // The client resolves this placeholder against the synced player ID and role.
+        let name = self
+            .ra_nick(id)
+            .combined()
+            .replace('\n', "")
+            .replace("RA_", "");
+        Some(ListLine {
+            prefix: session.list_prefix(bits).to_owned(),
+            overwatch: self.ra_role(id) == Role::Overwatch,
+            muted: session.mutes.blocks(false),
+            hidden: session.hidden_spectatable,
+            body: format!("<color={{RA_ClassColor}}>({}) {name}</color>", self.player_id(id)?),
+        })
+    }
+    pub(crate) fn player_list(&self, bits: u64, data: &str) -> Option<(String, bool)> {
+        let (log, order, desc) = Self::list_request(data)?;
         let mut text = String::from("$0 \n");
-        for id in ids {
-            let session = &self.sessions[&id];
-            text.push_str(session.list_prefix(bits));
-            if self.ra_role(id) == Role::Overwatch {
-                text.push_str("<link=RA_OverwatchEnabled><color=white>[</color><color=#03f8fc>\u{f06e}</color><color=white>]</color></link> ");
-            }
-            if session.mutes.blocks(false) {
-                text.push_str(
-                    "<link=RA_Muted><color=white>[</color>🔇<color=white>]</color></link> ",
-                );
-            }
-            if session.hidden_spectatable {
-                text.push_str("<link=RA_HiddenSpectatable><color=white>[</color>👓<color=white>]</color></link> ");
-            }
-            // The client resolves this placeholder against the synced player ID and role.
-            let name = self
-                .ra_nick(id)
-                .combined()
-                .replace('\n', "")
-                .replace("RA_", "");
-            writeln!(
-                text,
-                "<color={{RA_ClassColor}}>({}) {name}</color>",
-                self.player_id(id)?
-            )
-            .unwrap();
+        for id in self.list_order(order, desc) {
+            self.list_line(id, bits)?.write(&mut text);
         }
         Some((text, log))
     }
+    /// The same with what plugins for LabAPI make of it.
+    pub(crate) fn player_list_with_plugins(&mut self, srv: &mut Server, n: u32, bits: u64, data: &str) -> Option<(String, bool)> {
+        let (log, sorting, descending) = Self::list_request(data)?;
+        let player = Player(n);
+        let [local, global] = [LOCAL_BADGES, GLOBAL_BADGES].map(|bit| bits & bit != 0);
+        let mut asked = lab_ask!(self, srv, AdminListAsking { player, descending, sorting, local, global, text: "\n".into() })?;
+        let mut text = std::mem::take(&mut asked.text);
+        // The same rights, but for the badges a plugin shows or hides.
+        let shown = |bit: u64, on: bool| if on { bit } else { 0 };
+        let bits = bits & !(LOCAL_BADGES | GLOBAL_BADGES) | shown(LOCAL_BADGES, asked.local) | shown(GLOBAL_BADGES, asked.global);
+        for id in self.list_order(asked.sorting, asked.descending) {
+            let line = self.list_line(id, bits)?;
+            let mut event = AdminListLine {
+                player,
+                target: Player(id),
+                prefix: line.prefix.clone(),
+                overwatch: line.overwatch,
+                muted: line.muted,
+                body: line.body.clone(),
+                after: String::new(),
+                allowed: true,
+            };
+            self.emit(srv, &mut event);
+            if event.allowed {
+                let AdminListLine { prefix, overwatch, muted, body, after, .. } = event;
+                ListLine { prefix, overwatch, muted, body, ..line }.write(&mut text);
+                text += &after;
+            }
+        }
+        let mut event = AdminListing { player, text };
+        self.emit(srv, &mut event);
+        Some((format!("$0 {}", event.text), log))
+    }
 
+    /// What plugins for LabAPI add to the page about players, or about something that is no player, and to what its links copy.
+    fn info_with_plugins(&mut self, srv: &mut Server, n: u32, (ids, selection): (&[u32], &str), (sensitive, user_ids): (bool, bool), text: String, clip: &mut [String; 3]) -> String {
+        if !self.wants::<AdminInfoAsked>() {
+            return text;
+        }
+        let targets = ids.iter().copied().map(Player).collect();
+        let [ip, user, id] = std::mem::take(clip);
+        let mut event = AdminInfoAsked { player: Player(n), targets, selection: selection.to_owned(), sensitive, user_ids, text, id, ip, user };
+        self.emit(srv, &mut event);
+        *clip = [event.ip, event.user, event.id];
+        event.text
+    }
     fn player_info(&mut self, srv: &mut Server, n: u32, data: &str) {
         let Some((mode, selection)) = data.split_once(' ') else {
             return;
@@ -266,16 +363,23 @@ impl World {
         }
         let (ids, _) = self.ra_targets(&[selection]);
         if ids.is_empty() {
-            self.sessions.get_mut(&n).unwrap().panel(srv, true, "$1 ");
+            let mut clip = [String::new(), String::new(), String::new()];
+            let text = self.info_with_plugins(srv, n, (&[], selection), (mode != 1, false), "$1 ".into(), &mut clip);
+            let Some(s) = self.sessions.get_mut(&n) else { return };
+            for i in [2, 0, 1].into_iter().filter(|&i| !clip[i].is_empty()) {
+                s.panel(srv, false, &format!("$6 {i} {}", clip[i]));
+            }
+            s.panel(srv, true, &text);
             return;
         }
         let viewer = &self.sessions[&n];
         let bits = viewer.permissions;
-        let ips = mode != 1;
-        if ips && !(viewer.global_kick || viewer.bypass_bans || bits & (1 << 20) != 0) {
-            return;
-        }
-        let users = permissions::real_ids(bits, viewer.staff);
+        let permitted = viewer.global_kick || viewer.bypass_bans || bits & (1 << 20) != 0;
+        let user_ids = permissions::real_ids(bits, viewer.staff);
+        let targets = ids.iter().copied().map(Player).collect();
+        let asked = lab_ask!(self, srv, AdminInfoAsking { player: Player(n), targets, sensitive: mode != 1, permitted, user_ids, text: String::new() });
+        let Some(asked) = asked.filter(|a| !a.sensitive || a.permitted) else { return };
+        let (ips, users) = (asked.sensitive, asked.user_ids);
         let multi = ids.len() > 1;
         let mut accessed = Vec::new();
         let mut clip = [String::new(), String::new(), String::new()];
@@ -308,7 +412,7 @@ impl World {
             );
             self.log(crate::server_logs::Module::DataAccess, crate::server_logs::Type::Misc, &text);
         }
-        let mut text = String::from("$1 <color=white>");
+        let mut text = asked.text + "$1 <color=white>";
         const CP_ID: &str = "<color=green><link=CP_ID>\u{f0c5}</link></color>";
         const CP_IP: &str = "<color=green><link=CP_IP>\u{f0c5}</link></color>";
         const CP_USERID: &str = "<color=green><link=CP_USERID>\u{f0c5}</link></color>";
@@ -352,7 +456,8 @@ impl World {
             self.player_details(srv, bits, id, &mut text);
         }
         text.push_str("</color>");
-        let s = self.sessions.get_mut(&n).unwrap();
+        let text = self.info_with_plugins(srv, n, (&ids, selection), (ips, users), text, &mut clip);
+        let Some(s) = self.sessions.get_mut(&n) else { return };
         for i in [2, 0, 1] {
             s.panel(srv, false, &format!("$6 {i} {}", clip[i]));
         }

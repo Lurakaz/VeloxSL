@@ -145,8 +145,12 @@ impl World {
         let mut dark = None;
         let controller = controller.filter(|&i| {
             let room = Room(self.light_info(i).1 as u32);
+            self.lab_extra(&(i as u32));
             ready && !lost && allowed!(self, srv, Scp079BlackingOutRoom { player, room })
         });
+        // A plugin can choose other lights.
+        let other = self.lab_answer().map(|i: u32| i as usize).filter(|&i| i < self.light_count());
+        let controller = controller.map(|i| other.unwrap_or(i));
         let successful = match controller {
             Some(i) => {
                 let (reference, room, _) = self.light_info(i);
@@ -176,7 +180,8 @@ impl World {
                 w.write_f64(value);
             }
         });
-        if let Some(room) = dark {
+        if let (Some(room), Some(i)) = (dark, controller) {
+            self.lab_extra(&(i as u32));
             tell!(self, srv, Scp079BlackedOutRoom { player, room });
         }
     }
@@ -197,6 +202,8 @@ impl World {
         if !allowed!(self, srv, Scp079BlackingOutZone { player, zone: named }) {
             return;
         }
+        let zone = self.lab_answer().unwrap_or(zone);
+        let named = FacilityZone::from_index(zone.into()).unwrap_or(named);
         let pc = self.computers.get_mut(&id).unwrap();
         pc.zone_cooldown.trigger(now, ZONE_COOLDOWN);
         pc.aux = (pc.aux - ZONE_COST).max(0.);
@@ -236,9 +243,12 @@ impl World {
         let player = Player(id);
         let position = Vec3::from(point);
         let ping = PingType::from_index(kind.into()).unwrap_or_default();
+        let mut normal: [f32; 3] = std::array::from_fn(|i| f32::from_le_bytes(std::array::from_fn(|b| normal[4 * i + b])));
+        self.lab_extra(&normal);
         let Some(asked) = ask!(self, srv, Scp079Pinging { player, position, ping }) else {
             return;
         };
+        normal = self.lab_answer().unwrap_or(normal);
         kind = asked.ping as u8;
         if asked.position != position {
             point = crate::plugins::point(asked.position);
@@ -267,11 +277,12 @@ impl World {
             if waypoint != 0 {
                 raw.iter().for_each(|&v| w.write_i16(v));
             }
-            w.write_bytes(normal)
+            w.write_vector3(normal)
         });
         let pc = self.computers.get_mut(&id).unwrap();
         pc.aux = (pc.aux - PING_COST).max(0.);
         pc.pings.register(now);
+        self.lab_extra(&normal);
         tell!(self, srv, Scp079Pinged { player, position: asked.position, ping: asked.ping });
     }
 

@@ -17,6 +17,8 @@ async fn staff() -> (Lobby, Spy, u32, u32) {
         "Roles: [owner]\nowner_color: red\nowner_badge: Owner\nMembers:\n - 42@steam: owner",
     ));
     l.world.sessions.get_mut(&owner).unwrap().user = Some("42@steam".into());
+    l.world.refresh_local(&mut l.server, owner, false);
+    spy.names();
     (l, spy, owner, player)
 }
 fn admin(l: &mut Lobby, id: u32, name: &str, args: &[&str]) -> Option<(bool, String)> {
@@ -38,7 +40,7 @@ async fn commands_answer_whoever_may_use_them() {
     assert_eq!(l.world.console_command(&mut l.server, "map x").unwrap(), "map: x");
     assert_eq!(l.world.console_command(&mut l.server, "/map x").unwrap(), "MAP#map: x");
     // The panel completes the commands of plugins after the ones of the game.
-    let (own, all) = (crate::permissions::commands(&[]), crate::permissions::commands(l.world.plugin_commands()));
+    let (own, all) = (crate::permissions::commands(&[]), crate::permissions::commands(&l.world.plugin_commands(false)));
     let count = |data: &[u8]| i32::from_le_bytes(data[..4].try_into().unwrap());
     assert_eq!(count(&all), count(&own) + 3);
     assert!(all[4..].starts_with(&own[4..]));

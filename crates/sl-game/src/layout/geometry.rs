@@ -9,9 +9,10 @@ use super::{
 use rapier3d::{
     na::{DMatrix, Quaternion},
     parry::{
-        bounding_volume::BoundingVolume,
-        partitioning::{Qbvh, QbvhUpdateWorkspace},
+        bounding_volume::{BoundingVolume, SimdAabb},
+        partitioning::{Qbvh, QbvhUpdateWorkspace, SimdVisitStatus, SimdVisitor},
         query::{cast_shapes, visitors::BoundingVolumeIntersectionsVisitor, ShapeCastOptions},
+        simba::simd::{SimdBool, SimdPartialOrd, SimdValue},
     },
     prelude::*,
 };
@@ -22,6 +23,7 @@ const PLAYER_SOLID: u128 = 2;
 /// A collider under an InteractableCollider.
 pub(crate) const INTERACTABLE: u128 = 4;
 const PASSABLE: u128 = 8;
+pub(crate) const GLASS_LAYER: u8 = 14;
 pub(crate) const DOOR: u128 = 16;
 const VISION_BLOCKER: u128 = 32;
 const GLASS: u128 = 64;
@@ -40,6 +42,8 @@ const PIT: u128 = 1 << 21;
 /// The collider of a KeycardButton.
 pub(crate) const CARD_BUTTON: u128 = 1 << 22;
 const ROOM_SHIFT: u32 = 32;
+/// The netId of the toy a collider belongs to.
+const OBJECT_SHIFT: u32 = 96;
 
 pub(crate) const VISION: u128 = DEFAULT_LAYER | DOOR;
 pub(crate) const SCP_VISION: u128 = VISION | VISION_BLOCKER;
@@ -50,6 +54,8 @@ pub(crate) const MOVEMENT: u128 = PLAYER_SOLID;
 /// (Scp173MovementModule.TpMask and other player-collision masks without
 /// SCP-only barriers).
 pub(crate) const NATIVE_PLAYER_NO_SCP_ONLY: u32 = 1 << 17;
+/// The query word of a player that nothing solid lets through, the same shapes as `PLAYER_SOLID`.
+const EVERY_PLAYER_SOLID: u32 = 1 << 16;
 #[derive(Default)]
 pub(crate) struct Queries {
     native: std::cell::RefCell<Option<sl_physics::Scene>>,
@@ -61,6 +67,8 @@ pub(crate) struct Queries {
     stale: bool,
     /// The triggers of every PitKiller and their bounds.
     pits: Vec<(ColliderHandle, Aabb)>,
+    /// The same bounds, four at a time.
+    pit_groups: Vec<SimdAabb>,
     /// Changes when a region already streamed into `native` may miss a collider.
     epoch: u64,
     moved: Moved,
@@ -117,6 +125,23 @@ fn native_mask(flags: u128) -> u32 {
     }
     mask
 }
+/// The same with the layer of the engine, as a solid collider or as a trigger.
+fn native_filter(flags: u128) -> [u32; 3] {
+    let mask = native_mask(flags);
+    let layer = u32::from(mask != 0) << (flags >> LAYER_SHIFT & 31);
+    let trigger = flags & (TRIGGER << LAYER_SHIFT | GHOST) != 0;
+    if trigger { [mask, 0, layer] } else { [mask, layer, 0] }
+}
+trait Layered {
+    /// Whether it is there and on one of some layers, those of solid colliders and those of triggers.
+    fn on(&self, layers: [u32; 2]) -> bool;
+}
+impl Layered for Collider {
+    fn on(&self, [solids, triggers]: [u32; 2]) -> bool {
+        let [_, solid, trigger] = native_filter(self.user_data);
+        self.user_data & OPEN == 0 && solid & solids | trigger & triggers != 0
+    }
+}
 impl Queries {
     /// Epochs are unique among scenes: players outlive the map.
     fn invalidate(&mut self) {
@@ -127,12 +152,18 @@ impl Queries {
         self.invalidate();
         let pits = set.iter().filter(|(_, c)| c.user_data & PIT != 0);
         self.pits = pits.map(|(h, c)| (h, c.compute_aabb())).collect();
+        self.group_pits();
         self.moved.placed.clear();
         self.stale = false;
         self.native.get_mut().take();
         self.simulation.get_mut().take();
         self.tree
             .clear_and_rebuild(set.iter().map(|(id, c)| (id, c.compute_aabb())), 0.);
+    }
+    fn group_pits(&mut self) {
+        let nowhere = Aabb::new_invalid();
+        let group = |four: &[(ColliderHandle, Aabb)]| std::array::from_fn(|i| four.get(i).map_or(nowhere, |p| p.1));
+        self.pit_groups = self.pits.chunks(SIMD_WIDTH).map(|four| SimdAabb::from(group(four))).collect();
     }
     fn update_incremental(&mut self, set: &ColliderSet, handles: &[ColliderHandle]) {
         self.follow(set, handles);
@@ -147,6 +178,7 @@ impl Queries {
             if c.user_data & PIT != 0 {
                 self.pits.retain(|pit| pit.0 != h);
                 self.pits.push((h, c.compute_aabb()));
+                self.group_pits();
             }
             // Animators at the end of a clip keep posing the same leaves.
             if !self.moved.record(h, c) {
@@ -155,8 +187,8 @@ impl Queries {
             self.stale = true;
             if let Some(scene) = self.native.get_mut() {
                 // A collider without an actor may enter a streamed region.
-                let mask = native_mask(c.user_data);
-                if !scene.relocate(h, c) && mask != 0 && c.user_data & OPEN == 0 {
+                let mask = native_filter(c.user_data);
+                if !scene.relocate(h, c) && mask[0] != 0 && c.user_data & OPEN == 0 {
                     missing |= !scene.insert(h, c, mask);
                 }
             }
@@ -197,6 +229,51 @@ impl Queries {
             &mut BoundingVolumeIntersectionsVisitor::new(bounds, &mut callback),
             stack,
         );
+    }
+}
+/// How far from a moving shape something still counts as close to it, in meters. More than any test is off.
+const NEAR_MARGIN: f32 = 0.01;
+/// Visits only what a box touches on its way, instead of all in the bounds of the whole way.
+struct Swept<'a, F> {
+    from: Point<SimdReal>,
+    inverse: Vector<SimdReal>,
+    half: Vector<SimdReal>,
+    bounds: SimdAabb,
+    test: &'a mut F,
+}
+impl<'a, F> Swept<'a, F> {
+    fn new(from: Point<f32>, motion: Vector<f32>, half: Vector<f32>, bounds: &Aabb, test: &'a mut F) -> Self {
+        // A direction of zero leaves a slab at a huge distance, or never.
+        let inverse = motion.map(|v| 1. / if v.abs() < 1e-12 { 1e-12 } else { v });
+        Self {
+            from: Point::splat(from),
+            inverse: Vector::splat(inverse),
+            half: Vector::splat(half),
+            bounds: SimdAabb::splat(*bounds),
+            test,
+        }
+    }
+}
+impl<D, F: FnMut(&D) -> bool> SimdVisitor<D, SimdAabb> for Swept<'_, F> {
+    fn visit(&mut self, boxes: &SimdAabb, leaves: Option<[Option<&D>; SIMD_WIDTH]>) -> SimdVisitStatus {
+        let (mut enter, mut leave) = (SimdReal::splat(0.), SimdReal::splat(1.));
+        for axis in 0..3 {
+            let a = (boxes.mins[axis] - self.half[axis] - self.from[axis]) * self.inverse[axis];
+            let b = (boxes.maxs[axis] + self.half[axis] - self.from[axis]) * self.inverse[axis];
+            enter = enter.simd_max(a.simd_min(b));
+            leave = leave.simd_min(a.simd_max(b));
+        }
+        let hit = enter.simd_le(leave) & boxes.intersects(&self.bounds);
+        if let Some(leaves) = leaves {
+            let mask = hit.bitmask();
+            for (i, leaf) in leaves.into_iter().enumerate().filter(|(i, _)| mask & (1 << i) != 0) {
+                debug_assert!(i < SIMD_WIDTH);
+                if leaf.is_some_and(|leaf| !(self.test)(leaf)) {
+                    return SimdVisitStatus::ExitEarly;
+                }
+            }
+        }
+        SimdVisitStatus::MaybeContinue(hit)
     }
 }
 /// The queries of one player, or of the scene itself.
@@ -333,6 +410,70 @@ impl Scratch {
         self.count = 0;
     }
 
+    /// Whether `sweep` of an upright capsule without skin finds anything. That takes a long way through a crowded part
+    /// of the map and none of the time: it stops at the first obstacle and only looks at what is right next to the way.
+    pub fn blocked(&mut self, scene: &Scene, capsule: &Capsule, start: Vector<f32>, motion: Vector<f32>) -> bool {
+        let at = Pose::translation(start.x, start.y, start.z);
+        let end = Pose::from_parts((start + motion).into(), at.rotation);
+        let bounds = capsule.compute_swept_aabb(&at, &end);
+        let options = ShapeCastOptions {
+            target_distance: 0.,
+            stop_at_penetration: false,
+            ..ShapeCastOptions::with_max_time_of_impact(1.)
+        };
+        let (axis, radius) = (capsule.segment.b.coords, capsule.radius);
+        let reach = |axis: Vector<f32>| axis.abs() + Vector::repeat(radius + NEAR_MARGIN);
+        let mut found = false;
+        let Self { tree, mesh: stack, ignored, count, .. } = self;
+        let mut look = |h: &ColliderHandle| {
+            let c = &scene.colliders[*h];
+            if c.user_data & (PLAYER_SOLID | OPEN) != PLAYER_SOLID || ignored[..*count].contains(&Some(*h)) {
+                return true;
+            }
+            let mut test = |other: &dyn Shape| {
+                let hit = cast_shapes(c.position(), &Vector::zeros(), other, &at, &motion, capsule, options);
+                if let Ok(Some(hit)) = hit {
+                    found |= (c.rotation() * *hit.normal1).dot(&motion) < -1e-6;
+                }
+                !found
+            };
+            let inverse = c.position().inverse();
+            let (from, way) = (inverse * Point::from(start), inverse.rotation * motion);
+            let half = reach(inverse.rotation * axis);
+            if let Some(mesh) = c.shape().as_trimesh() {
+                let mut face = |i: &u32| test(&mesh.triangle(*i));
+                let local = bounds.transform_by(&inverse);
+                mesh.qbvh().traverse_depth_first_with_stack(&mut Swept::new(from, way, half, &local, &mut face), stack);
+            } else if let Some(field) = c.shape().as_heightfield() {
+                // Cell by cell along the way. A field has too many of them to go through all in its bounds.
+                let local = bounds.transform_by(&inverse);
+                let parts = (way.x.hypot(way.z) / 2.).ceil().max(1.);
+                for part in 0..parts as u32 {
+                    let [a, b] = [part, part + 1].map(|i| from + way * (i as f32 / parts));
+                    let near = Aabb::new(a.inf(&b) - half, a.sup(&b) + half);
+                    let Some(near) = near.intersection(&local) else { continue };
+                    let mut open = true;
+                    field.map_elements_in_local_aabb(&near, &mut |_, t| {
+                        let (lo, hi) = (t.a.inf(&t.b).inf(&t.c), t.a.sup(&t.b).sup(&t.c));
+                        if open && hi.iter().zip(near.mins.iter()).all(|(a, b)| a >= b) && lo.iter().zip(near.maxs.iter()).all(|(a, b)| a <= b) {
+                            open = test(t);
+                        }
+                    });
+                    if !open {
+                        break;
+                    }
+                }
+            } else {
+                test(c.shape());
+            }
+            !found
+        };
+        debug_assert!(!scene.queries.stale, "query before `Scene::settle`");
+        let mut visitor = Swept::new(start.into(), motion, reach(axis), &bounds, &mut look);
+        scene.queries.tree.traverse_depth_first_with_stack(&mut visitor, tree);
+        found
+    }
+
     // Reuse both traversal stacks. The default best-first visitor allocates
     // a fresh priority queue for each sweep, including nested mesh queries.
     pub fn sweep(
@@ -360,8 +501,9 @@ impl Scratch {
             .loosened(skin);
         if let Some(ball) = shape.as_ball() {
             let radius = ball.radius + skin;
+            let owner = self.owner;
             if let Some(hit) = scene.native_near(&mut self.streamed, bounds, |px| {
-                px.sphere_cast(start, radius, motion, PLAYER_SOLID as u32)
+                px.sphere_cast_near(owner, start, radius, motion, [PLAYER_SOLID as u32, EVERY_PLAYER_SOLID])
             }) {
                 // Resolve initial overlap with signed witness separation. Some
                 // PhysX geometries return zero MTD even for deep contacts.
@@ -486,20 +628,11 @@ impl Reader {
     }
 }
 
-/// Shapes with this many triangles take PhysX several milliseconds to cook.
-const LARGE_MESH: usize = 4000;
-
-/// Cooks the large meshes of the facility in the background. Otherwise the
-/// first player to come near one of them holds up the frame.
-pub fn prepare_physics() {
-    std::thread::spawn(|| {
-        for ShapeRecord { shape, .. } in library().prefabs.values().flatten() {
-            let faces = shape.as_trimesh().map_or(0, |mesh| mesh.indices().len());
-            if faces >= LARGE_MESH || shape.as_heightfield().is_some() {
-                sl_physics::prepare(shape);
-            }
-        }
-    });
+/// Cooks the meshes of the facility. Otherwise the first player to come near one of them holds up the frame.
+pub(crate) fn prepare() {
+    for ShapeRecord { shape, .. } in library().prefabs.values().flatten() {
+        sl_physics::prepare(shape);
+    }
 }
 
 // geometry.py stores offsets relative to the end of the variable-length record table.
@@ -662,6 +795,8 @@ pub(crate) struct Scene {
     pub(crate) colliders: ColliderSet,
     pub(crate) queries: Queries,
     doors: HashMap<(u32, usize), Vec<ColliderHandle>>,
+    /// The same the other way round.
+    leaves: HashMap<ColliderHandle, (u32, usize)>,
     /// Static colliders of spawned prefabs by root netId.
     frames: HashMap<ColliderHandle, u32>,
     /// Colliders moved by each Animator, keyed by its placed prefab.
@@ -669,6 +804,8 @@ pub(crate) struct Scene {
     /// Scp106MovementModule.GetSlowdownFromCollider of the door leaves and
     /// whether SCP-106 may pass them.
     slowdowns: HashMap<ColliderHandle, (f32, bool)>,
+    /// Objects a plugin destroyed, by their netId.
+    cleared: crate::HashSet<u32>,
 }
 /// Animator instance and the translation bits its prefab was placed at.
 pub(crate) type Slot = (Instance, [u32; 3]);
@@ -820,9 +957,30 @@ impl Scene {
         self.queries.update_incremental(&self.colliders, &handles);
         handles
     }
+    /// Boxes of glass are nothing to SCP-106.
+    pub(crate) fn let_106_through(&mut self, handles: &[ColliderHandle]) {
+        for &h in handles {
+            if let Some(c) = self.colliders.get_mut(h).filter(|c| c.shape().as_cuboid().is_some()) {
+                c.user_data |= PASSABLE;
+            }
+        }
+    }
+    /// These colliders belong to a networked object.
+    pub(crate) fn own(&mut self, handles: &[ColliderHandle], net: u32) {
+        for &h in handles {
+            if let Some(c) = self.colliders.get_mut(h) {
+                c.user_data = c.user_data & ((1 << OBJECT_SHIFT) - 1) | u128::from(net) << OBJECT_SHIFT;
+            }
+        }
+    }
+    /// The networked object a collider belongs to. The rest are parts of rooms.
+    pub(crate) fn object(&self, collider: ColliderHandle) -> Option<u32> {
+        let own = (self.colliders.get(collider)?.user_data >> OBJECT_SHIFT) as u32;
+        if own != 0 { Some(own) } else { self.door_view(collider).map(|(net, _)| net) }
+    }
     /// The BoxColliders of a room: Unity layer, pose and world size.
     pub(crate) fn room_boxes(&self, room: usize) -> Vec<(usize, Pose, Vec3)> {
-        let boxes = self.colliders.iter().filter(|(_, c)| (c.user_data >> ROOM_SHIFT) as usize == room + 1);
+        let boxes = self.colliders.iter().filter(|(_, c)| (c.user_data >> ROOM_SHIFT) as u32 as usize == room + 1);
         boxes
             .filter_map(|(_, c)| {
                 let half = c.shape().as_cuboid()?.half_extents;
@@ -837,6 +995,7 @@ impl Scene {
             self.queries.evict(h);
             self.queries.tree.remove(h);
             self.queries.pits.retain(|pit| pit.0 != h);
+            self.queries.group_pits();
             self.colliders.remove(h, &mut islands, &mut bodies, false);
         }
     }
@@ -894,7 +1053,10 @@ impl Scene {
         let capsule = Capsule::new_y((half - radius).max(0.), radius);
         let at = Pose::translation(center[0], center[1], center[2]);
         let bounds = capsule.compute_aabb(&at);
-        let touched = self.queries.pits.iter().filter(|(h, area)| {
+        let all = SimdAabb::splat(bounds);
+        let groups = self.queries.pit_groups.iter().zip(self.queries.pits.chunks(SIMD_WIDTH));
+        let near = groups.filter(|(group, _)| group.intersects(&all).any()).flat_map(|(_, pits)| pits);
+        let touched = near.filter(|(h, area)| {
             if !area.intersects(&bounds) {
                 return false;
             }
@@ -911,7 +1073,7 @@ impl Scene {
     }
     /// The door view a leaf belongs to.
     pub(crate) fn leaf_view(&self, handle: ColliderHandle) -> Option<(u32, usize)> {
-        self.doors.iter().find(|(_, leaves)| leaves.contains(&handle)).map(|(&view, _)| view)
+        self.leaves.get(&handle).copied()
     }
     pub(super) fn relocate(&mut self, key: u32, handles: &[ColliderHandle], transform: Pose) {
         for (&h, record) in handles
@@ -925,12 +1087,14 @@ impl Scene {
     pub(super) fn bind_doors(&mut self, net: u32, spawn: &Spawn) {
         self.frames.extend(spawn.frames.iter().map(|&h| (h, net)));
         for (index, handles) in &spawn.doors {
+            self.leaves.extend(handles.iter().map(|&h| (h, (net, *index))));
             self.doors.insert((net, *index), handles.clone());
         }
     }
     /// DoorVariant.SetColliders on every BoxCollider of a door, and the
     /// destroyed leaves of a BreakableDoor.
-    pub(super) fn set_leaves(&mut self, net: u32, index: usize, trigger: bool, removed: bool) {
+    pub(crate) fn set_leaves(&mut self, net: u32, index: usize, trigger: bool, removed: bool) {
+        let removed = removed || self.cleared.contains(&net);
         for &h in self.doors.get(&(net, index)).into_iter().flatten() {
             let c = &mut self.colliders[h];
             let mut data = c.user_data & !(OPEN | GHOST);
@@ -946,6 +1110,17 @@ impl Scene {
                 self.queries.evict(h);
             }
         }
+    }
+    /// Object.Destroy of an object of the map, as far as its colliders are known. Who moves them can go on with that.
+    pub(crate) fn clear(&mut self, net: u32) {
+        let frames = self.frames.iter().filter(|(_, &n)| n == net).map(|(&h, _)| h);
+        let leaves = self.doors.iter().filter(|((n, _), _)| *n == net).flat_map(|(_, h)| h.iter().copied());
+        for h in frames.chain(leaves).collect::<Vec<_>>() {
+            let Some(c) = self.colliders.get_mut(h) else { continue };
+            c.user_data |= OPEN;
+            self.queries.evict(h);
+        }
+        self.cleared.insert(net);
     }
     pub(super) fn set_slowdown(&mut self, net: u32, index: usize, slowdown: (f32, bool)) {
         for &h in self.doors.get(&(net, index)).into_iter().flatten() {
@@ -1043,8 +1218,8 @@ impl Scene {
                 if c.user_data & OPEN != 0 {
                     return true;
                 }
-                let mask = native_mask(c.user_data);
-                if mask != 0 && !px.insert(*h, c, mask) {
+                let mask = native_filter(c.user_data);
+                if mask[0] != 0 && !px.insert(*h, c, mask) {
                     tracing::debug!(target:"fpc", ?h, "PhysX shape unavailable, using fallback");
                     complete = false;
                 }
@@ -1053,6 +1228,10 @@ impl Scene {
         complete
     }
 
+    /// Whether nothing that a body in the simulation rests on is gone.
+    pub(crate) fn undisturbed(&self) -> bool {
+        self.queries.simulation.borrow().as_ref().is_some_and(|s| !s.disturbed())
+    }
     /// The rigidbody simulation, created empty after a scene rebuild.
     pub(crate) fn simulation(&self) -> std::cell::RefMut<'_, sl_physics::Simulation> {
         std::cell::RefMut::map(self.queries.simulation.borrow_mut(), |s| s.get_or_insert_with(Default::default))
@@ -1119,6 +1298,53 @@ impl Scene {
         .unwrap_or_else(|| self.ray_hit(Ray::new(a, dir), 1., mask))
     }
     /// Physics.Raycast with a RaycastHit.
+    /// The colliders of some layers of the engine, solid ones and triggers, that a shape overlaps.
+    pub(crate) fn overlapping(&self, at: &Pose, shape: &dyn Shape, layers: [u32; 2]) -> Vec<ColliderHandle> {
+        let mut found = Vec::new();
+        self.queries.visit(&shape.compute_aabb(at), &mut self.ray_scratch.borrow_mut().tree, |h| {
+            let c = &self.colliders[*h];
+            if c.on(layers) && rapier3d::parry::query::intersection_test(at, shape, c.position(), c.shape()).unwrap_or(false) {
+                found.push(*h);
+            }
+            true
+        });
+        found
+    }
+    /// Those that may be in the way of a shape that moves.
+    pub(crate) fn along(&self, at: &Pose, shape: &dyn Shape, motion: Vector<f32>, layers: [u32; 2]) -> Vec<ColliderHandle> {
+        let bounds = shape.compute_swept_aabb(at, &(Pose::from(motion) * at));
+        let mut found = Vec::new();
+        self.queries.visit(&bounds, &mut self.ray_scratch.borrow_mut().tree, |h| {
+            if self.colliders[*h].on(layers) {
+                found.push(*h);
+            }
+            true
+        });
+        found
+    }
+    /// The same among layers of the engine, those of solid colliders and those of triggers, or everything on the way.
+    pub(crate) fn raycast_layers(&self, from: Vec3, motion: Vector<f32>, layers: [u32; 2], all: bool) -> Vec<sl_physics::Touch> {
+        let a = Point::from(from);
+        let b = a + motion;
+        let bounds = Aabb::new(a.inf(&b), a.sup(&b));
+        let native = self.native(bounds, |px| px.raycast_layers(from.into(), motion, layers, all));
+        native.unwrap_or_else(|| {
+            let Some(direction) = motion.try_normalize(1e-6) else { return Vec::new() };
+            let (ray, distance) = (Ray::new(a, direction), motion.norm());
+            let mut hits = Vec::new();
+            self.queries.visit(&bounds, &mut self.ray_scratch.borrow_mut().tree, |h| {
+                let c = &self.colliders[*h];
+                if c.on(layers) {
+                    let t = c.shape().cast_ray(c.position(), &ray, distance, false).filter(|t| *t > 0.);
+                    hits.extend(t.map(|t| sl_physics::Touch { collider: *h, distance: t, point: ray.point_at(t).coords }));
+                }
+                true
+            });
+            hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+            hits.truncate(if all { usize::MAX } else { 1 });
+            hits
+        })
+    }
     pub(crate) fn raycast_hit(&self, from: Vec3, motion: Vector<f32>, mask: u128) -> Option<sl_physics::Touch> {
         let a = Point::from(from);
         let b = a + motion;
@@ -1179,9 +1405,16 @@ impl Scene {
     /// The DoorVariant view above a collider: a moving leaf by component, or
     /// the root component for the static parts of a door prefab.
     pub(crate) fn door_view(&self, collider: ColliderHandle) -> Option<(u32, usize)> {
-        let leaf = self.doors.iter().find(|(_, handles)| handles.contains(&collider));
-        leaf.map(|(&view, _)| view)
-            .or_else(|| self.frames.get(&collider).map(|&net| (net, 0)))
+        self.leaf_view(collider).or_else(|| self.frames.get(&collider).map(|&net| (net, 0)))
+    }
+    pub(crate) fn boxed(&self, collider: ColliderHandle) -> bool {
+        self.colliders.get(collider).is_some_and(|c| c.shape().as_cuboid().is_some())
+    }
+    /// The middle and the size of what moves of a door.
+    pub(crate) fn door_bounds(&self, net: u32) -> Option<(Vec3, Vec3)> {
+        let views = (0..4).filter_map(|index| self.doors.get(&(net, index)));
+        let all = views.flatten().map(|&h| self.colliders[h].compute_aabb()).reduce(|a, b| a.merged(&b))?;
+        Some((all.center().into(), (all.half_extents() * 2.).into()))
     }
     /// Whether the collider has any of the given flags.
     pub(crate) fn flagged(&self, collider: ColliderHandle, flags: u128) -> bool {
@@ -1462,9 +1695,8 @@ fn seed_one_wall_masks() {
 #[test]
 fn physx_takes_the_colliders_of_the_map() {
     let refused = library().prefabs.iter().flat_map(|(key, records)| {
-        // The large ones take too long here.
-        let small = records.iter().filter(|r| r.shape.as_trimesh().is_none_or(|m| m.indices().len() < LARGE_MESH));
-        small.filter(|r| !sl_physics::prepare(&r.shape)).map(move |r| (key, r.flags, r.shape.compute_local_aabb().extents()))
+        let refused = records.iter().filter(|r| !sl_physics::prepare(&r.shape));
+        refused.map(move |r| (key, r.flags, r.shape.compute_local_aabb().extents()))
     });
     let refused: Vec<_> = refused.collect();
     assert!(refused.is_empty(), "{refused:?}");

@@ -8,7 +8,7 @@ use sl_mirror::{message_id, NetworkWriter};
 use sl_plugin::api::{self, Player};
 use std::collections::VecDeque;
 
-mod action;
+pub(super) mod action;
 mod animator;
 mod disruptor;
 pub(crate) mod dummy;
@@ -274,6 +274,20 @@ pub(super) struct Database {
     voices: voice::Voices,
 }
 
+impl Database {
+    /// Whether somebody reloads or unloads a weapon, and DisruptorActionModule.CurFiringState.
+    pub(super) fn doing(&self, serial: u16) -> (bool, bool, u8) {
+        self.active.get(&serial).map_or((false, false, 0), |a| (a.reloading, a.unloading, a.disruptor.state()))
+    }
+    /// What the modules of a held weapon say, one bit each: IsEquipped, IsBusy of the one that shoots and of the roulette,
+    /// AdsTarget and DisplayInspecting. Then AdsAmount.
+    pub(super) fn state(&self, serial: u16) -> (u8, f32) {
+        let Some(a) = self.active.get(&serial) else { return (0, 0.) };
+        let bits = [a.ready, a.acting(), a.double.spinning, a.target, a.inspecting];
+        (bits.into_iter().enumerate().map(|(i, on)| u8::from(on) << i).sum(), a.ads)
+    }
+}
+
 /// Per instance fields of the modules, lost when the item leaves its inventory.
 #[derive(Default)]
 struct Instance {
@@ -291,7 +305,32 @@ struct Instance {
     /// Scp127MagazineModule._remainingRegenPause and _regenProgress.
     pause: f32,
     progress: f32,
+    /// What plugins wrote into the modules, by [`Tuned`].
+    tuned: Option<Box<[Option<f32>; TUNED]>>,
 }
+/// Numbers of a firearm's modules plugins can change. They are gone when the firearm leaves the inventory.
+#[derive(Clone, Copy, PartialEq)]
+enum Tuned {
+    Damage,
+    Penetration,
+    Full,
+    Falloff,
+    Inaccuracy,
+    Rate,
+    // The rest are only told if a plugin patched the method that says them, and then whatever they are.
+    /// AmmoMax of the magazine or the cylinder.
+    Capacity,
+    /// AutomaticActionModule.ChamberSize.
+    Chamber,
+    /// EffectiveHipInaccuracy and EffectiveAdsInaccuracy.
+    Hip,
+    Ads,
+    /// BulletsPerSecond and PostFireDelay of SCP-127, and its HsMax.
+    Regeneration,
+    Pause,
+    Shield,
+}
+const TUNED: usize = Tuned::Shield as usize + 1;
 
 impl Database {
     /// Moves a firearm's synced state to another serial.
@@ -329,16 +368,16 @@ impl Database {
 pub(super) struct Gun {
     kind: ItemType,
     serial: u16,
-    code: u32,
+    pub(super) code: u32,
     penalty: (f32, f32),
     first: bool,
-    flags: u8,
+    pub(super) flags: u8,
     // Zero means absent, otherwise magazine rounds plus one.
     pub(super) mag: i32,
     /// PumpActionModule.ChamberedBySerial and CockedBySerial, once synced.
     barrels: Option<(u8, u8)>,
     /// DoubleActionModule.CockedHashes.
-    hammer: bool,
+    pub(super) hammer: bool,
     /// CylinderAmmoModule.ChambersCache and its length.
     chambers: [u8; revolver::CHAMBERS],
     cached: u8,
@@ -353,13 +392,13 @@ pub(super) struct Gun {
     /// DisruptorActionModule.ReloadRequiredSerials.
     reload_required: bool,
     /// FlashlightAttachment.DisabledSerials.
-    dark: bool,
+    pub(super) dark: bool,
 }
 
 pub(crate) fn autosync(serial: u16, kind: ItemType, index: u8, data: &[u8]) -> NetworkWriter {
     let n = data.len() + 1;
     let mut w = NetworkWriter::with_capacity(n + 8);
-    w.write_u16(message_id(AUTOSYNC));
+    w.write_u16(const { message_id(AUTOSYNC) });
     w.write_u16(serial);
     w.write_u8(kind as u8);
     w.write_u8(n.min(255) as u8);
@@ -407,7 +446,7 @@ impl Gun {
     }
     fn code(&self, world: &World, srv: &mut Server) {
         let mut w = NetworkWriter::with_capacity(8);
-        w.write_u16(message_id(CODE));
+        w.write_u16(const { message_id(CODE) });
         w.write_u16(self.serial);
         w.write_u32(self.code);
         world.send_to_ready(srv, w.as_slice());
@@ -415,6 +454,20 @@ impl Gun {
     /// AmmoStored of the primary container.
     fn stored(&self) -> i32 {
         (self.mag - 1).max(0) + self.live()
+    }
+    /// Zero without a magazine, or the rounds in it plus one. Cylinders have no magazine that could be missing.
+    pub(super) fn stored_raw(&self) -> i32 {
+        if self.cached > 0 { self.live() + 1 } else { self.mag }
+    }
+    /// Whether it can shoot when somebody pulls the trigger, or how many barrels of a shotgun can.
+    pub(super) fn cocked(&self) -> u8 {
+        self.barrels.map_or(u8::from(self.flags & action::COCKED != 0 || self.hammer), |b| b.1)
+    }
+    pub(super) fn single_shot(&self) -> bool {
+        self.single_shot
+    }
+    pub(super) fn chambered(&self) -> u8 {
+        self.barrels.map_or(self.flags & 15, |b| b.0)
     }
     /// ModulesUtils.GetTotalStoredAmmo.
     fn total(&self) -> i32 {
@@ -451,6 +504,11 @@ impl Ctx<'_> {
     fn instance(&mut self) -> &mut Instance {
         self.world.inventory.guns.instances.entry(self.serial).or_default()
     }
+    /// A number of a module, unless a plugin changed it.
+    fn tuned(&self, which: Tuned, usual: f32) -> f32 {
+        let instance = self.world.inventory.guns.instances.get(&self.serial);
+        instance.and_then(|i| i.tuned.as_ref()?[which as usize]).unwrap_or(usual)
+    }
     /// How plugins see the player and the firearm.
     fn handles(&self) -> (Player, api::Item, ItemType) {
         (Player(self.id), api::Item(self.serial.into()), self.gun().kind)
@@ -462,6 +520,11 @@ impl Ctx<'_> {
     fn tell_shot(&mut self) {
         let (player, item, kind) = self.handles();
         tell!(self.world, self.srv, PlayerShot { player, item, kind });
+    }
+    /// ShotEventManager.Trigger, with the numbers of the barrels that had a round, or with the state of a disruptor.
+    fn trigger_shot(&mut self, barrels: impl Iterator<Item = u8>, state: u8) {
+        let (_, item, _) = self.handles();
+        lab_tell!(self.world, self.srv, ShotsFired { item, barrels: barrels.collect(), state });
     }
     fn may_dry_fire(&mut self) -> bool {
         let (player, item, _) = self.handles();
@@ -493,7 +556,25 @@ impl Ctx<'_> {
         self.world.server_add_ammo(self.id, self.def.ammo(), amount);
     }
     fn capacity(&self) -> i32 {
-        self.def.capacity(self.gun().code)
+        self.tuned(Tuned::Capacity, self.def.capacity(self.gun().code) as f32) as i32
+    }
+    /// How many rounds the chamber takes.
+    fn chamber(&self) -> u8 {
+        self.tuned(Tuned::Chamber, self.def.action.as_ref().map_or(0, |a| a.chamber).into()) as u8
+    }
+    /// The number as it is without the patches of plugins.
+    fn usual(&self, which: Tuned) -> Option<f32> {
+        let regeneration = || self.def.scp127.as_ref().map(|s| s.regeneration[self.tier()]);
+        Some(match which {
+            Tuned::Rate => self.scp127_rate().or_else(|| Some(self.def.action.as_ref()?.rate))?,
+            Tuned::Capacity => self.def.capacity(self.gun().code) as f32,
+            Tuned::Chamber => self.def.action.as_ref()?.chamber.into(),
+            Tuned::Hip => self.def.ads()[0] * self.param(8),
+            Tuned::Ads => self.def.ads()[1] * self.param(9),
+            Tuned::Regeneration => regeneration()?.0,
+            Tuned::Pause => regeneration()?.1,
+            _ => return None,
+        })
     }
 
     /// ServerSendPublicRpc.
@@ -555,18 +636,22 @@ impl Ctx<'_> {
                 self.send_light(sync, true);
             }
         }
-        let max = def.capacity(code);
+        let max = self.capacity();
         if def.magazine.is_some() {
-            let excess = self.gun().stored() - max;
-            if excess > 0 {
-                self.edit().mag -= excess;
-                self.add_ammo(excess);
-                self.send_mag();
-            }
-        } else if def.cylinder.is_some() && def.capacity(old) != max {
+            self.return_excess(max);
+        } else if def.cylinder.is_some() && def.capacity(old) != def.capacity(code) {
             self.resize_cylinder(max);
         }
         self.gun().code(self.world, self.srv);
+    }
+    /// What does not fit into the magazine goes back to the owner.
+    fn return_excess(&mut self, max: i32) {
+        let excess = self.gun().stored() - max;
+        if excess > 0 {
+            self.edit().mag -= excess;
+            self.add_ammo(excess);
+            self.send_mag();
+        }
     }
 
     /// ItemBase.OnAdded of every module, in subcomponent order.
@@ -635,6 +720,49 @@ impl World {
         Some(Ctx { world: self, srv, id, serial, def })
     }
 
+    /// Takes over what a plugin wrote into a module of a firearm somebody has. False if there is no such number.
+    pub(crate) fn tune_firearm(&mut self, serial: u16, which: u8, value: f32) -> bool {
+        let Some(instance) = self.inventory.guns.instances.get_mut(&serial) else { return false };
+        // Damage and distances are divided by.
+        let (least, most) = if which == Tuned::Rate as u8 { (0.01, 60.) } else { (1e-4, 1e6) };
+        if which >= Tuned::Capacity as u8 {
+            return false;
+        }
+        let Some(number) = instance.tuned.get_or_insert_default().get_mut(usize::from(which)) else { return false };
+        *number = Some(value.clamp(least, most));
+        true
+    }
+    /// What the patches of plugins make of a number of a firearm somebody has. `None` if they are gone.
+    pub(crate) fn patch_firearm(&mut self, srv: &mut Server, serial: u16, which: u8, value: Option<f32>) {
+        use Tuned::*;
+        let Some(&which) = [Rate, Capacity, Chamber, Hip, Ads, Regeneration, Pause, Shield].iter().find(|w| **w as u8 == which) else { return };
+        let Some(owner) = self.inventory.guns.instances.get(&serial).map(|i| i.owner) else { return };
+        let Some(mut c) = self.firearm_ctx(srv, owner, serial) else { return };
+        let most = match which {
+            Capacity if c.def.cylinder.is_some() => revolver::CHAMBERS as f32,
+            Capacity => 30000.,
+            // Four bits of a message.
+            Chamber => 15.,
+            Rate => 60.,
+            _ => 1e4,
+        };
+        let value = value.map(|v| crate::plugins::finite(v).clamp(if which == Rate { 0.01 } else { 0. }, most));
+        let usual = c.usual(which);
+        let news = value.filter(|v| usual.is_none_or(|u| (u - v).abs() > 1e-4 * u.abs().max(1e-3)));
+        let had = c.instance().tuned.as_ref().and_then(|t| t[which as usize]);
+        if news == had {
+            return;
+        }
+        c.instance().tuned.get_or_insert_default()[which as usize] = news;
+        if which == Capacity {
+            let max = c.capacity();
+            if c.def.magazine.is_some() {
+                c.return_excess(max);
+            } else if c.def.cylinder.is_some() {
+                c.resize_cylinder(max);
+            }
+        }
+    }
     /// How much armour the bullets of a firearm ignore, without its attachments.
     pub(crate) fn firearm_penetration(&mut self, srv: &mut Server, id: u32, serial: u16, kind: ItemType) -> Option<f32> {
         if kind == ItemType::ParticleDisruptor {
@@ -735,8 +863,15 @@ impl World {
 
     /// AmmoType and AmmoMax of a firearm's IPrimaryAmmoContainerModule.
     pub(crate) fn firearm_ammo_max(&self, serial: u16, kind: ItemType) -> Option<(ItemType, i32)> {
-        let code = self.inventory.guns.by_serial.get(&serial).map_or(0, |gun| gun.code);
-        Some((primary_ammo(kind)?, definition(kind)?.capacity(code)))
+        let guns = &self.inventory.guns;
+        let own = definition(kind)?.capacity(guns.by_serial.get(&serial).map_or(0, |gun| gun.code));
+        let tuned = guns.instances.get(&serial).and_then(|i| i.tuned.as_ref()?[Tuned::Capacity as usize]);
+        Some((primary_ammo(kind)?, tuned.map_or(own, |t| t as i32)))
+    }
+    /// The same without what plugins make of it.
+    pub(super) fn firearm_size(&self, serial: u16) -> Option<i32> {
+        let gun = self.inventory.guns.by_serial.get(&serial)?;
+        Some(definition(gun.kind)?.capacity(gun.code))
     }
 
     /// The synced state of a serial, created on its first write.
@@ -826,7 +961,91 @@ impl World {
             gun.send_cylinder(self, srv);
         }
     }
-    /// Changes the attachments of a firearm somebody has.
+    /// AttachmentCodeSync.AttachmentCodeMessage.Apply for a weapon on the floor.
+    pub(super) fn set_pickup_code(&mut self, srv: &mut Server, serial: u16, kind: ItemType, code: u32) {
+        let Some(def) = definition(kind) else { return };
+        let gun = self.gun_entry(serial, kind, def);
+        gun.code = def.validate(code);
+        gun.penalty = def.movement(gun.code);
+        let gun = *gun;
+        gun.code(self, srv);
+    }
+    /// What plugins make a held firearm do, by its number: RevolverRouletteModule.ServerTrySpin, PumpActionModule.SchedulePumping
+    /// after that many shots, reloading and unloading. False if it cannot start now.
+    pub(crate) fn work_firearm(&mut self, srv: &mut Server, serial: u16, what: u8, shots: u8) -> bool {
+        let Some(owner) = self.inventory.guns.instances.get(&serial).map(|i| i.owner) else { return false };
+        let Some(mut state) = self.inventory.guns.active.remove(&serial) else { return false };
+        let mut c = self.firearm_ctx(srv, owner, serial).unwrap();
+        let begun = match what {
+            0 => state.spin(&mut c),
+            1 => state.schedule_pump(&mut c, shots),
+            2 | 3 => state.try_reload(&mut c, what == 3),
+            _ => false,
+        };
+        self.firearm_ticked(srv, owner, serial, state);
+        begun
+    }
+    /// AutomaticActionModule.ServerShoot: a plugin lets somebody shoot where he looks, whatever the weapon is about to do.
+    pub(crate) fn shoot_for_plugin(&mut self, srv: &mut Server, serial: u16, target: Option<u32>) {
+        let Some(owner) = self.inventory.guns.instances.get(&serial).map(|i| i.owner) else { return };
+        let Some(shot) = self.current_shot(srv, owner).map(|s| self.aim_at(srv, s, target)) else { return };
+        let Some(mut state) = self.inventory.guns.active.remove(&serial) else { return };
+        let mut c = self.firearm_ctx(srv, owner, serial).unwrap();
+        if let Some(count) = state.rounds(&c).filter(|n| *n > 0) {
+            state.shoot(&mut c, &shot, count);
+        }
+        self.firearm_ticked(srv, owner, serial, state);
+    }
+    /// MagazineModule.ServerRemoveMagazine.
+    pub(super) fn remove_magazine(&mut self, srv: &mut Server, id: u32, serial: u16) {
+        if let Some(mut c) = self.firearm_ctx(srv, id, serial).filter(|c| c.def.magazine.is_some()) {
+            c.add_ammo(c.gun().stored());
+            c.edit().mag = 0;
+            c.send_mag();
+        }
+    }
+    /// Changes what is in the chambers of a revolver: two bits for each of them.
+    pub(super) fn set_chambers(&mut self, srv: &mut Server, serial: u16, kind: ItemType, states: u32) {
+        let Some(def) = definition(kind).filter(|d| d.cylinder.is_some()) else { return };
+        let gun = self.gun_entry(serial, kind, def);
+        let max = def.capacity(gun.code).clamp(0, revolver::CHAMBERS as i32) as usize;
+        gun.set_chambers(max, states);
+        let gun = *gun;
+        gun.send_cylinder(self, srv);
+    }
+    /// FlashlightAttachment.ServerSendStatus for a weapon somebody has.
+    pub(super) fn switch_gun_light(&mut self, srv: &mut Server, serial: u16, on: bool) {
+        let Some(owner) = self.inventory.guns.instances.get(&serial).map(|i| i.owner) else { return };
+        if let Some(mut c) = self.firearm_ctx(srv, owner, serial) {
+            let light = c.def.attachments_of(FLASHLIGHT).find(|a| c.gun().code & (1 << a.0) != 0).map(|a| a.1);
+            if let Some(light) = light {
+                c.send_light(light, on);
+            }
+        }
+    }
+    /// Changes what the module that shoots keeps about a weapon: the chambered rounds, or one of its flags.
+    pub(crate) fn set_action_value(&mut self, srv: &mut Server, id: u32, serial: u16, chambered: bool, flag: u8, value: f64) {
+        if let Some(mut c) = self.firearm_ctx(srv, id, serial) {
+            if let Some(barrels) = c.def.pump.as_ref().map(|p| p.barrels()) {
+                let (loaded, cocked) = c.gun().barrels.unwrap_or((0, 0));
+                let now = value.clamp(0., barrels.into()) as u8;
+                c.edit().barrels = Some(if chambered { (now, cocked) } else if flag == action::COCKED { (loaded, now) } else { (loaded, cocked) });
+                c.resync_pump();
+            } else if c.def.cylinder.is_some() {
+                if !chambered && flag == action::COCKED {
+                    c.set_hammer(value != 0.);
+                }
+            } else if c.def.action.is_some() {
+                let flags = c.gun().flags;
+                c.edit().flags = match chambered {
+                    true => flags & !15 | value.clamp(0., 15.) as u8,
+                    false if value != 0. => flags | flag,
+                    false => flags & !flag,
+                };
+                c.resync_action();
+            }
+        }
+    }
     pub(crate) fn set_firearm_code(&mut self, srv: &mut Server, id: u32, serial: u16, code: u32) {
         if let Some(mut c) = self.firearm_ctx(srv, id, serial) {
             c.apply_code(c.def.validate(code));
@@ -967,7 +1186,7 @@ impl World {
         use ItemType::*;
         let db = &self.inventory.guns;
         let mut codes = NetworkWriter::new();
-        codes.write_u16(message_id(PACK));
+        codes.write_u16(const { message_id(PACK) });
         codes.write_i32(db.order.len() as i32);
         let headed = |header| {
             let mut w = NetworkWriter::new();
@@ -1062,7 +1281,7 @@ mod tests {
                 serial,
                 kind,
                 payload,
-            } = incoming::read(message_id(AUTOSYNC), &mut reader).unwrap()
+            } = incoming::read(const { message_id(AUTOSYNC) }, &mut reader).unwrap()
             else {
                 panic!()
             };

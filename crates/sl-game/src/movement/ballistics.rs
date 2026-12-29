@@ -6,7 +6,8 @@ use crate::{
     damage::{DamageHandler, Firearm, Footprint, Kind},
     inventory::{firearms::autosync, ItemType},
     layout::geometry::HITREG,
-    roles::{is_enemy, Team},
+    plugins::Point,
+    roles::Team,
 };
 use rapier3d::{
     na::{Quaternion, UnitQuaternion},
@@ -15,6 +16,7 @@ use rapier3d::{
 use serde::Deserialize;
 use sl_core::{Server, RELIABLE};
 use sl_mirror::{message_id, NetworkReader, NetworkWriter};
+use sl_plugin::api::Player;
 
 pub(crate) const INDICATOR: &str =
     "InventorySystem.Items.Firearms.BasicMessages.DamageIndicatorMessage";
@@ -175,6 +177,23 @@ struct Scan {
     players: Vec<(u32, f32)>,
     /// The scheduled hitmarker damage.
     marker: f32,
+    /// Whether a ray was cast for it.
+    begun: bool,
+}
+
+/// A hit for plugins: what it met, who that is and which part of him, where the ray began and ended, and how long it was.
+fn show(aim: &Aim, hit: &Hit, origin: Vector<f32>) -> (u8, u32, u8, sl_plugin::math::Vec3, sl_plugin::math::Vec3, f32) {
+    let (what, who, part) = match hit.struck {
+        Struck::Player(target, index) => {
+            let boxes = aim.targets.iter().find(|t| t.0 == target);
+            (0, target, boxes.map_or(0, |(_, boxes)| boxes.kind(index) as u8))
+        }
+        Struck::Window(i) => (1, i as u32, 0),
+        Struck::Target(net) => (2, net, 0),
+        Struck::Solid(_) => (3, 0, 0),
+    };
+    let vec = |v: Vector<f32>| <[f32; 3]>::from(v).into();
+    (what, who, part, vec(origin), vec(hit.point), hit.distance)
 }
 
 /// HitscanResult.Destructibles and Obstacles.
@@ -254,6 +273,11 @@ impl World {
         Some(Shot {when: srv.local_time(), owner, rotation: anchor.inverse() * rotation, target: None})
     }
 
+    /// The same shot meant for somebody, where he is now.
+    pub(crate) fn aim_at(&self, srv: &Server, shot: Shot, target: Option<u32>) -> Shot {
+        let at = |id| Some((id, self.layout.relative(srv.identity(id)?.position, 0.)?));
+        Shot { target: target.and_then(at), ..shot }
+    }
     pub(crate) fn shot_valid(&self, shot: &Shot) -> bool {
         self.layout
             .absolute(shot.owner.waypoint, shot.owner.relative)
@@ -309,7 +333,7 @@ impl World {
         let mut aim = Aim {
             id: Some(id),
             attacker: self.footprint(id),
-            team: self.current_role(id)?.role.team(),
+            team: self.team_of(id)?,
             owner,
             forward,
             primary: primary.map(|p| p.0),
@@ -328,7 +352,7 @@ impl World {
             let origin = camera + rotation * Vector::new(x, y, 0.);
             let direction = (base + Vector::new(dx, dy, 0.)).normalize();
             let mut scan = Scan::default();
-            self.append_prescan(&aim, origin, direction, bullet.range(), &mut scan);
+            self.append_prescan(srv, &aim, origin, direction, bullet.range(), &mut scan);
             let shown = scan.shown();
             self.apply_damage_scan(srv, &aim, &bullet, &mut scan, bullet.damage, i32::MAX);
             if barrel + 1 == usize::from(bullet.count) {
@@ -365,7 +389,7 @@ impl World {
             });
             let direction = UnitQuaternion::from_axis_angle(&up, x.to_radians()) * base;
             let direction = UnitQuaternion::from_axis_angle(&right, y.to_radians()) * direction;
-            self.append_prescan(aim, camera, direction, bullet.range(), &mut scan);
+            self.append_prescan(srv, aim, camera, direction, bullet.range(), &mut scan);
         }
         let max = buckshot.pattern.hits;
         let undamaged = scan.destructibles.len();
@@ -428,21 +452,30 @@ impl World {
     }
 
     /// HitscanHitregModuleBase.ServerAppendPrescan with ValidateTarget.
-    fn append_prescan(&self, aim: &Aim, origin: Vector<f32>, dir: Vector<f32>, range: f32, scan: &mut Scan) {
-        let Some(hit) = self.trace(aim, origin, dir, range) else {
-            return;
-        };
-        match hit.struck {
-            Struck::Solid(_) => scan.obstacles.push((hit, origin)),
-            Struck::Player(target, _) if !self.valid_target(aim, target) => {}
-            _ => scan.destructibles.push((hit, origin)),
+    fn append_prescan(&mut self, srv: &mut Server, aim: &Aim, origin: Vector<f32>, dir: Vector<f32>, range: f32, scan: &mut Scan) {
+        let hit = self.trace(aim, origin, dir, range).filter(|hit| match hit.struck {
+            Struck::Player(target, _) => self.valid_target(aim, target),
+            _ => true,
+        });
+        let first = !std::mem::replace(&mut scan.begun, true);
+        if let (Some(id), true) = (aim.id, self.patched(Point::Prescan)) {
+            let vec = |v: Vector<f32>| <[f32; 3]>::from(v);
+            let shown = hit.as_ref().map(|hit| show(aim, hit, origin));
+            if !self.patches_allow(srv, Point::Prescan, &(id, self.held_serial(id), first, vec(origin), vec(dir), shown)) {
+                return;
+            }
+        }
+        match hit {
+            Some(hit @ Hit { struck: Struck::Solid(_), .. }) => scan.obstacles.push((hit, origin)),
+            Some(hit) => scan.destructibles.push((hit, origin)),
+            None => {}
         }
     }
 
     /// HitscanHitregModuleBase.ValidateTarget: no bystander teammates.
     fn valid_target(&self, aim: &Aim, target: u32) -> bool {
         aim.primary.is_none_or(|p| p == target)
-            || self.current_role(target).is_some_and(|r| is_enemy(aim.team, r.role.team()))
+            || self.enemy_of(aim.team, target)
     }
 
     /// TryGetComponent<IDestructible> on a map collider.
@@ -484,6 +517,9 @@ impl World {
         damage: f32,
         max: i32,
     ) {
+        if self.wants::<crate::plugins::more::ShotLanding>() && !self.may_land(srv, aim, scan) {
+            return;
+        }
         let mut counts: Vec<(Struck, i32)> = Vec::new();
         for (hit, origin) in std::mem::take(&mut scan.destructibles) {
             let key = match hit.struck {
@@ -503,6 +539,11 @@ impl World {
             *count += 1;
             if aim.id.is_some_and(|id| self.has_block(id, ITEM_CONSUMPTION)) {
                 continue;
+            }
+            if let (Some(id), true) = (aim.id, self.patched(Point::Struck)) {
+                if !self.patches_allow(srv, Point::Struck, &(id, self.held_serial(id), show(aim, &hit, origin))) {
+                    continue;
+                }
             }
             let damage = damage * bullet.damage_at(hit.distance) / bullet.damage;
             match hit.struck {
@@ -531,7 +572,7 @@ impl World {
                     if alive && !self.deal_damage(srv, target, h.clone()) {
                         continue;
                     }
-                    let allowed = self.hitmarker_allowed(&h, target);
+                    let allowed = self.hitmarker_allowed(srv, &h, target);
                     if alive {
                         self.impact(srv, aim, bullet, &hit, origin, damage > 0. && allowed);
                     }
@@ -544,6 +585,21 @@ impl World {
             self.impact(srv, aim, bullet, hit, *origin, false);
         }
         self.send_indicators(srv, aim, scan);
+    }
+
+    /// Shows LabAPI's plugins what a shot hits. False if it hits nothing then.
+    fn may_land(&mut self, srv: &mut Server, aim: &Aim, scan: &mut Scan) -> bool {
+        let Some(id) = aim.id else { return true };
+        let (player, item) = (Player(id), sl_plugin::api::Item(self.held_serial(id).into()));
+        let hits: Vec<_> = scan.destructibles.iter().chain(&scan.obstacles).map(|(hit, origin)| show(aim, hit, *origin)).collect();
+        let kept = vec![true; hits.len()];
+        let asked = lab_ask!(self, srv, ShotLanding { player, item, hits, kept });
+        let kept = asked.map_or_else(Vec::new, |a| a.kept);
+        let allowed = !kept.is_empty() || scan.destructibles.is_empty() && scan.obstacles.is_empty();
+        let mut kept = kept.into_iter();
+        scan.destructibles.retain(|_| kept.next().unwrap_or(false));
+        scan.obstacles.retain(|_| kept.next().unwrap_or(false));
+        allowed
     }
 
     /// HitscanResult.RegisterDamage of a HitboxIdentity.
@@ -567,7 +623,7 @@ impl World {
     }
 
     /// ImpactEffectsModule.ServerProcessHit: tracers, bullet holes and blood.
-    fn impact(&self, srv: &mut Server, aim: &Aim, bullet: &Bullet<'_>, hit: &Hit, origin: Vector<f32>, blood: bool) {
+    fn impact(&mut self, srv: &mut Server, aim: &Aim, bullet: &Bullet<'_>, hit: &Hit, origin: Vector<f32>, blood: bool) {
         const DECAL: u8 = 0;
         const TRACER_DEFAULT: u8 = 1;
         const TRACER_OVERRIDE: u8 = 2;
@@ -576,39 +632,50 @@ impl World {
         let Some(impact) = bullet.impact else {
             return;
         };
-        let send = |srv: &mut Server, header: &[u8], points: [Vector<f32>; 2], tail: &[u8]| {
+        let send = |world: &World, srv: &mut Server, header: &[u8], points: [Vector<f32>; 2], tail: &[u8]| {
             let mut w = NetworkWriter::new();
             w.write_bytes(header);
             for point in points {
-                self.layout.relative(point.into(), 0.).unwrap_or_default().write_position(&mut w);
+                world.layout.relative(point.into(), 0.).unwrap_or_default().write_position(&mut w);
             }
             w.write_bytes(tail);
             let m = autosync(impact.serial, impact.kind, impact.module, w.as_slice());
-            self.send_to_ready(srv, m.as_slice());
+            world.send_to_ready(srv, m.as_slice());
         };
         if impact.settings.tracer {
             // HitscanBulletTracer and DisruptorTracer.ServerWriteExtraData.
             let extra = bullet.beam.map_or(aim.team as u8, |b| b.state);
             let points = [hit.point, origin + Vector::y() * TRACER_HEIGHT];
             match impact.override_id {
-                Some(id) => send(srv, &[TRACER_OVERRIDE, id], points, &[extra]),
-                None => send(srv, &[TRACER_DEFAULT], points, &[extra]),
+                Some(id) => send(self, srv, &[TRACER_OVERRIDE, id], points, &[extra]),
+                None => send(self, srv, &[TRACER_DEFAULT], points, &[extra]),
             }
         }
+        let id = aim.id.or(self.host).unwrap_or_default();
         let start = |from: Vector<f32>| hit.point + (from - hit.point).try_normalize(1e-5).unwrap_or_default();
         match hit.struck {
-            Struck::Window(_) => {
-                for from in [origin, hit.point * 2. - origin] {
-                    send(srv, &[DECAL, impact.settings.glass], [hit.point, start(from)], &[]);
+            Struck::Window(_) | Struck::Solid(_) => {
+                let glass = matches!(hit.struck, Struck::Window(_));
+                let decal = if glass { impact.settings.glass } else { impact.settings.bullet };
+                for from in [origin, hit.point * 2. - origin].into_iter().take(if glass { 2 } else { 1 }) {
+                    let (position, start) = (<[f32; 3]>::from(hit.point).into(), <[f32; 3]>::from(start(from)).into());
+                    let Some(asked) = lab_ask!(self, srv, BulletHolePlacing { player: Player(id), decal, position, start }) else { continue };
+                    let points = [asked.position, asked.start].map(|p| Vector::from(<[f32; 3]>::from(p)));
+                    send(self, srv, &[DECAL, asked.decal], points, &[]);
+                    lab_tell!(self, srv, BulletHolePlaced { player: Player(id), decal: asked.decal, position: asked.position, start: asked.start });
                 }
             }
-            Struck::Solid(_) => send(srv, &[DECAL, impact.settings.bullet], [hit.point, start(origin)], &[]),
             Struck::Player(target, index) if blood && impact.settings.bleeds => {
+                let (position, start) = (<[f32; 3]>::from(hit.point).into(), <[f32; 3]>::from(start(origin)).into());
+                let (player, attacker) = (Player(target), Some(Player(id)));
+                let Some(asked) = lab_ask!(self, srv, BloodPlacing { player, attacker, position, start }) else { return };
+                let points = [asked.position, asked.start].map(|p| Vector::from(<[f32; 3]>::from(p)));
                 let mut header = NetworkWriter::new();
                 header.write_u8(PLAYER_HIT);
                 super::scp939::write_hub(self, &mut header, Some(target));
                 let role = self.current_role(target).map_or(-1, |r| r.role as i8);
-                send(srv, header.as_slice(), [hit.point, start(origin)], &[index as u8, role as u8]);
+                send(self, srv, header.as_slice(), points, &[index as u8, role as u8]);
+                lab_tell!(self, srv, BloodPlaced { player, attacker, position: asked.position, start: asked.start });
             }
             Struck::Player(..) | Struck::Target(_) => {}
         }
@@ -647,7 +714,7 @@ impl World {
             return;
         };
         let mut w = NetworkWriter::with_capacity(10);
-        w.write_u16(message_id(INDICATOR));
+        w.write_u16(const { message_id(INDICATOR) });
         w.write_u8(damage.round_ties_even().clamp(1., 255.) as u8);
         point.write_position(&mut w);
         for (&observer, session) in &self.sessions {
@@ -675,7 +742,7 @@ impl World {
         };
         let aim = Aim {
             id: attacker.hub,
-            team: attacker.role.team(),
+            team: attacker.team(),
             owner: shooter.map_or([0.; 3], |i| i.position),
             forward: dir,
             primary: None,
@@ -739,7 +806,7 @@ impl World {
                 self.disruptor_explosion(srv, point - dir * EXPLOSION_OFFSET);
             }
         } else {
-            self.append_prescan(aim, camera, dir, bullet.range(), &mut scan);
+            self.append_prescan(srv, aim, camera, dir, bullet.range(), &mut scan);
         }
         let penetrations = if single { count } else { beam.penetrations };
         let shown = scan.shown();
@@ -763,7 +830,7 @@ impl World {
                     if !self.deal_damage(srv, target, h.clone()) {
                         continue;
                     }
-                    let allowed = self.hitmarker_allowed(&h, target);
+                    let allowed = self.hitmarker_allowed(srv, &h, target);
                     self.register_damage(&mut scan, target, damage, allowed);
                     self.impact(srv, aim, bullet, &hit, origin, allowed);
                 }

@@ -5,7 +5,7 @@ use crate::{
     permissions,
     roles::{PlayerRoleManager, RoleTypeId as Role},
     test_support::Lobby,
-    Game,
+    Game, World,
 };
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 use sl_mirror::{message_id, rpc::function_hash, NetworkReader};
@@ -145,6 +145,10 @@ struct Hostile {
     known: Known,
     messages: Vec<u16>,
     commands: Vec<(u8, u16)>,
+    /// Whether some of what was sent is only for admins.
+    admins: bool,
+    /// Whether a plugin may have refused or changed something.
+    plugins: bool,
 }
 
 impl Hostile {
@@ -163,7 +167,7 @@ impl Hostile {
         }
         let known = Known { nets: Vec::new(), serials: Vec::new(), players: ROLES.len() };
         let messages = crate::incoming::handlers().into_iter().map(|(id, _)| id).collect();
-        let mut this = Self { sent: Vec::new(), lobby, rng, known, messages, commands: commands() };
+        let mut this = Self { sent: Vec::new(), lobby, rng, known, messages, commands: commands(), admins: false, plugins: false };
         this.respawn();
         this
     }
@@ -193,7 +197,17 @@ impl Hostile {
 
     /// One message, command or console line of a random player.
     fn act(&mut self) {
-        let Self { sent, lobby: l, rng, known, messages, commands } = self;
+        let what = self.rng.gen_range(0..15);
+        self.admins = true;
+        self.act_as(what);
+    }
+    /// The same without what admins and the owner of the server do.
+    fn act_as_player(&mut self) {
+        let what = self.rng.gen_range(0..12);
+        self.act_as(what);
+    }
+    fn act_as(&mut self, what: u32) {
+        let Self { sent, lobby: l, rng, known, messages, commands, .. } = self;
         let id = *l.players.choose(rng).unwrap();
         let Some(conn) = l.world.sessions.get(&id).map(|s| s.conn) else { return };
         let mut receive = |l: &mut Lobby, message: u16, body: &[u8]| {
@@ -201,7 +215,7 @@ impl Hostile {
             sent.push(format!("{id}: {message} {body:?}"));
             let _ = l.world.on_message(&mut l.server, conn, message, &mut NetworkReader::new(body));
         };
-        match rng.gen_range(0..15) {
+        match what {
             0 | 1 => receive(l, *messages.choose(rng).unwrap(), &soup(rng, known, 8)),
             2 | 3 => {
                 // An ability of the current role.
@@ -211,7 +225,7 @@ impl Hostile {
                 let mut body = vec![rng.gen_range(0..=count as u8 + 1), id.min(254) as u8, role as i8 as u8];
                 body.push(payload.len().min(200) as u8);
                 body.extend(&payload[..payload.len().min(200)]);
-                receive(l, message_id("PlayerRoles.Subroutines.SubroutineMessage"), &body);
+                receive(l, const { message_id("PlayerRoles.Subroutines.SubroutineMessage") }, &body);
             }
             4 | 5 => {
                 // An action of an item in the inventory, held or not.
@@ -225,11 +239,11 @@ impl Hostile {
                     let mut body = serial.to_le_bytes().to_vec();
                     body.extend([kind as u8, payload.len().min(200) as u8]);
                     body.extend(&payload[..payload.len().min(200)]);
-                    receive(l, message_id(crate::inventory::AUTOSYNC), &body);
+                    receive(l, const { message_id(crate::inventory::AUTOSYNC) }, &body);
                 }
                 let mut usable = vec![rng.gen_range(0..3)];
                 usable.extend(serial.to_le_bytes());
-                receive(l, message_id("InventorySystem.Items.Usables.StatusMessage"), &usable);
+                receive(l, const { message_id("InventorySystem.Items.Usables.StatusMessage") }, &usable);
             }
             6 | 7 => {
                 let &(component, hash) = commands.choose(rng).unwrap();
@@ -247,7 +261,7 @@ impl Hostile {
                 let mut body = vec![rng.gen(), rng.gen()];
                 body.extend(position.into_iter().flat_map(i16::to_le_bytes));
                 body.extend(rng.gen::<[u8; 4]>());
-                receive(l, message_id("PlayerRoles.FirstPersonControl.NetworkMessages.FpcFromClientMessage"), &body);
+                receive(l, const { message_id("PlayerRoles.FirstPersonControl.NetworkMessages.FpcFromClientMessage") }, &body);
             }
             10 => {
                 let line = command_line(rng, known, &permissions::handlers().client);
@@ -256,14 +270,15 @@ impl Hostile {
             }
             11 => {
                 // A control of the active server-specific settings.
-                let defined: Vec<_> = l.world.defined_settings.keys().copied().collect();
+                let mut defined: Vec<_> = l.world.defined_settings.keys().copied().collect();
+                defined.sort_unstable();
                 let Some(&(code, setting)) = defined.choose(rng) else { return };
                 let payload = soup(rng, known, 3);
                 let mut body = vec![code];
                 body.extend(setting.to_le_bytes());
                 body.extend((payload.len() as i32).to_le_bytes());
                 body.extend(payload);
-                receive(l, message_id("UserSettings.ServerSpecific.SSSClientResponse"), &body);
+                receive(l, const { message_id("UserSettings.ServerSpecific.SSSClientResponse") }, &body);
             }
             12 => {
                 let line = command_line(rng, known, &permissions::handlers().console);
@@ -285,6 +300,100 @@ impl Hostile {
         }
     }
 
+    /// What players do to things and to each other when they are close enough, and what a round brings.
+    fn meddle(&mut self) {
+        let Self { sent, lobby: l, rng, known, .. } = self;
+        let id = *l.players.choose(rng).unwrap();
+        if !l.world.sessions.contains_key(&id) {
+            return;
+        }
+        let near = |l: &mut Lobby, rng: &mut StdRng, net: u32| {
+            let Some(at) = l.server.identity(net).map(|i| i.position) else { return };
+            let position = [at[0] + rng.gen_range(-1. ..1.), at[1] + rng.gen_range(0. ..0.8), at[2] + rng.gen_range(-1. ..1.)];
+            if let Some(player) = l.server.identity_mut(id) {
+                player.position = position;
+            }
+            if l.world.motor_state(id).is_some() {
+                l.world.aim_motor(id, (at[0] - position[0]).atan2(at[2] - position[2]).to_degrees().rem_euclid(360.));
+            }
+        };
+        let now = l.server.local_time();
+        match rng.gen_range(0..12) {
+            0..=3 => {
+                // Doors, lockers, generators, panels, workstations, phones, toys and so on.
+                let net = *known.nets.choose(rng).unwrap();
+                near(l, rng, net);
+                for _ in 0..3 {
+                    let collider = rng.gen_range(0..10);
+                    sent.push(format!("{id}: uses {net} at {collider}"));
+                    l.interact(id, net, collider);
+                }
+            }
+            4 | 5 => {
+                let mut things: Vec<u32> = l.world.inventory.pickups.bodies.keys().copied().collect();
+                // Some toys are searched, too. There are few of them.
+                let toys: Vec<u32> = known.nets.iter().copied().filter(|&net| l.world.searchable_toy(net).is_some()).collect();
+                if !toys.is_empty() && rng.gen_bool(0.3) {
+                    things = toys;
+                }
+                things.sort_unstable();
+                let Some(&net) = things.choose(rng) else { return };
+                near(l, rng, net);
+                sent.push(format!("{id}: searches {net}"));
+                let body = crate::inventory::search::Session { target: net, initial: now, finish: now + 0.1 };
+                l.world.receive_search(&mut l.server, id, crate::inventory::search::Request { id: rng.gen(), body });
+            }
+            6..=8 => {
+                // Somebody else, with every ability there is.
+                let other = *l.players.choose(rng).unwrap();
+                near(l, rng, other);
+                let role = l.world.current_role(id).map_or(Role::None, |r| r.role);
+                let count = crate::templates::template(role, l.world.holiday).map_or(1, |t| t.subroutines.len());
+                let Some(conn) = l.world.sessions.get(&id).map(|s| s.conn) else { return };
+                for _ in 0..6 {
+                    let mut payload = Vec::new();
+                    for _ in 0..rng.gen_range(0..3) {
+                        match rng.gen_range(0..3) {
+                            0 => payload.extend(other.to_le_bytes()),
+                            1 => payload.push(rng.gen_range(0..4)),
+                            _ => payload.extend(soup(rng, known, 2)),
+                        }
+                    }
+                    payload.truncate(200);
+                    let mut body = vec![rng.gen_range(0..=count as u8), id.min(254) as u8, role as i8 as u8, payload.len() as u8];
+                    body.extend(payload);
+                    sent.push(format!("{id}: ability {body:?}"));
+                    let message = const { message_id("PlayerRoles.Subroutines.SubroutineMessage") };
+                    let _ = l.world.on_message(&mut l.server, conn, message, &mut NetworkReader::new(&body));
+                }
+                let mut cuffs = other.to_le_bytes().to_vec();
+                cuffs.push(rng.gen_range(0..2));
+                let message = const { message_id("InventorySystem.Disarming.DisarmMessage") };
+                let _ = l.world.on_message(&mut l.server, conn, message, &mut NetworkReader::new(&cuffs));
+            }
+            9 => {
+                // A corpse, for those who do something with it.
+                let handler = crate::damage::DamageHandler::universal(1., crate::damage::translations::BLEEDING);
+                if let Some(net) = l.world.spawn_ragdoll(&mut l.server, id, &handler) {
+                    let other = *l.players.choose(rng).unwrap();
+                    if let Some(at) = l.server.identity(other).map(|i| i.position) {
+                        l.server.identity_mut(net).unwrap().position = at;
+                    }
+                }
+            }
+            _ => {
+                let commands = [
+                    "/warhead enable", "/warhead detonate", "/warhead cancel", "/wave spawn 0", "/wave spawn 1", "/wave spawn 2", "/wave spawn 3",
+                    "/decontamination force", "/decontamination enable", "/elevator send all", "/overcharge", "/lights", "/cassie warning", "/doortp 2. LCZ_914",
+                    "/unlock **", "/open **", "/close **", "/destroy LCZ_WC", "/repair LCZ_WC", "/setattachments", "/bypass 3. 1",
+                ];
+                let line = commands.choose(rng).unwrap();
+                sent.push(format!("console: {line}"));
+                l.world.console_command(&mut l.server, line);
+            }
+        }
+    }
+
     fn frame(&mut self) {
         let l = &mut self.lobby;
         // Long frames bring the timers forward.
@@ -300,7 +409,51 @@ impl Hostile {
         for (id, identity) in l.server.spawned() {
             assert!(identity.position.iter().all(|v| v.is_finite()), "{id} left the world");
         }
+        self.sound();
         self.sent.clear();
+    }
+}
+impl Hostile {
+    /// What has to be true after every frame, whatever anybody sent.
+    fn sound(&self) {
+        let world = &self.lobby.world;
+        let mut owners = crate::HashMap::<u16, String>::default();
+        let mut own = |serial: u16, owner: String| {
+            if let Some(other) = owners.insert(serial, owner.clone()) {
+                panic!("item {serial} belongs to {other} and to {owner}");
+            }
+        };
+        for (id, inventory) in &world.inventory.users {
+            let count = inventory.items.len();
+            assert!(count <= crate::inventory::MAX_SLOTS, "{id} carries {count} items");
+            for (serial, item) in inventory.items.iter() {
+                own(serial, format!("player {id} as {:?}", item.kind));
+            }
+        }
+        for &id in world.sessions.keys() {
+            let held = world.held_serial(id);
+            assert!(held == 0 || world.inventory(id).is_some_and(|i| i.items.get(held).is_some()), "{id} holds {held}, which is not in the inventory");
+            let Some(stats) = world.stats(id) else { continue };
+            use crate::stats::StatId;
+            for stat in [StatId::Health, StatId::Ahp, StatId::Stamina, StatId::HumeShield, StatId::Vigor] {
+                let value = stats.cur(stat);
+                // Like in the original, nobody gets up again only because a plugin refused a death.
+                let refused = self.plugins && stat == StatId::Health;
+                assert!(value.is_finite() && (value >= -0.001 || refused), "{id} has {value} of {stat:?}");
+                // Admins can give as much as they like.
+                assert!(self.admins || value <= 20_000., "{id} has {value} of {stat:?}");
+            }
+            if let Some(by) = world.disarmed_by(id) {
+                assert!(world.sessions.contains_key(&by) || Some(by) == world.host || by == 0, "{id} is cuffed by {by}, who is gone");
+            }
+        }
+        for net in world.inventory.pickups.bodies.keys() {
+            let Some(pickup) = world.get::<crate::inventory::pickups::Pickup>(*net, 0) else { continue };
+            // Ammo and plain decoration have no serial.
+            if pickup.info.serial != 0 && self.lobby.server.identity(*net).is_some() {
+                own(pickup.info.serial, format!("pickup {net} as {:?}", pickup.info.kind));
+            }
+        }
     }
 }
 impl Drop for Hostile {
@@ -332,4 +485,648 @@ async fn nothing_a_client_sends_ends_the_process() {
         hostile.frame();
     }
     eprintln!("{lobbies} lobbies");
+}
+
+/// The same with plugins written for LabAPI, which hear of all of it. See [`crate::plugins::tests::dotnet`].
+#[tokio::test]
+#[ignore = "needs a dedicated server and plugins"]
+async fn plugins_of_labapi_go_along_with_anything() {
+    let setting = |name: &str, default| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(default);
+    let (rounds, seed, acts) = (setting("ROUNDS", 300), setting("SEED", 0), setting("ACTS", 40));
+    let mut hostile = Hostile::new(seed, Default::default()).await;
+    (hostile.admins, hostile.plugins) = (true, true);
+    let l = &mut hostile.lobby;
+    // This version of the game has no holiday.
+    l.world.holiday = crate::Holiday::None;
+    for id in l.world.hub_ids() {
+        l.world.edit::<crate::state::PlayerEffectsController>(id, 2, 0).holiday = crate::Holiday::None;
+    }
+    crate::plugins::tests::dotnet(l);
+    for round in 0..rounds {
+        // There is one runtime, so nobody joins again.
+        if hostile.connected() < 3 {
+            break;
+        }
+        if round % 60 == 59 {
+            hostile.respawn();
+        }
+        hostile.learn();
+        for _ in 0..acts {
+            if setting("ADMINS", 0) != 0 { hostile.act() } else { hostile.act_as_player() }
+        }
+        for _ in 0..setting("MEDDLES", 20) {
+            hostile.meddle();
+        }
+        hostile.frame();
+    }
+    eprintln!("{} players are left", hostile.connected());
+}
+
+#[tokio::test]
+async fn players_cannot_make_what_should_not_exist() {
+    let setting = |name: &str, default| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(default);
+    let (rounds, seed) = (setting("ROUNDS", 200), setting("SEED", 0));
+    let mut hostile = Hostile::new(seed ^ 0x5ca1ab1e, Default::default()).await;
+    for round in 0..rounds {
+        if hostile.connected() < ROLES.len() / 2 {
+            hostile = Hostile::new((seed ^ 0x5ca1ab1e) + ((round + 1) << 32), Default::default()).await;
+        } else if round % 40 == 39 {
+            hostile.respawn();
+        }
+        hostile.learn();
+        for _ in 0..60 {
+            hostile.act_as_player();
+        }
+        hostile.frame();
+    }
+}
+
+/// Arguments like those of a plugin's call, which may be nonsense.
+fn arguments(rng: &mut StdRng, known: &Known) -> Vec<u8> {
+    let mut out = Vec::new();
+    let number = |n: u32| postcard::to_stdvec(&n).unwrap();
+    for _ in 0..rng.gen_range(1..14) {
+        match rng.gen_range(0..12) {
+            0 | 1 => out.extend(number(known.nets.choose(rng).copied().unwrap_or(1))),
+            2 | 3 => out.extend(number(rng.gen_range(0..known.players as u32 + 3))),
+            4 | 5 => out.push(rng.gen_range(0..2)),
+            6 => out.extend(number(rng.gen_range(0..90))),
+            7 | 8 => {
+                let value = [0., 1., -1., 0.5, 100., 1e9, -1e30, f32::NAN, f32::INFINITY, rng.gen()];
+                out.extend(value.choose(rng).unwrap().to_le_bytes());
+            }
+            9 => out.extend([0., 1., -5., f64::NAN, 1e300, rng.gen()].choose(rng).unwrap().to_le_bytes()),
+            10 => out.extend(postcard::to_stdvec(&text(rng)).unwrap()),
+            _ => out.extend(number(known.serials.choose(rng).copied().unwrap_or(1).into())),
+        }
+    }
+    out
+}
+
+/// Plugins may do what they like with the map and with the players, also what makes no sense. The server goes on with whatever is left.
+#[tokio::test]
+async fn nothing_a_plugin_does_ends_the_process() {
+    let setting = |name: &str, default| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(default);
+    let (rounds, seed) = (setting("ROUNDS", 300), setting("SEED", 0));
+    let mut hostile = Hostile::new(seed ^ 0xb1a5ed, Default::default()).await;
+    hostile.admins = true;
+    let (mut away, mut done) = (Vec::new(), std::collections::BTreeMap::new());
+    let toys = World::toy_assets();
+    for round in 0..rounds {
+        if hostile.connected() < ROLES.len() / 2 {
+            hostile = Hostile::new((seed ^ 0xb1a5ed) + ((round + 1) << 32), Default::default()).await;
+            hostile.admins = true;
+            away.clear();
+        } else if round % 40 == 39 {
+            hostile.respawn();
+        }
+        hostile.learn();
+        for _ in 0..25 {
+            hostile.act_as_player();
+        }
+        for i in 0..12 {
+            let Hostile { sent, lobby: l, rng, known, .. } = &mut hostile;
+            let net = *known.nets.choose(rng).unwrap();
+            // One object less, one that goes and comes back, and any other calls.
+            let (id, args) = match i {
+                0 => (211, postcard::to_stdvec(&net).unwrap()),
+                1 | 2 => {
+                    away.push(net);
+                    (242, postcard::to_stdvec(&net).unwrap())
+                }
+                3 | 4 if !away.is_empty() => {
+                    let old = away.swap_remove(rng.gen_range(0..away.len()));
+                    let new = l.server.reserve_net_id();
+                    let place: ([f32; 3], [f32; 4], [f32; 3]) = (std::array::from_fn(|_| rng.gen_range(-50. ..50.)), [0., 0., 0., 1.], [rng.gen_range(0. ..3.); 3]);
+                    (243, postcard::to_stdvec(&(old, new, place)).unwrap())
+                }
+                5 | 6 => {
+                    let mut float = || *[0., 1., -1., 1e9, f32::NAN, f32::INFINITY, rng.gen_range(-60. ..60.)].choose(rng).unwrap();
+                    let place = ([(); 3].map(|_| float()), [(); 4].map(|_| float()), [(); 3].map(|_| float()));
+                    let (amount, far, force) = (float(), float(), [(); 3].map(|_| float()));
+                    let states: Vec<(u8, Vec<u8>)> = (0..rng.gen_range(0..4)).map(|i| (i, soup(rng, known, 12))).collect();
+                    let other = rng.gen_bool(0.7).then(|| *known.nets.choose(rng).unwrap());
+                    let mut data = vec![rng.gen_range(0..32)];
+                    data.extend(soup(rng, known, 8));
+                    // With the length in front, like bytes.
+                    let hurt = (amount, rng.gen_range(0..6u8), other, far, rng.gen_range(0..9u8), force, data);
+                    match rng.gen_range(0..6) {
+                        5 => {
+                            let written = rng.gen_bool(0.7).then(|| (0..rng.gen_range(0..90)).map(|_| *[0f32, 1., 9., -1., 1e9, f32::NAN, 0.5].choose(rng).unwrap()).collect::<Vec<_>>());
+                            (266, postcard::to_stdvec(&(place.0, other, rng.gen_range(0..9u8), written)).unwrap())
+                        }
+                        0 => (200, postcard::to_stdvec(&(net, rng.gen_bool(0.3), hurt)).unwrap()),
+                        1 => (210, postcard::to_stdvec(&(net, rng.gen_range(0..5u8), place, soup(rng, known, 12), soup(rng, known, 12))).unwrap()),
+                        2 => (224, postcard::to_stdvec(&(l.server.reserve_net_id(), other, rng.gen_range(-1..33i8), text(rng), place, hurt)).unwrap()),
+                        3 => {
+                            let ban = (rng.gen_range(0..2u8), text(rng), text(rng), text(rng), text(rng), rng.gen::<i32>() as i64, rng.gen::<i64>());
+                            (207, postcard::to_stdvec(&(ban, rng.gen_bool(0.5))).unwrap())
+                        }
+                        _ => {
+                            let there = l.server.identity(net).map_or(0, |i| i.asset_id);
+                            let there = if rng.gen_bool(0.6) { *toys.choose(rng).unwrap() } else { there };
+                            let thing = rng.gen_bool(0.5).then(|| (rng.gen_range(-1..80i8), l.world.inventory.next_serial(), amount, rng.gen::<u8>(), rng.gen_bool(0.5).then(|| rng.gen::<u16>())));
+                            (209, postcard::to_stdvec(&(l.server.reserve_net_id(), there, place, states, thing, rng.gen_bool(0.3))).unwrap())
+                        }
+                    }
+                }
+                _ => (rng.gen_range(200..=crate::plugins::LAST_ACT), arguments(rng, known)),
+            };
+            sent.push(format!("plugin: {id} {args:?}"));
+            if l.world.lab_act(&mut l.server, id, &args, &mut Vec::new()) {
+                *done.entry(id).or_insert(0) += 1;
+            }
+        }
+        // For a frame that never ends.
+        if let Some(path) = std::env::var_os("TRACE") {
+            std::fs::write(path, hostile.sent.join("\n")).unwrap();
+        }
+        hostile.frame();
+    }
+    eprintln!("calls that did something: {done:?}");
+}
+
+/// Players who do everything at once with their items, next to each other: using, throwing, dropping, picking up, reloading, cuffing
+/// and dying at the worst moments.
+struct Jugglers {
+    l: Lobby,
+    rng: StdRng,
+    log: Vec<String>,
+}
+impl Jugglers {
+    const ITEMS: [ItemType; 30] = {
+        use ItemType::*;
+        [
+            GrenadeHE, GrenadeFlash, SCP018, SCP2176, Medkit, Painkillers, Adrenaline, SCP500, SCP207, AntiSCP207, SCP268, SCP1576, SCP1344,
+            SCP244a, SCP244b, SCP1853, GunCOM15, GunCOM18, GunE11SR, GunShotgun, GunRevolver, GunCrossvec, GunLogicer, GunCom45, MicroHID,
+            Jailbird, Radio, Coin, KeycardO5, ArmorHeavy,
+        ]
+    };
+    async fn new(seed: u64) -> Self {
+        let mut l = Lobby::new(4, sl_config::GameConfig { friendly_fire: true, map_seed: 7, ..Default::default() }).await;
+        l.world.spawn_host(&mut l.server);
+        for id in l.players.clone() {
+            let conn = l.conn(id);
+            l.server.connection_mut(conn).unwrap().is_ready = true;
+        }
+        l.world.force_round_start(&mut l.server);
+        l.world.round.round_lock = true;
+        let mut this = Self { l, rng: StdRng::seed_from_u64(seed), log: Vec::new() };
+        // Everything the round itself puts somewhere comes first.
+        this.l.world.place_spawnables(&mut this.l.server);
+        for _ in 0..200 {
+            this.frame();
+        }
+        for i in 0..4 {
+            this.equip(i);
+        }
+        this
+    }
+    fn equip(&mut self, i: usize) {
+        let id = self.l.players[i];
+        if self.l.world.inventory.pickups.bodies.len() > 500 {
+            self.l.world.console_command(&mut self.l.server, "/cleanup items");
+            self.log.push("the floor is cleaned".into());
+        }
+        let role = [Role::NtfCaptain, Role::ChaosRepressor, Role::Scientist, Role::ClassD][i];
+        let (_, point) = self.l.world.layout.spawn(Role::NtfCaptain).unwrap();
+        self.l.world.server_set_role(&mut self.l.server, id, PlayerRoleManager { role, point, ..Default::default() });
+        for _ in 0..8 {
+            let kind = *Self::ITEMS.choose(&mut self.rng).unwrap();
+            self.l.world.server_add_item(&mut self.l.server, id, kind);
+        }
+        self.log.push(format!("{id} gets a new life"));
+    }
+    /// All items by their serials, with who has them, and how much ammo there is.
+    fn wealth(&self) -> (std::collections::BTreeMap<u16, String>, i64) {
+        let world = &self.l.world;
+        let mut owners = std::collections::BTreeMap::new();
+        let mut ammo = 0i64;
+        let mut one = |serial: u16, what: String| {
+            if let Some(other) = owners.insert(serial, what.clone()) {
+                panic!("{serial} is there twice: {other} and {what}");
+            }
+            let (stored, chambered) = world.firearm_rounds(serial).unwrap_or_default();
+            i64::from(stored + chambered)
+        };
+        for (id, user) in &world.inventory.users {
+            for (serial, item) in user.items.iter() {
+                ammo += one(serial, format!("{:?} of {id}", item.kind));
+            }
+            ammo += user.ammo.iter().map(|a| i64::from(a.1)).sum::<i64>();
+        }
+        for (&net, body) in world.inventory.pickups.bodies.iter() {
+            let Some(pickup) = world.get::<crate::inventory::pickups::Pickup>(net, 0) else { continue };
+            // Something thrown is still in the hand until the animation is over.
+            let thrown = pickup.info.flags & crate::inventory::pickups::Info::LOCKED != 0
+                && body.previous_owner.and_then(|id| world.inventory(id)).is_some_and(|i| i.items.get(pickup.info.serial).is_some());
+            match pickup.extra {
+                crate::inventory::pickups::Extra::Ammo(count) => ammo += i64::from(count),
+                // SCP-244 leaves its fog behind.
+                _ if thrown || world.scp244_model_destroyed(net) => {}
+                _ if pickup.info.serial != 0 => ammo += one(pickup.info.serial, format!("pickup {net} {:?} {:?}", pickup.info, body.previous_owner)),
+                _ => {}
+            }
+        }
+        (owners, ammo)
+    }
+    fn step(&mut self) {
+        let Self { l, rng, log } = self;
+        let i = rng.gen_range(0..4);
+        let id = l.players[i];
+        let conn = l.world.sessions[&id].conn;
+        let items: Vec<(u16, ItemType)> = l.world.inventory(id).map(|v| v.items.iter().map(|(s, item)| (s, item.kind)).collect()).unwrap_or_default();
+        // Mostly the item in the hand, sometimes another one or one that is gone.
+        let held = l.world.held_serial(id);
+        let serial = match rng.gen_range(0..10) {
+            0..=5 if held != 0 => held,
+            9 => rng.gen_range(1..60),
+            _ => items.choose(rng).map_or(0, |i| i.0),
+        };
+        let kind = items.iter().find(|i| i.0 == serial).map_or(ItemType::Coin, |i| i.1);
+        let commands = commands();
+        let message = |l: &mut Lobby, id: u16, body: &[u8]| {
+            let _ = l.world.on_message(&mut l.server, conn, id, &mut NetworkReader::new(body));
+        };
+        let what = rng.gen_range(0..18);
+        log.push(format!("{id} does {what} with {serial} ({kind:?}), holding {held}"));
+        match what {
+            0..=2 => {
+                let next = if rng.gen_bool(0.2) { 0 } else { items.choose(rng).map_or(0, |i| i.0) };
+                l.world.on_command(&mut l.server, conn, id, commands[6].0, commands[6].1, &next.to_le_bytes());
+            }
+            3 | 4 => {
+                let [a, b] = serial.to_le_bytes();
+                message(l, const { message_id("InventorySystem.Items.Usables.StatusMessage") }, &[u8::from(rng.gen_bool(0.2)), a, b]);
+            }
+            5..=7 => {
+                let request = rng.gen_range(0..4);
+                let mut body = serial.to_le_bytes().to_vec();
+                body.push(request);
+                if matches!(request, 1 | 2) {
+                    body.extend([0, 0, 0, 127, 0]);
+                    body.extend([0; 12]);
+                }
+                message(l, const { message_id("InventorySystem.Items.ThrowableProjectiles.ThrowableNetworkHandler+ThrowableItemRequestMessage") }, &body);
+            }
+            8 | 9 => {
+                let [a, b] = serial.to_le_bytes();
+                l.world.on_command(&mut l.server, conn, id, commands[8].0, commands[8].1, &[a, b, u8::from(rng.gen_bool(0.5))]);
+            }
+            10 => {
+                let kinds = [ItemType::Ammo9x19, ItemType::Ammo556x45, ItemType::Ammo762x39, ItemType::Ammo12gauge, ItemType::Ammo44cal];
+                let amount = [0u16, 1, 7, 60, 9999].choose(rng).unwrap().to_le_bytes();
+                l.world.on_command(&mut l.server, conn, id, commands[9].0, commands[9].1, &[*kinds.choose(rng).unwrap() as u8, amount[0], amount[1]]);
+            }
+            11 | 12 => {
+                let nets: Vec<u32> = l.world.inventory.pickups.bodies.keys().copied().collect();
+                let Some(&net) = nets.choose(rng) else { return };
+                // Players can walk to it.
+                if let Some(at) = l.server.identity(net).map(|p| p.position) {
+                    l.server.identity_mut(id).unwrap().position = at;
+                }
+                let now = l.server.local_time();
+                let mut body = vec![rng.gen()];
+                body.extend(net.to_le_bytes());
+                body.extend(now.to_le_bytes());
+                body.extend((now + 0.1).to_le_bytes());
+                message(l, const { message_id("InventorySystem.Searching.SearchRequest") }, &body);
+            }
+            13 | 14 => {
+                // Modules of a gun: triggers, reloading, unloading, inspecting.
+                for _ in 0..rng.gen_range(1..4) {
+                    let mut body = serial.to_le_bytes().to_vec();
+                    let payload: Vec<u8> = (0..rng.gen_range(1..4)).map(|_| rng.gen_range(0..12)).collect();
+                    body.extend([kind as u8, payload.len() as u8]);
+                    body.extend(payload);
+                    message(l, const { message_id(crate::inventory::AUTOSYNC) }, &body);
+                }
+            }
+            15 => {
+                let target = l.world.player_id(l.players[rng.gen_range(0..4)]).unwrap();
+                let mut body = target.to_le_bytes().to_vec();
+                body.push(rng.gen_range(0..2));
+                message(l, const { message_id("InventorySystem.Disarming.DisarmMessage") }, &body);
+            }
+            16 => {
+                let [a, b] = serial.to_le_bytes();
+                message(l, const { message_id("InventorySystem.Items.Usables.Scp330.SelectScp330Message") }, &[a, b, 0, u8::from(rng.gen_bool(0.5))]);
+            }
+            _ => {
+                let body = soup(rng, &Known { nets: vec![id], serials: vec![serial], players: 4 }, 4);
+                let id = *crate::incoming::handlers().choose(rng).map(|(id, _)| id).unwrap();
+                message(l, id, &body);
+            }
+        }
+    }
+    fn frame(&mut self) {
+        let dt = *[1. / 60., 1. / 60., 0.1, 0.4, 1.5].choose(&mut self.rng).unwrap();
+        self.log.push(format!("{dt} s pass, it is {:.1}, {} pickups", self.l.server.local_time(), self.l.world.inventory.pickups.bodies.len()));
+        self.l.server.begin_frame();
+        self.l.world.update(&mut self.l.server, dt);
+        self.l.server.late_update(&mut self.l.world);
+        self.l.drain();
+    }
+}
+impl Drop for Jugglers {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let from = self.log.len().saturating_sub(40);
+            eprintln!("{}", self.log[from..].join("\n"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn items_and_ammo_only_change_hands() {
+    let setting = |name: &str, default| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(default);
+    let (rounds, seed) = (setting("ROUNDS", 1500), setting("SEED", 0));
+    let mut j = Jugglers::new(seed).await;
+    let mut before = j.wealth();
+    let lives = |j: &Jugglers| j.l.players.iter().map(|&id| j.l.world.current_role(id).map(|r| r.life)).collect::<Vec<_>>();
+    let mut living = lives(&j);
+    let mut check = |j: &Jugglers| {
+        let now = j.wealth();
+        // Whoever escapes gets new things, too.
+        let new_life = std::mem::replace(&mut living, lives(j)) != living;
+        let made: Vec<_> = now.0.iter().filter(|(serial, _)| !new_life && !before.0.contains_key(serial)).take(12).collect();
+        // Behind doors that nobody opened yet are more.
+        let new_life = new_life || !made.is_empty() && made.iter().all(|m| m.1.ends_with(" None"));
+        let made = if new_life { Vec::new() } else { made };
+        assert!(made.is_empty(), "out of nothing, with {} instead of {} ammo: {made:#?}", now.1, before.1);
+        assert!(new_life || now.1 <= before.1, "{} ammo became {}", before.1, now.1);
+        before = now;
+    };
+    for round in 0..rounds {
+        j.step();
+        check(&j);
+        if j.rng.gen_bool(0.3) {
+            j.frame();
+            check(&j);
+        }
+        for i in 0..4 {
+            let id = j.l.players[i];
+            if round % 400 == i as u64 * 100 || !j.l.world.current_role(id).is_some_and(|r| r.role.is_human()) {
+                j.equip(i);
+                check(&j);
+            }
+        }
+    }
+}
+
+/// How long the server is busy with what a single client can send, by kind: what takes long could stop everybody else.
+/// Run it with `--release --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "measures"]
+async fn cost_of_messages() {
+    let setting = |name: &str, default| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(default);
+    let (rounds, seed) = (setting("ROUNDS", 400), setting("SEED", 0));
+    let mut hostile = Hostile::new(seed, Default::default()).await;
+    let mut costs: std::collections::BTreeMap<String, Vec<u64>> = Default::default();
+    let mut slowest: std::collections::HashMap<String, (u64, String)> = Default::default();
+    // Like the server does before anybody joins.
+    crate::prepare();
+    for round in 0..rounds {
+        if hostile.connected() < ROLES.len() / 2 {
+            hostile = Hostile::new(seed + 1000 + round, Default::default()).await;
+        } else if round % 50 == 49 {
+            hostile.respawn();
+        }
+        hostile.learn();
+        for _ in 0..200 {
+            hostile.sent.clear();
+            // Whoever asks first in a frame has the moved doors sorted in, which is not the fault of a message.
+            hostile.lobby.world.layout.scene.obstructed([0.; 3], [0., 1., 0.], crate::layout::geometry::VISION);
+            let start = std::time::Instant::now();
+            hostile.act_as_player();
+            let took = start.elapsed().as_nanos() as u64;
+            // By the first words, without who sent it. Of abilities and items also by the role and the kind.
+            let Some(sent) = hostile.sent.first() else { continue };
+            let words: Vec<_> = sent.split(' ').skip(1).collect();
+            let what = match words[0] {
+                "cmd" => words[..3].join(" "),
+                id if id.parse() == Ok(message_id("PlayerRoles.Subroutines.SubroutineMessage")) => [&words[..words.len().min(2)], words.get(3..4).unwrap_or_default()].concat().join(" "),
+                id if id.parse() == Ok(message_id(crate::inventory::AUTOSYNC)) => [&words[..1], words.get(3..4).unwrap_or_default()].concat().join(" "),
+                id if id.parse::<u16>().is_ok() || id.starts_with('.') => id.to_owned(),
+                _ => continue,
+            };
+            let took = took / hostile.sent.len() as u64;
+            let slow = slowest.entry(what.clone()).or_default();
+            if costs.contains_key(&what) && took > slow.0 {
+                *slow = (took, hostile.sent.join(" / "));
+            }
+            costs.entry(what).or_default().push(took);
+        }
+        hostile.frame();
+    }
+    let mut table: Vec<_> = costs.into_iter().map(|(what, mut c)| {
+        c.sort_unstable();
+        // The first of its kind may have to read a file.
+        (c[c.len().saturating_sub(3)], c[c.len() * 99 / 100], c[c.len() / 2], c.len(), what)
+    }).collect();
+    table.sort_unstable_by(|a, b| b.cmp(a));
+    let names: std::collections::HashMap<u16, usize> = crate::incoming::handlers().into_iter().enumerate().map(|(i, (id, _))| (id, i)).collect();
+    for (max, late, middle, count, what) in table.iter().take(setting("LINES", 60) as usize) {
+        let kind = what.split(' ').next().and_then(|n| n.parse().ok()).and_then(|id| names.get(&id)).map_or(String::new(), |i| format!("[{i}]"));
+        println!("{:>9.1} us third {:>8.1} us p99 {:>7.1} us middle {count:>6} x {kind} {what}", *max as f64 / 1e3, *late as f64 / 1e3, *middle as f64 / 1e3);
+        if *max > 200_000 {
+            println!("          {}", slowest[what].1);
+        }
+    }
+}
+
+/// The more hostile players do, the more kinds of messages are in the file `MESSAGES`, which `sl_mirror::record` writes.
+#[tokio::test]
+#[ignore = "records messages"]
+async fn record_messages() {
+    let setting = |name: &str, default| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(default);
+    let (rounds, seed) = (setting("ROUNDS", 600), setting("SEED", 0));
+    let mut hostile = Hostile::new(seed, Default::default()).await;
+    for round in 0..rounds {
+        if hostile.connected() < ROLES.len() / 2 {
+            hostile = Hostile::new(seed + 1000 + round, Default::default()).await;
+        } else if round % 50 == 49 {
+            hostile.respawn();
+        }
+        hostile.learn();
+        for _ in 0..40 {
+            hostile.act();
+        }
+        let l = &mut hostile.lobby;
+        let dt = *[1. / 60., 1. / 60., 0.1, 1.].choose(&mut hostile.rng).unwrap();
+        l.server.begin_frame();
+        l.world.update(&mut l.server, dt);
+        l.server.late_update(&mut l.world);
+        hostile.sent.clear();
+    }
+}
+
+/// Which events hostile players bring about, all of them in one of these roles and far away from everything if `apart`.
+async fn events_of(roles: &[Role], apart: bool, rounds: u64, seed: u64) -> std::collections::BTreeMap<&'static str, usize> {
+    let mut hostile = Hostile::new(seed, Default::default()).await;
+    let spy = crate::plugins::tests::Spy::new(&mut hostile.lobby);
+    let mut counts = std::collections::BTreeMap::new();
+    for round in 0..rounds {
+        let l = &mut hostile.lobby;
+        l.world.round.round_lock = true;
+        for (i, id) in l.players.clone().into_iter().enumerate() {
+            let role = roles[i % roles.len()];
+            if round % 40 == 0 || l.world.current_role(id).is_none_or(|r| r.role != role) {
+                l.set_role(id, role);
+                if role.is_alive() {
+                    for _ in 0..8 {
+                        let kind = std::iter::repeat_with(|| ItemType::from_i32(hostile.rng.gen_range(0..80))).flatten().next().unwrap();
+                        l.world.server_add_item(&mut l.server, id, kind);
+                    }
+                }
+            }
+            if apart && role.is_alive() {
+                l.server.identity_mut(id).unwrap().position = [500. * (i as f32 - 11.), 4000., 0.];
+            }
+        }
+        spy.names();
+        hostile.learn();
+        for _ in 0..60 {
+            hostile.act_as_player();
+        }
+        // What they did, without what the game does on its own later.
+        hostile.lobby.world.run_plugin_jobs(&mut hostile.lobby.server);
+        for name in spy.names() {
+            *counts.entry(name).or_default() += 1;
+        }
+        hostile.frame();
+    }
+    counts
+}
+/// What reaches across the map or from the dead is a hole. The names are those of the events that plugins see.
+#[tokio::test]
+async fn nobody_reaches_what_is_far_away() {
+    use Role::*;
+    // Of their own: what they hold, say or are.
+    let own = |name: &str| {
+        ["Command", "PlayerJoined", "PlayerBanning", "BanIssuing", "PlayerChangingBadge", "PlayerChangedBadge", "PickupCreated", "PlayerAimed"].iter().any(|n| name.starts_with(n))
+            || ["Item", "Radio", "Coin", "Ammo", "Reload", "Weapon", "Voice", "Spectator", "Flashlight", "Setting"].iter().any(|n| name.contains(n))
+    };
+    let mut found: Vec<_> = events_of(&[Spectator, Filmmaker, None, Destroyed], false, 150, 1).await.into_keys().filter(|n| !own(n)).collect();
+    found.extend(events_of(&[ClassD, Scientist, FacilityGuard, NtfCaptain, ChaosRepressor, Tutorial], true, 150, 2).await.into_keys().filter(|n| !own(n)));
+    let abilities = ["Scp049UsedCall", "Scp049UsingCall", "Scp049UsedSense", "Scp049UsingSense", "Scp3114Danced", "Scp939PlacingCloud", "Scp939PlacedCloud"];
+    let scps = events_of(&[Scp173, Scp106, Scp049, Scp096, Scp0492, Scp939, Scp3114, Scp953, AlphaFlamingo], true, 150, 3).await;
+    found.extend(scps.into_keys().filter(|n| !own(n) && !abilities.contains(n)));
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[tokio::test]
+#[ignore = "for a look"]
+async fn what_hostile_players_can_do() {
+    use Role::*;
+    let rounds = std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(2000);
+    println!("dead: {:?}", events_of(&[Spectator, Overwatch, Filmmaker, None, Destroyed], false, rounds, 1).await);
+    println!("people apart: {:?}", events_of(&[ClassD, Scientist, FacilityGuard, NtfCaptain, ChaosRepressor, Tutorial], true, rounds, 2).await);
+    println!("SCPs apart: {:?}", events_of(&[Scp173, Scp106, Scp049, Scp096, Scp0492, Scp939, Scp3114, Scp953, AlphaFlamingo], true, rounds, 3).await);
+    println!("computers: {:?}", events_of(&[Scp079], false, rounds, 4).await);
+}
+
+/// Players come, do whatever they like and leave again. Little may stay of them until the next round, which starts with nothing.
+#[tokio::test]
+async fn players_leave_nothing_behind() {
+    let mut hostile = Hostile::new(5, Default::default()).await;
+    let mut kept = Vec::new();
+    let mut peer = 1000;
+    let rounds = std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
+    for round in 0..rounds {
+        let measured = allocation_counter::measure(|| {
+            hostile.learn();
+            for _ in 0..200 {
+                hostile.act_as_player();
+            }
+            hostile.frame();
+            let l = &mut hostile.lobby;
+            for id in std::mem::take(&mut l.players) {
+                if let Some(conn) = l.world.sessions.get(&id).map(|s| s.conn) {
+                    l.server.on_transport_disconnected(conn - 1, &mut Leaving(&mut l.world));
+                }
+            }
+            for net in l.world.inventory.pickups.bodies.keys().copied().collect::<Vec<_>>() {
+                l.world.destroy_pickup(&mut l.server, net);
+            }
+            for _ in 0..ROLES.len() {
+                peer += 1;
+                l.server.on_transport_connected(peer, "127.0.0.1:2222".parse().unwrap(), &mut Leaving(&mut l.world));
+                l.world.on_add_player(&mut l.server, peer + 1);
+                let id = l.server.connection(peer + 1).unwrap().identity.unwrap();
+                l.server.connection_mut(peer + 1).unwrap().is_ready = true;
+                l.players.push(id);
+            }
+            hostile.respawn();
+            hostile.frame();
+        });
+        if round >= 20 {
+            kept.push(measured.bytes_current);
+        }
+    }
+    // For a heap profiler, which then sees what is left.
+    if std::env::var_os("HOLD").is_some() {
+        std::mem::forget(hostile);
+        std::process::exit(0);
+    }
+    let each = kept.iter().sum::<i64>() / kept.len() as i64;
+    println!("{each} bytes stay of {} players, {kept:?}", ROLES.len());
+    let objects = hostile.lobby.server.spawned().len();
+    assert!(each < 512 * 1024 && objects < 1000, "{each} bytes stay of {} players and {objects} objects: {kept:?}", ROLES.len());
+}
+/// The part of the server that tells the game who came and left.
+struct Leaving<'a>(&'a mut crate::World);
+impl sl_core::EntityStore for Leaving<'_> {
+    fn on_spawned(&mut self, identity: &sl_core::Identity) {
+        self.0.on_spawned(identity)
+    }
+    fn has_changes(&self, n: u32, c: usize) -> bool {
+        self.0.has_changes(n, c)
+    }
+    fn serialize(&mut self, n: u32, c: usize, w: &mut sl_mirror::NetworkWriter, initial: bool) -> sl_mirror::Result<()> {
+        self.0.serialize(n, c, w, initial)
+    }
+    fn clear_changes(&mut self, n: u32, c: usize) {
+        self.0.clear_changes(n, c)
+    }
+    fn deserialize_client(&mut self, n: u32, c: usize, r: &mut NetworkReader<'_>) -> sl_mirror::Result<()> {
+        self.0.deserialize_client(n, c, r)
+    }
+    fn mark_dirty(&mut self, n: u32, c: usize) {
+        self.0.mark_dirty(n, c)
+    }
+    fn on_destroyed(&mut self, n: u32) {
+        self.0.on_destroyed(n)
+    }
+}
+impl sl_core::App for Leaving<'_> {
+    fn on_disconnected(&mut self, srv: &mut sl_core::Server, conn: &mut sl_core::Connection) {
+        self.0.on_leaving(srv, conn, false);
+        srv.destroy_player_for(conn, self);
+    }
+}
+
+/// Reads the messages in the file `CLIENTS`, which the game's own code wrote with anything in their fields.
+#[test]
+#[ignore = "needs messages of the game"]
+fn the_server_understands_what_clients_write() {
+    let data = std::fs::read(std::env::var_os("CLIENTS").unwrap()).unwrap();
+    let (mut rest, mut kinds) = (&data[..], std::collections::BTreeMap::<u16, (usize, Vec<String>)>::new());
+    while let Some((length, after)) = rest.split_at_checked(4) {
+        let (message, after) = after.split_at(u32::from_le_bytes(length.try_into().unwrap()) as usize);
+        rest = after;
+        let (id, body) = (u16::from_le_bytes([message[0], message[1]]), &message[2..]);
+        let mut r = NetworkReader::new(body);
+        let read = crate::incoming::read(id, &mut r);
+        let kind = kinds.entry(id).or_default();
+        match read {
+            Ok(_) if r.remaining() == 0 => kind.0 += 1,
+            Ok(_) => kind.1.push(format!("{} bytes left of {body:02x?}", r.remaining())),
+            Err(e) => kind.1.push(format!("{e:?} in {body:02x?}")),
+        }
+    }
+    for (id, (fine, wrong)) in kinds {
+        let name = crate::incoming::name(id);
+        println!("{name}: {fine} read, {} not {}", wrong.len(), wrong.first().map_or("", |w| w.as_str()));
+    }
 }

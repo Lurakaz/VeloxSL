@@ -15,6 +15,12 @@ pub(super) struct Settings {
     pub cooldown: f32,
 }
 
+impl Settings {
+    pub(super) fn barrels(&self) -> u8 {
+        self.barrels
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State {
     /// _pumpingScheduled, _pumpingDelayTimer and _pumpingRemaining.
@@ -86,6 +92,14 @@ impl Equipped {
     }
 
     /// PumpActionModule.ServerProcessShot and PullTrigger.
+    /// PumpActionModule.SchedulePumping.
+    pub(super) fn schedule_pump(&mut self, c: &mut Ctx, shots: u8) -> bool {
+        let Some(settings) = c.def.pump.as_ref() else { return false };
+        self.pump.scheduled = true;
+        self.pump.delay.trigger(f32::from(shots) * (settings.cooldown / c.param(4)));
+        c.send(PUMP, &[3, shots]);
+        true
+    }
     fn pull_trigger(&mut self, c: &mut Ctx, settings: &Settings, shot: &crate::movement::ballistics::Shot) {
         let cooldown = settings.cooldown / c.param(4);
         let (mut chambered, mut cocked) = c.gun().barrels.unwrap_or_default();
@@ -105,10 +119,7 @@ impl Equipped {
         }
         c.edit().barrels = Some((chambered, cocked));
         if cocked == 0 && (!c.consumes() || c.gun().stored() != 0) {
-            // SchedulePumping.
-            self.pump.scheduled = true;
-            self.pump.delay.trigger(f32::from(fired) * cooldown);
-            c.send(PUMP, &[3, fired]);
+            self.schedule_pump(c, fired);
         }
         c.resync_pump();
         if fired == 0 {
@@ -123,5 +134,6 @@ impl Equipped {
             self.fire(c, shot, 1);
         }
         c.tell_shot();
+        c.trigger_shot((0..fired).rev().map(|i| chambered + i), 0);
     }
 }

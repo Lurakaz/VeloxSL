@@ -42,7 +42,7 @@ pub(crate) struct Deaths {
     /// Spawned ragdolls by net id with their RagdollData.
     pub ragdolls: HashMap<u32, RagdollData>,
     /// The simulated parts of the DynamicRagdolls among them.
-    pub(crate) rigs: ragdolls::Rigs,
+    pub(crate) rigs: crate::touched::Touched<ragdolls::Rigs>,
     /// Bound to the net id in on_spawned, before the first observer is added.
     pub pending: Option<RagdollData>,
     /// SpawnProtected durations: NetworkTime when the effect ends.
@@ -145,6 +145,10 @@ impl Behaviour for Ragdoll {
     }
 }
 
+pub(crate) fn prepare() {
+    prefab(0);
+    ragdolls::prepare();
+}
 fn prefab(asset: u32) -> Option<&'static serde_json::Value> {
     static PREFABS: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
     let data = PREFABS
@@ -206,14 +210,19 @@ impl World {
             return false;
         };
         let (player, attacker) = (Player(id), handler.source());
+        let jobs = self.plugin_jobs();
         if self.wants::<PlayerDying>()
-            && !allowed!(self, srv, PlayerDying { player, attacker, damage: handler.describe() })
+            && !allowed!(self, srv, PlayerDying { player, attacker, damage: self.show_damage(&handler) })
         {
             let now = srv.local_time();
             let stats = self.stats_mut(id);
             if stats.cur(StatId::Health) < 1. {
                 stats.set(StatId::Health, 1., now);
             }
+            return false;
+        }
+        self.plugins_first(srv, jobs);
+        if self.current_role(id).is_none() {
             return false;
         }
         let position = srv.identity(id).map(|i| i.position).unwrap_or_default();
@@ -255,7 +264,7 @@ impl World {
         );
         let text = format!("You died. Reason: {}", handler.logs_text());
         self.game_console(srv, id, &text, "yellow");
-        tell!(self, srv, PlayerDied { player, attacker, damage: handler.describe(), old, position: position.into() });
+        tell!(self, srv, PlayerDied { player, attacker, damage: self.show_damage(&handler), old, position: position.into() });
         true
     }
 
@@ -277,7 +286,7 @@ impl World {
             .as_ref()?;
         let player = Player(id);
         if self.wants::<RagdollSpawning>()
-            && !allowed!(self, srv, RagdollSpawning { player, role, damage: handler.describe() })
+            && !allowed!(self, srv, RagdollSpawning { player, role, damage: self.show_damage(handler) })
         {
             return None;
         }
@@ -287,7 +296,7 @@ impl World {
         let net = self.spawn_body(srv, id, role, handler, (world, rotation, 1.), false)?;
         let serial = self.deaths.ragdoll_serial;
         self.fox_ragdoll(srv, id, role.is_human(), serial);
-        tell!(self, srv, RagdollSpawned { player, ragdoll: api::Ragdoll(net), damage: handler.describe() });
+        tell!(self, srv, RagdollSpawned { player, ragdoll: api::Ragdoll(net), damage: self.show_damage(handler) });
         Some(net)
     }
 
@@ -373,6 +382,36 @@ impl World {
         net
     }
 
+    /// What a plugin makes of BasicRagdoll.NetworkInfo. Clients move the body to where that says.
+    pub(crate) fn change_body(
+        &mut self,
+        srv: &mut Server,
+        net: u32,
+        (role, nickname, handler): (Role, &str, DamageHandler),
+        (world, rotation, scale): ([f32; 3], [f32; 4], [f32; 3]),
+    ) -> Option<()> {
+        self.deaths.ragdolls.get(&net)?;
+        let asset = srv.identity(net)?.asset_id;
+        let (point, rotation, position, turned) = self.body_place(world, rotation);
+        let body = self.deaths.ragdolls.get_mut(&net)?;
+        (body.role, body.nickname, body.handler) = (role, Some(nickname.to_owned()), handler);
+        (body.point, body.rotation, body.scale) = (point, rotation, scale);
+        let identity = srv.identity_mut(net)?;
+        (identity.position, identity.rotation, identity.scale) = (position, turned, scale);
+        self.edit::<Ragdoll>(net, 0, 1);
+        self.create_rig(srv, net, asset);
+        Some(())
+    }
+    /// RelativePosition and WaypointBase.GetRelativeRotation of a body, and where it is then.
+    fn body_place(&self, world: [f32; 3], rotation: [f32; 4]) -> (SpawnPoint, [f32; 4], [f32; 3], [f32; 4]) {
+        let point = self.layout.relative(world, 0.).unwrap_or_default();
+        let anchor = self.layout.anchor_rotation(point.waypoint);
+        let rotation = quat_mul(anchor.inverse().coords.into(), rotation);
+        let relative = point.relative.map(|v| f32::from((v * 256.) as i16) / 256.);
+        let position = self.layout.absolute(point.waypoint, relative).unwrap_or(world);
+        (SpawnPoint { relative, ..point }, rotation, position, quat_mul(anchor.coords.into(), rotation))
+    }
+
     fn spawn_body(
         &mut self,
         srv: &mut Server,
@@ -387,15 +426,7 @@ impl World {
             .as_ref()?;
         let asset = template.asset;
         let (meta, class) = prefab_meta(asset)?;
-        // RelativePosition and WaypointBase.GetRelativeRotation.
-        let point = self.layout.relative(world, 0.).unwrap_or_default();
-        let anchor = self.layout.anchor_rotation(point.waypoint);
-        let relative_rotation = quat_mul(anchor.inverse().coords.into(), rotation);
-        let quantized = point.relative.map(|v| f32::from((v * 256.) as i16) / 256.);
-        let position = self
-            .layout
-            .absolute(point.waypoint, quantized)
-            .unwrap_or(world);
+        let (point, relative_rotation, position, turned) = self.body_place(world, rotation);
         let shown = |world: &Self| world.get::<crate::state::NicknameSync>(id, 3).map(|n| n.shown());
         let nick = self.deaths.body_name.take().or_else(|| shown(self));
         self.deaths.ragdoll_serial = self.deaths.ragdoll_serial.checked_add(1).unwrap_or(1);
@@ -405,10 +436,7 @@ impl World {
             consumed: false,
             role,
             nickname: nick,
-            point: SpawnPoint {
-                relative: quantized,
-                ..point
-            },
+            point,
             rotation: relative_rotation,
             scale,
             creation: srv.local_time(),
@@ -431,7 +459,7 @@ impl World {
         self.layout.pending = Some(vec![Component::new(Ragdoll { extra })]);
         // The Info hook moves the instance to the decoded pose before NetworkServer.Spawn.
         let mut identity = Identity::new(template.asset, 0, meta)
-            .with_transform(position, quat_mul(anchor.coords.into(), relative_rotation))
+            .with_transform(position, turned)
             .named(&template.name);
         identity.scale = scale;
         let net = srv.spawn(identity, None, self);

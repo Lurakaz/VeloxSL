@@ -7,6 +7,8 @@ use crate::{
 };
 use sl_mirror::{message_id, Error, NetworkReader, Result};
 
+pub const MOVEMENT: &str = "PlayerRoles.FirstPersonControl.NetworkMessages.FpcFromClientMessage";
+
 macro_rules! messages{
     ($($key:ident => $name:expr,)+)=>{
         #[derive(Clone,Copy,Debug)]
@@ -31,7 +33,7 @@ messages! {
     Status => "InventorySystem.Items.Usables.StatusMessage",
     Invalidate => "InventorySystem.Searching.SearchInvalidation",
     Search => "InventorySystem.Searching.SearchRequest",
-    Fpc => "PlayerRoles.FirstPersonControl.NetworkMessages.FpcFromClientMessage",
+    Fpc => MOVEMENT,
     Noclip => "PlayerRoles.FirstPersonControl.NetworkMessages.FpcNoclipToggleMessage",
     Emotion => crate::movement::EMOTION,
     Revive => "PlayerRoles.PlayableScps.Scp049.Zombies.ZombieConfirmationBox+ScpReviveBlockMessage",
@@ -46,6 +48,10 @@ messages! {
     SettingsStatus => "UserSettings.ServerSpecific.SSSUserStatusReport",
     Voice => crate::voice::MESSAGE,
     Privacy => "VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage",
+}
+#[cfg(test)]
+pub fn name(id: u16) -> &'static str {
+    MESSAGES.iter().find(|(_, name)| message_id(name) == id).map_or("?", |(_, name)| name)
 }
 pub fn handlers() -> Vec<(u16, bool)> {
     MESSAGES

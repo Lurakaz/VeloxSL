@@ -9,6 +9,7 @@ use crate::{
 };
 use sl_core::{ConnId, Server, RELIABLE};
 use sl_mirror::{rpc::function_hash, NetworkMessage, NetworkReader, NetworkWriter};
+use crate::plugins::Console;
 use sl_plugin::{command::CommandOrigin, events::RoundEndCheck};
 use tracing::info;
 
@@ -71,8 +72,8 @@ impl SumInfo {
         }
     }
     /// One hub of the `_ProcessServerSideCode` census.
-    fn count(&mut self, role: Role) {
-        match role.team() {
+    fn count(&mut self, role: Role, team: Team) {
+        match team {
             Team::ClassD => self.class_ds += 1,
             Team::ChaosInsurgency => self.chaos_insurgents += 1,
             Team::FoundationForces => self.mtf_and_guards += 1,
@@ -243,6 +244,13 @@ pub enum RoundEvent {
     DelayConnections,
     /// `IdleMode.SetIdleMode`.
     Idle(bool),
+    /// What a plugin made of `IdleMode.IdleModeEnabled` and `PauseIdleMode`.
+    IdleEnabled(bool),
+    IdlePaused(bool),
+    /// What a plugin made of `CustomNetworkManager.slots` and `reservedSlots`.
+    Slots { most: i32, reserved: i32 },
+    /// What a plugin made of `ServerStatic.ServerTickrate`.
+    Tickrate(i16),
     /// `ServerConsole.AddOutputEntry` of an OutputCodes value, for LocalAdmin.
     Output(u8),
     /// `Shutdown.Quit`. `restart` suppresses the shutdown broadcast.
@@ -380,7 +388,7 @@ impl World {
     }
     /// `ServerShutdown.Shutdown`.
     pub fn broadcast_shutdown(&self, srv: &mut Server) {
-        self.send_to_ready(srv, &sl_mirror::message_id("ServerShutdown+ServerShutdownMessage").to_le_bytes());
+        self.send_to_ready(srv, &const { sl_mirror::message_id("ServerShutdown+ServerShutdownMessage") }.to_le_bytes());
     }
 
     /// `RoundRestart._bootupTime`: seconds from process start to the first server start,
@@ -393,6 +401,17 @@ impl World {
     pub(crate) fn round_start_timer(&self) -> Option<i16> {
         let lobby = self.lobby.as_ref()?;
         Some(self.get::<RoundStart>(lobby.net_id, 0)?.timer)
+    }
+
+    /// Moves the countdown of the lobby: seconds, or -2 while it waits for players. It cannot start or undo a round.
+    pub(crate) fn set_round_start_timer(&mut self, seconds: i16) {
+        if self.round_started() || seconds == -1 {
+            return;
+        }
+        let Some(lobby) = self.lobby.as_mut() else { return };
+        lobby.timer = seconds;
+        let n = lobby.net_id;
+        self.edit::<RoundStart>(n, 0, 1).timer = seconds;
     }
 
     /// `RoundStart.RoundStarted`.
@@ -441,8 +460,15 @@ impl World {
     /// Init's end: `NetworkRoundStarted = true`, `RpcRoundStarted`.
     pub(crate) fn begin_round(&mut self, srv: &mut Server, host: u32) {
         self.metrics_round_started();
-        self.assign_roles(srv);
         self.edit::<CharacterClassManager>(host, 1, 4).started = true;
+        // In the game plugins hear of it before anybody has a role, and what they change is done at once.
+        if self.wants::<crate::plugins::more::RoundBegan>() {
+            self.emit(srv, &mut crate::plugins::more::RoundBegan {});
+            self.settle(srv);
+        }
+        if !self.lab_assigns_roles(srv) {
+            self.assign_roles(srv);
+        }
         srv.send_rpc(
             host,
             1,
@@ -452,10 +478,6 @@ impl World {
             true,
         );
         tell!(self, srv, RoundStarted {});
-    }
-
-    fn team_of(&self, id: u32) -> Team {
-        self.current_role(id).map_or(Team::Dead, |r| r.role.team())
     }
 
     /// `UpdateTargetCount`: hubs in the FoundationStaff, FoundationEnemy or Flamingos faction.
@@ -469,7 +491,7 @@ impl World {
             .into_iter()
             .filter(|id| {
                 matches!(
-                    self.team_of(*id).faction(),
+                    self.team_of(*id).unwrap_or(Team::Dead).faction(),
                     Faction::FoundationStaff | Faction::FoundationEnemy | Faction::Flamingos
                 )
             })
@@ -519,7 +541,7 @@ impl World {
         let Some(summary) = self.round.summary.as_mut() else {
             return;
         };
-        summary.kills += 1;
+        summary.kills = summary.kills.wrapping_add(1);
         let by_scp = match &handler.kind {
             Kind::Universal(t) => *t == translations::POCKET_DECAY,
             // Non-attacker StandardDamageHandlers.
@@ -528,16 +550,16 @@ impl World {
             | Kind::Silent
             | Kind::Tesla { .. }
             | Kind::Warhead => false,
-            _ => handler.attacker.role != Role::None && handler.attacker.role.team() == Team::Scps,
+            _ => handler.attacker.role != Role::None && handler.attacker.team() == Team::Scps,
         };
         if by_scp {
-            summary.killed_by_scps += 1;
+            summary.killed_by_scps = summary.killed_by_scps.wrapping_add(1);
         }
     }
 
     /// `PlayerRoleManager.OnServerRoleSet` subscriber, before the role changes.
     pub(crate) fn round_on_role_set(&mut self, id: u32, role: Role, reason: RoleChangeReason) {
-        let old = self.team_of(id);
+        let old = self.team_of(id).unwrap_or(Team::Dead);
         let disarmed = self.is_disarmed(id);
         let Some(summary) = self.round.summary.as_mut() else {
             return;
@@ -548,13 +570,13 @@ impl World {
                 summary.class_list_start.modify_spawned_team(role.team(), 1);
             }
             RoleChangeReason::Escaped if !disarmed => match role.team() {
-                Team::FoundationForces => summary.escaped_scientists += 1,
-                Team::ChaosInsurgency => summary.escaped_class_d += 1,
+                Team::FoundationForces => summary.escaped_scientists = summary.escaped_scientists.wrapping_add(1),
+                Team::ChaosInsurgency => summary.escaped_class_d = summary.escaped_class_d.wrapping_add(1),
                 _ => {}
             },
             RoleChangeReason::Revived if role != Role::Flamingo => {
-                summary.changed_into_zombies += 1;
-                summary.class_list_start.zombies += 1;
+                summary.changed_into_zombies = summary.changed_into_zombies.wrapping_add(1);
+                summary.class_list_start.zombies = summary.class_list_start.zombies.wrapping_add(1);
             }
             _ => {}
         }
@@ -591,7 +613,7 @@ impl World {
         let mut list = SumInfo::default();
         for id in self.hub_ids() {
             if let Some(r) = self.current_role(id) {
-                list.count(r.role);
+                list.count(r.role, self.disguise(id).unwrap_or(r.role.team()));
             }
         }
         list.warhead_kills = self.warhead_kills();
@@ -638,9 +660,15 @@ impl World {
                     };
                     return;
                 }
+                let mut show = true;
+                if self.wants::<crate::plugins::more::SummaryShowing>() {
+                    let mut event = crate::plugins::more::SummaryShowing { leading, show };
+                    self.emit(srv, &mut event);
+                    show = event.show;
+                }
                 let restart_cd = self.auth.config.auto_round_restart_time.clamp(5, 1000);
                 let seconds = self.round_length(srv) as i32;
-                let s = self.round.summary.as_mut().unwrap();
+                let Some(s) = self.round.summary.as_mut() else { return };
                 let payload = summary_payload(
                     &s.class_list_start,
                     &list,
@@ -656,14 +684,9 @@ impl World {
                     dimmed: false,
                 };
                 let (n, c) = (s.net_id, s.component as u8);
-                srv.send_rpc(
-                    n,
-                    c,
-                    function_hash(SHOW_SUMMARY_RPC),
-                    payload.as_slice(),
-                    RELIABLE,
-                    true,
-                );
+                if show {
+                    srv.send_rpc(n, c, function_hash(SHOW_SUMMARY_RPC), payload.as_slice(), RELIABLE, true);
+                }
             }
             Phase::Restarting { remaining, dimmed } => {
                 if remaining - dt > 0. {
@@ -815,8 +838,14 @@ impl World {
         // FinishLoadScene spawns the scene objects; the host player is added again.
         self.spawn_host(srv);
         info!("Waiting for players...");
-        tell!(self, srv, WaitingForPlayers {});
+        self.waiting_for_players(srv);
         self.round.events.push(RoundEvent::Restarted);
+    }
+
+    /// Everything is there, and players can join.
+    pub fn waiting_for_players(&mut self, srv: &mut Server) {
+        self.patches_see_lockers(srv);
+        tell!(self, srv, WaitingForPlayers {});
     }
 
     /// Run one round command. `remote_admin` selects RemoteAdminCommandHandler over
@@ -982,18 +1011,24 @@ impl World {
 
     /// GameConsoleCommandHandler for the console or a `remoteconsole` sender.
     pub(crate) fn enter_command(&mut self, srv: &mut Server, n: Option<u32>, line: &str) -> Option<String> {
-        let sender = n.map_or(CommandSender::Console, CommandSender::Player);
         let tokens = crate::join::command_tokens(line);
         let (&name, args) = tokens.split_first()?;
-        let reply = self.run_command(srv, n, CommandOrigin::ServerConsole, name, args, |world, srv, name, args| {
-            world.round_command(srv, sender, name, args, false).or_else(|| {
-                Some(match world.game_console_command(srv, n, name, args)? {
-                    Ok(text) => (true, text),
-                    Err(text) => (false, text),
-                })
-            })
-        });
+        let reply = self.enter_tokens(srv, n, name, args);
         Some(reply.map_or_else(|| format!("Command {name} does not exist!"), |r| r.1))
+    }
+    pub(crate) fn enter_tokens(&mut self, srv: &mut Server, n: Option<u32>, name: &str, args: &[&str]) -> Option<(bool, String)> {
+        self.run_command(srv, n, (CommandOrigin::ServerConsole, Console::Server), name, args, |world, srv, name, args| {
+            world.game_server_command(srv, n, name, args)
+        })
+    }
+    pub(crate) fn game_server_command(&mut self, srv: &mut Server, n: Option<u32>, name: &str, args: &[&str]) -> Option<(bool, String)> {
+        let sender = n.map_or(CommandSender::Console, CommandSender::Player);
+        self.round_command(srv, sender, name, args, false).or_else(|| {
+            Some(match self.game_console_command(srv, n, name, args)? {
+                Ok(text) => (true, text),
+                Err(text) => (false, text),
+            })
+        })
     }
 }
 

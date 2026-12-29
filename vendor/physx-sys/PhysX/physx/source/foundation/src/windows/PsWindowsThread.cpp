@@ -349,6 +349,7 @@ void ThreadImpl::setName(const char *name)
 
 		// C++ Exceptions are disabled for this project, but SEH is not (and cannot be)
 		// http://stackoverflow.com/questions/943087/what-exactly-will-happen-if-i-disable-c-exceptions-in-a-project
+#ifndef __MINGW32__	// veloxsl: MinGW does not know these exceptions
 		__try
 		{
 			RaiseException(NS_MS_VC_EXCEPTION, 0, sizeof(info) / sizeof(ULONG_PTR), (ULONG_PTR*)&info);
@@ -357,6 +358,7 @@ void ThreadImpl::setName(const char *name)
 		{
 			// this runs if not attached to a debugger (thus not really naming the thread)
 		}
+#endif
 	}
 }
 

@@ -150,13 +150,13 @@ async fn facility(players: usize) -> Lobby {
     l.world.generate_layout(&mut l.server, 1);
     // DoorVariant._existenceCooldown.
     for _ in 0..=EXISTENCE_FRAMES {
-        l.world.update_doors(DT);
+        l.world.update_doors(&mut l.server, DT);
     }
     l
 }
 fn tick(l: &mut Lobby, seconds: f32) {
     for _ in 0..(seconds / DT).round() as usize {
-        l.world.update_doors(DT);
+        l.world.update_doors(&mut l.server, DT);
     }
 }
 /// A closed, unlocked door of `kind` that is an identity's root component.
@@ -226,7 +226,7 @@ async fn seed_one_doors_are_bound_and_named() {
         assert!(doors.named(name).is_some(), "{name}");
     }
     // Every view mirrors its door's SyncVars and DoorId is per object.
-    for d in &doors.list {
+    for d in doors.list.iter() {
         for &(net, c) in &d.views {
             assert_eq!(l.world.get::<DoorView>(net, c).unwrap().vars, d.vars);
         }
@@ -353,7 +353,7 @@ async fn checkpoint_sequence_opens_waits_warns_and_closes() {
     let mut transitions = Vec::new();
     let mut last = 0;
     for step in 0..1000 {
-        l.world.update_doors(DT);
+        l.world.update_doors(&mut l.server, DT);
         let sequence = l.world.doors.list[i].vars.sequence;
         if sequence != last {
             transitions.push((sequence, step as f32 * DT));
@@ -781,7 +781,7 @@ async fn a_thrown_keycard_presses_the_button_it_hits() {
         })
         .unwrap();
     for _ in 0..100 {
-        l.world.update_doors(DT);
+        l.world.update_doors(&mut l.server, DT);
     }
     let center = l.world.layout.scene.colliders[button].compute_aabb().center().coords;
     let door = l.world.doors.list[i].position.coords;
@@ -808,7 +808,7 @@ async fn a_thrown_keycard_presses_the_button_it_hits() {
 
 /// World::update_doors for one door only.
 fn step_door(l: &mut Lobby, i: usize) {
-    l.world.update_door(i, DT);
+    l.world.update_door(&mut l.server, i, DT);
     l.world.animate_door(i, DT);
     l.world.layout.scene.settle();
     l.world.refresh_door_collision(i);
@@ -928,7 +928,7 @@ async fn garage_doors_move_like_the_original() {
     let mut l = Lobby::new(1, Default::default()).await;
     l.world.generate_layout(&mut l.server, 1);
     for _ in 0..240 {
-        l.world.update_doors(DT);
+        l.world.update_doors(&mut l.server, DT);
     }
     let i = l.world.doors.list.iter().position(|d| (d.position.x + 6.7677).abs() < 0.01 && (d.position.z - 5.537).abs() < 0.01).unwrap();
     let bottom = |l: &Lobby| {
@@ -940,7 +940,7 @@ async fn garage_doors_move_like_the_original() {
     };
     let mut run = |open: bool| -> Vec<f32> {
         l.world.door_set_target(i, open);
-        (0..(6. / DT) as usize).map(|_| { l.world.update_doors(DT); bottom(&l) }).collect()
+        (0..(6. / DT) as usize).map(|_| { l.world.update_doors(&mut l.server, DT); bottom(&l) }).collect()
     };
     // It lifts from 302.85 to 305.04 within two seconds, while a player is about to run through.
     let opening = run(true);
@@ -952,4 +952,38 @@ async fn garage_doors_move_like_the_original() {
         let y = closing[(time / DT) as usize - 1];
         assert!((y - height).abs() < 0.02, "{time} s: {y}, not {height}");
     }
+}
+
+#[tokio::test]
+async fn labapi_decides_about_thrown_cards_and_checkpoints() {
+    use crate::plugins::{more::*, tests::LabSpy};
+    let mut l = facility(1).await;
+    let spy = LabSpy::new(&mut l);
+    let doors = &l.world.doors.list;
+    let plain = |i: &usize| doors[*i].kind == Kind::Breakable && doors[*i].vars.locks == 0;
+    let opens = |i: usize, card| doors[i].policy.check(l.world.card_permissions(0, card));
+    let guarded = |i: usize| !opens(i, ItemType::KeycardJanitor) && opens(i, ItemType::KeycardO5);
+    let closed = (0..doors.len()).filter(plain).find(|&i| guarded(i) && !doors[i].vars.target).unwrap();
+    let hit = |l: &mut Lobby, card: ItemType| {
+        l.world.card_hits_button(&mut l.server, closed, 77, card);
+        l.world.doors.list[closed].vars.target
+    };
+    assert!(!hit(&mut l, ItemType::KeycardJanitor));
+    let asked = spy.took::<ThrownCardUsing>();
+    assert_eq!((asked[0].pickup.0, asked[0].door.0, asked[0].can_open), (77, closed as u32, false));
+    spy.on(|e: &mut ThrownCardUsing| e.allowed = false);
+    assert!(!hit(&mut l, ItemType::KeycardO5));
+    l.world.run_plugin_jobs(&mut l.server);
+    assert_eq!(spy.took::<ThrownCardUsed>().len(), 1);
+    spy.on(|e: &mut ThrownCardUsing| e.can_open = true);
+    assert!(hit(&mut l, ItemType::KeycardJanitor));
+
+    let checkpoint = (0..l.world.doors.len()).find(|&i| l.world.doors.list[i].kind == Kind::Checkpoint).unwrap();
+    spy.on(|e: &mut CheckpointChanging| e.allowed = false);
+    l.world.door_set_target(checkpoint, true);
+    tick(&mut l, 0.1);
+    assert_eq!(l.world.doors.list[checkpoint].vars.sequence, 0);
+    spy.on(|_: &mut CheckpointChanging| {});
+    tick(&mut l, 0.1);
+    assert_eq!(l.world.doors.list[checkpoint].vars.sequence, 1);
 }

@@ -1,6 +1,6 @@
 //! MicroHIDItem: CycleController phases, the three firing modes, energy,
 //! damage, the overcharge explosion and the synced databases.
-use crate::HashMap;
+use crate::{plugins::Point, HashMap};
 use super::{firearms::autosync, ItemType, World};
 use crate::{
     damage::{DamageHandler, Hitbox, Kind},
@@ -102,6 +102,8 @@ struct Cycle {
     mode: u8,
     windup: f32,
     idle: f32,
+    /// CycleController._lastChangeTimes of the phase it is in.
+    since: f64,
     sent_phase: Option<u8>,
     sent_windup: Option<u8>,
     /// MicroHIDPickup.PickupsBySerial.
@@ -165,6 +167,7 @@ impl MicroHids {
                     mode: PRIMARY,
                     windup: 0.,
                     idle: 0.,
+                    since: 0.,
                     sent_phase: None,
                     sent_windup: None,
                     pickup: None,
@@ -207,11 +210,26 @@ impl World {
     pub(crate) fn micro_display(&self, serial: u16) -> (u8, f32) {
         self.micro_cycle(serial).map_or((phase::STANDBY, 0.), |c| (c.phase, c.windup))
     }
+    /// CycleController: the phase, how far it is wound up, the mode, and the time the phase began.
+    pub(super) fn micro_state(&self, serial: u16) -> (u8, f32, u8, f64) {
+        self.micro_cycle(serial).map_or((STANDBY, 0., PRIMARY, 0.), |c| (c.phase, c.windup, c.mode, c.since))
+    }
+    /// What plugins write into a CycleController: the phase, or the mode.
+    pub(super) fn set_micro_state(&mut self, srv: &mut Server, serial: u16, phase: Option<u8>, mode: Option<u8>) {
+        self.inventory.micro_hids.cycle(serial);
+        let Some(i) = self.inventory.micro_hids.cycles.iter().position(|c| c.serial == serial) else { return };
+        if let Some(mode) = mode.filter(|&m| usize::from(m) < MODES.len()) {
+            self.inventory.micro_hids.cycles[i].mode = mode;
+        }
+        if let Some(phase) = phase.filter(|&p| p <= FIRING) {
+            self.set_micro_phase(srv, i, phase);
+        }
+    }
     fn micro_cycle(&self, serial: u16) -> Option<&Cycle> {
         self.inventory.micro_hids.cycles.iter().find(|c| c.serial == serial)
     }
 
-    #[cfg(test)]
+    /// CycleController.ServerWindUpProgress.
     pub(crate) fn set_micro_windup(&mut self, serial: u16, windup: f32) {
         self.inventory.micro_hids.cycle(serial).windup = windup;
     }
@@ -236,6 +254,12 @@ impl World {
         self.send_to_ready(srv, w.as_slice());
     }
 
+    /// What a held one uses up, unless a plugin wants it otherwise.
+    fn micro_use_energy(&mut self, srv: &mut Server, serial: u16, amount: f32) {
+        if let Some(amount) = self.patched_answer(srv, Point::MicroEnergy, &serial, Some(amount)) {
+            self.micro_set_energy(srv, serial, serial, crate::plugins::finite(amount));
+        }
+    }
     /// EnergyManagerModule.ServerSetEnergy; a zero `header` is the item template.
     pub(crate) fn micro_set_energy(&mut self, srv: &mut Server, header: u16, serial: u16, amount: f32) {
         let amount = amount.clamp(0., 1.);
@@ -487,11 +511,11 @@ impl World {
         };
         let serial = cycle.serial;
         let energy = self.inventory.micro_hids.energy(serial) - rate * dt;
-        self.micro_set_energy(srv, serial, serial, energy);
+        self.micro_use_energy(srv, serial, energy);
     }
 
     /// (Primary, Secondary) of InputSyncModule.
-    fn micro_input(&self, serial: u16) -> (bool, bool) {
+    pub(super) fn micro_input(&self, serial: u16) -> (bool, bool) {
         self.inventory.micro_hids.held.get(&serial).map_or((false, false), |h| {
             if h.input == 0 || self.has_block(h.owner, crate::blockers::blocked::ITEM_PRIMARY_ACTION) {
                 (false, false)
@@ -573,6 +597,7 @@ impl World {
             return;
         }
         cycle.phase = phase;
+        cycle.since = srv.local_time();
         let serial = cycle.serial;
         if phase == WINDING_DOWN {
             self.hid_winding_down(srv, serial);
@@ -591,14 +616,14 @@ impl World {
                     held.wound_up = 0.;
                 } else if status == FIRING {
                     let energy = self.inventory.micro_hids.energy(serial) - START_FIRING_ENERGY;
-                    self.micro_set_energy(srv, serial, serial, energy);
+                    self.micro_use_energy(srv, serial, energy);
                 }
             }
             if status == WOUND_UP {
                 let held = self.inventory.micro_hids.held.get_mut(&serial).unwrap();
                 held.wound_up += dt;
                 if held.wound_up >= MAX_SUSTAIN {
-                    self.micro_explode(srv, owner, serial);
+                    self.between_patches(srv, Point::MicroExplodes, &(owner, serial), move |world, srv| world.micro_explode(srv, owner, serial));
                 }
                 return;
             }
@@ -706,7 +731,7 @@ impl World {
                 self.footprint(owner),
             );
             h.hitbox = hitbox;
-            if self.deal_damage(srv, target, h.clone()) && self.hitmarker_allowed(&h, target) {
+            if self.deal_damage(srv, target, h.clone()) && self.hitmarker_allowed(srv, &h, target) {
                 self.sized_hitmarker(srv, owner, HITMARKER_SIZE, true);
             }
         }
@@ -747,7 +772,7 @@ impl World {
             return;
         };
         let energy = self.inventory.micro_hids.energy(serial) - EXPLOSION_ENERGY;
-        self.micro_set_energy(srv, serial, serial, energy);
+        self.micro_use_energy(srv, serial, energy);
         for door in self.doors_in_sphere(position, EXPLOSION_RADIUS) {
             // CheckIntercolLineOfSight for any button of the door.
             let visible = self.doors.list[door].buttons().any(|point| {

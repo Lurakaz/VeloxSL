@@ -1,364 +1,195 @@
-<p align="center">
-  <img src="assets/banner.svg" alt="rust-sl: an SCP: Secret Laboratory dedicated server, rewritten in Rust" width="100%">
+# VeloxSL
+
+<p align="left">
+  <a href="https://github.com/Lurakaz/VeloxSL/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/Lurakaz/VeloxSL?label=download&color=7c3aed&style=for-the-badge"></a>
+  <img alt="Game" src="https://img.shields.io/badge/SCP%3A%20Secret%20Laboratory-15.0%20beta-ef4444?style=for-the-badge">
+  <img alt="Runs on" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20Linux-0ea5e9?style=for-the-badge">
+  <a href="docs/LABAPI.md"><img alt="Plugins" src="https://img.shields.io/badge/plugins-LabAPI-f59e0b?style=for-the-badge"></a>
+  <a href="https://github.com/rustsl-labs/rust-sl"><img alt="Built on" src="https://img.shields.io/badge/built%20on-rust--sl%201.6.0-64748b?style=for-the-badge"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-CC%20BY--NC--SA%204.0-16a34a?style=for-the-badge"></a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/rustsl-labs/rust-sl/releases/latest"><img alt="Latest release" src="assets/badges/release.svg"></a>
-  <a href="https://github.com/rustsl-labs/rust-sl/actions/workflows/release.yml"><img alt="Release build" src="https://github.com/rustsl-labs/rust-sl/actions/workflows/release.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="License: CC BY-NC-SA 4.0" src="assets/badges/license.svg"></a>
-  <img alt="SCP:SL 15.0" src="assets/badges/scpsl.svg">
-  <img alt="Made in Brazil" src="assets/badges/made-in-brazil.svg">
-</p>
+**VeloxSL is a dedicated server for SCP: Secret Laboratory, rebuilt to be fast.** It takes the place of the official server's program,
+speaks the same language as the game, and runs the plugins you already have: those made for LabAPI.
 
-# rust-sl: an SCP: Secret Laboratory server in Rust
+> ✅ **Measured against rust-sl 1.6.0, the server it is built on,** with 100 players connected over the network: VeloxSL needs **11.5% of one
+> processor core instead of 29%**. Others see you move **after 18 milliseconds instead of 24** in the worst of a hundred cases. When
+> players respawn, the longest frame is **18 milliseconds instead of 67**. A normal one takes 17.
 
-**rust-sl** is a from-scratch reimplementation of the **SCP: Secret Laboratory** (SCP:SL) dedicated
-server in Rust. It speaks the same wire protocol as the official server (LiteNetLib transport,
-Mirror messages, central authentication), so the **unmodified game client** connects to it as
-if it were the real thing.
+> 🧩 **Plugins made for LabAPI run on it as they are,** also CedMod, and also those that change the game's code. rust-sl cannot load them.
+> [Which ones work, and what they cost](docs/LABAPI.md)
 
-The official server is a headless Unity build. rust-sl rebuilds each layer from the decompiled
-C# and the game's own assets: transport, serialization, authentication, configuration, map
-generation, physics and game logic.
-
-On the same 2-vCPU machine with 100 dummies moving and shooting, rust-sl runs at
-**55.8 frames/s** where the official server drops to **3.4**. It also uses about an eighth of
-the memory and starts in under a second. [Full benchmark →](#performance)
-
-> [!IMPORTANT]
-> rust-sl is an independent project and is not affiliated with or endorsed by Northwood Studios.
-> It ships no game files. The data in [`data/`](data/) is extracted from a local install of the
-> dedicated server with the tools in [`tools/asset-dump/`](tools/asset-dump/).
+> 🧪 **All numbers here are from test runs with simulated players as of 12/29/2026**, not from a real server with real players.
 >
-> Something is broken on a rust-sl server? [Report it here](https://github.com/rustsl-labs/rust-sl/issues),
-> not to Northwood. They don't make rust-sl and can't fix it.
+> **VeloxSL is vibecoded:** what is new in it was written with AI (Claude).
 
-## Contents
+**It is built on [rust-sl](https://github.com/rustsl-labs/rust-sl) by [TryPr0x](https://trypr0x.lol).** The rules of the game, the maps, the
+items and the protocol are rust-sl's work. VeloxSL replaces the machinery underneath: how players move through the map, how the server works out who
+sees whom, how it talks to the network, and how the program is compiled. It adds the plugins, and fixes exploits and bugs.
 
-- [Quick start](#quick-start)
-- [Public server list](#public-server-list)
-- [Plugins](#plugins)
-- [Status](#status)
-- [Performance](#performance)
-- [Architecture](#architecture)
-- [Building from source](#building-from-source)
-- [Known limitations](#known-limitations)
-- [Special thanks](#special-thanks)
-- [License](#license)
+<p align="center">
+  <img alt="Three charts, rust-sl and VeloxSL: the work for the server and the delay until others see you move, both with 1 to 200 players, and the longest stop while players respawn" src="docs/results.png" width="860"><br>
+  <sub>Both servers on the same machine, in turns. Less is better everywhere.</sub>
+</p>
 
-## Quick start
+## Before you use it
 
-You need a local install of the **SCP: Secret Laboratory Dedicated Server** from Steam (app
-`996560`). rust-sl reads its `ConfigTemplates` and is a drop-in replacement for its executable.
+- **Nobody has played on it with the real game yet.** It sends what rust-sl sends, which was checked message by message, but that is not the same.
+- **Plugins for EXILED do not run on it.** Those for LabAPI do, if they are made for SCP:SL 15.0.
+- **Plugins were tried with a .NET runtime built from Unity's public source,** because the one that comes with the game's server was not at hand.
+- **It can be in the public server list if Northwood agrees.** You ask for that [the same way as with rust-sl](https://github.com/rustsl-labs/rust-sl#public-server-list).
+  Nobody has tried it with VeloxSL. Until then, players join with *Direct Connect*.
+- **Only for SCP:SL 15.0** (public beta).
+- **For non-commercial use only**, like rust-sl.
 
-1. Download the archive for your platform from the [latest release](https://github.com/rustsl-labs/rust-sl/releases/latest).
-2. Run it from inside the dedicated server folder, with the same arguments as the original:
+## Results
 
-```sh
-cd "<SCP Secret Laboratory Dedicated Server>"
-/path/to/sl-server -port7777
-```
+**Players over the network.** Each of them is a client of its own that joins, walks through the facility and tells the server its position 60 times
+a second.
 
-| Argument | Effect |
-|---|---|
-| `-port<N>` | UDP port (required) |
-| `-appdatapath <dir>` | data folder, instead of `%AppData%/SCP Secret Laboratory` |
-| `-configpath <dir>` | configuration folder |
-| `-console<port>` | attach to the console of `overseer` or LocalAdmin (colored output, status codes, commands) |
-| `-id<pid>` | exit when that process (the launcher) exits |
-| `-heartbeat` | send the launcher a heartbeat every 5 seconds |
-| `-disableconfigvalidation` | skip validating configs against the templates |
-| `-txbuffer` / `-rxbuffer` | socket buffer sizes |
+| Players | Processor time, % of one core | | Until others see you move, worst 1 of 100 | |
+|--:|--:|--:|--:|--:|
+| | rust-sl | **VeloxSL** | rust-sl | **VeloxSL** |
+| 1 | 4.7 | **2.0** |  |  |
+| 20 | 9.3 | **3.9** | 21 ms | **14 ms** |
+| 50 | 15.2 | **6.5** | 22 ms | **15 ms** |
+| 100 | 29.2 | **11.5** | 24 ms | **18 ms** |
+| 200 | 50.4 | **22.9** | 28 ms | **20 ms** |
 
-### Overseer
+**Respawns.** 100 of these players, and every two seconds ten of them get a new role. rust-sl stops for 67 milliseconds, and five times in 20 seconds
+for longer than 25. VeloxSL's longest frame takes 18 milliseconds, where 17 are normal.
 
-Release archives also ship `overseer`, a launcher that takes the place of the original LocalAdmin. It
-starts `sl-server`, shows its console in color, forwards the commands you type, writes a log to
-`OverseerLogs/`, and restarts the server if it crashes, stops responding or asks for a
-restart. `quit` stops the server and exits.
+**rust-sl's own benchmark.** Dummies walk, shoot, use items and use abilities, without a network.
 
-```sh
-cd "<SCP Secret Laboratory Dedicated Server>"
-/path/to/overseer 7777
-```
+| Dummies | Processor time, % of one core | | Frames per second | |
+|--:|--:|--:|--:|--:|
+| | rust-sl | **VeloxSL** | rust-sl | **VeloxSL** |
+| 10 | 8.4 | **5.3** | 60 | **60** |
+| 25 | 11.2 | **5.9** | 60 | **60** |
+| 50 | 20.0 | **9.5** | 60 | **60** |
+| 100 | 30.3 | **15.6** | 60 | **60** |
 
-Run `overseer --help` for the options. Arguments after `--` go to `sl-server` unchanged.
+**With LabAPI plugins** there is the .NET runtime and what the plugins themselves do. rust-sl has nothing to compare that with.
 
-Logging goes through `tracing`. For example, `RUST_LOG=info,fpc=debug` also logs why position
-updates were rejected or corrected.
+| Players | VeloxSL without a plugin, % of one core | with a plugin that does next to nothing | with CedMod |
+|--:|--:|--:|--:|
+| 20 | 3.9 | 6.2 | 14.2 |
+| 50 | 6.5 | 12.0 | 29.5 |
+| 100 | 11.5 | 15.2 | 40.0 |
 
-## Public server list
+**What does not get better:** both start in 0.2 seconds, and VeloxSL takes about 30 MB more memory (248 instead of 221 MB with 100 players), because
+it prepares the whole map at the start.
 
-A rust-sl server can be on the public server list, with the same commands as the official one.
-Northwood decides who gets on it, so your server has to follow
-[their rules](https://scpslgame.com/CSG.pdf) and be reachable from the internet.
+<sub>How it was measured: both servers on the same virtual machine with two cores, in turns, three times each, and the numbers are medians.
+The machine is shared, so the processor time varies by up to a half between rounds, but in all 18 pairs of runs with network players rust-sl needed
+at least 1.7 times as much. The clients ran on the same machine, so there was no internet in between.
+[Every single run](tools/compare/RESULTS.md).</sub>
 
-1. Set `contact_email` in `config_gameplay.txt` and restart the server.
-2. Type `!verify static` in its console, or `!verify dynamic` if your IP address changes.
-3. After a few minutes the console shows a link. Open it and accept Northwood's rules. The link
-   contains your token, so don't share it.
+## Install
 
-The verification counts for your IP address, not for one port. Keep a copy of `verkey.txt`: if you
-lose it, only Northwood can give you a new one.
+1. **Get the dedicated server** from Steam (*SCP: Secret Laboratory Dedicated Server*, public beta branch for 15.0). VeloxSL needs its
+   configuration files, and its .NET files if you have plugins for LabAPI.
+2. **Download the package for your system** from [Releases](https://github.com/Lurakaz/VeloxSL/releases/latest) and copy the two programs in it into the folder of the dedicated server:
 
-rust-sl always tells the list that it is a modded server. Try yours with some players first:
-Northwood can take a server off the list if people can't play on it.
+   | Your server | Package |
+   |---|---|
+   | **Windows** | `VeloxSL-1.0.0-windows.zip` |
+   | **Linux** | `VeloxSL-1.0.0-linux.tar.gz` |
+   | A processor without AVX2 (Intel before 2013, AMD before 2015) | the same with `-older-processors` |
 
-> [!IMPORTANT]
-> Is your server verified already? rust-sl uses the same `verkey.txt` as the official server, so it
-> is on the list as soon as it starts. `!private` hides it and `!public` shows it again.
+   If you take the wrong one, it says so when it starts. Linux needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12).
+3. **Start `overseer`** in that folder and give it the port, usually `7777`. It starts the server, shows its console, and starts it again if it
+   crashes. On Linux: `./overseer 7777`.
+
+It uses the configuration and the plugins of the official server, in the same place (`%AppData%\SCP Secret Laboratory` on Windows,
+`~/.config/SCP Secret Laboratory` on Linux). To go back, start LocalAdmin as before. Nothing of the official server is changed.
+
+`sl-server -port7777` starts the server without the launcher. Its other arguments are those of rust-sl:
+[quick start](https://github.com/rustsl-labs/rust-sl#quick-start).
 
 ## Plugins
 
-Plugins are made with **Patina**, the plugin API of rust-sl, in Rust or in C# (experimental). The
-server needs no .NET for either. In Rust they are native libraries that run inside the server and use safe code only:
-
-```rust
-fn enable(config: Config, hooks: &mut Hooks<Self>) -> Result<Self> {
-    hooks.on(|_, e: &mut PlayerHurting| {
-        if e.player.role() == RoleTypeId::Tutorial {
-            e.cancel();
-        }
-    });
-    hooks.command(Command::new("lights").permission("lights.use"), |_, _| {
-        map::black_out(None, 10.);
-        Ok("Lights out.".into())
-    });
-    Ok(Self { config })
-}
-```
-
-In C# they are compiled to WebAssembly, so one file runs on Windows and Linux and a plugin that
-crashes does not take the server with it:
-
-```csharp
-public class Lights : Plugin
-{
-    public override void OnEnable()
-    {
-        Events.PlayerHurting += e =>
-        {
-            if (e.Player.Role == RoleTypeId.Tutorial) e.Cancel();
-        };
-        Commands.Add(new Command("lights") { Permission = "lights.use" }, _ =>
-        {
-            Map.BlackOut(null, 10);
-            return "Lights out.";
-        });
-    }
-}
-```
-
-Patina has about 300 events, most of which can be cancelled or changed, and functions for players,
-items, doors, lifts, rooms, toys, the round, the warhead, C.A.S.S.I.E., respawn waves, SCP-914 and
-more. Plugins get commands with permissions, settings files, timers, background tasks and entries in
-the settings menu of the players. Drop the file in `RustSL/plugins/<port>` and restart, or use
-`plugins reload`.
-
-[`docs/PLUGINS.md`](docs/PLUGINS.md) explains how to install plugins and how to write them in Rust,
-and [`docs/PLUGINS-CSHARP.md`](docs/PLUGINS-CSHARP.md) how to do it in C#. There is a complete
-example [in Rust](plugins/example/src/lib.rs) and the same one [in C#](sdk/csharp/Example/Example.cs).
-
-## Status
-
-Everything below is implemented and reviewed against the decompiled source. What is missing is
-under [Known limitations](#known-limitations), and the per-subsystem details are in
-[`docs/STATUS.md`](docs/STATUS.md).
-
-| Area | Covers |
+| Made for | Runs |
 |---|---|
-| Networking | LiteNetLib (6 channels, fragmentation, A2S), Mirror runtime, central auth, preauth |
-| Players | connection, bans, mutes, whitelist, reserved slots, Remote Admin, dummies, admin toys |
-| Operation | server console, Query server, server logs, round metrics, UPnP port forwarding, public server list, plugins in Rust and C# |
-| World | map generation, doors that crush, lifts, SCP-914, lockers, lighting, generators, intercom, phones, CASSIE, tesla gates, pocket dimension, warhead, decontamination |
-| Gameplay | all roles and damage handlers, first-person movement, ragdolls, respawn waves |
-| SCPs | 049, 049-2, 079, 096, 106, 173, 939, 953, 1507, 3114 |
-| Items | every firearm, animated hitboxes with lag compensation, PhysX pickups, all usable SCP items, holiday content |
+| **LabAPI**, also with Harmony | Yes. They stay in `LabAPI/plugins`, with their settings. [Which ones were tried, and what does not work](docs/LABAPI.md) |
+| **CedMod** | Yes. It was tried against a stand-in for its panel. |
+| **rust-sl**, in Rust or C# | Yes, [like there](docs/PLUGINS.md) |
+| **EXILED** | No |
 
-## Performance
+If there is no plugin for LabAPI, .NET is not even started, and the server is as fast and as small as in the tables above.
 
-rust-sl v1.2.0 against the official dedicated server (`15.0.0-public-beta-2`) on the same VPS,
-with the same configuration, the same map seed and the same scripted load. Every dummy walks,
-shoots, uses items and uses SCP abilities at once. Each value is the mean of two runs.
+## What makes it faster
 
-| Players | Server | Frames/s (target 60) | p95 frame time | CPU mean / p95 | Memory (RSS) |
-|--:|---|--:|--:|--:|--:|
-| 0 | official | 59.8 | 18 ms | 81% / 88% | 1,514 MB |
-|   | **rust-sl** | **60.0** | 18 ms | **7% / 10%** | **217 MB** |
-| 10 | official | 47.2 | 31 ms | 127% / 130% | 1,564 MB |
-|   | **rust-sl** | **59.9** | 19 ms | 18% / 23% | 227 MB |
-| 25 | official | 22.6 | 68 ms | 123% / 127% | 1,595 MB |
-|   | **rust-sl** | **60.0** | 20 ms | 32% / 39% | 229 MB |
-| 50 | official | 9.5 | 158 ms | 118% / 122% | 1,683 MB |
-|   | **rust-sl** | **59.8** | 22 ms | 53% / 63% | 231 MB |
-| 100 | official | 3.4 | 435 ms | 115% / 118% | 1,849 MB |
-|   | **rust-sl** | **55.8** | 27 ms | 74% / 89% | 235 MB |
+| Part | What is different |
+|---|---|
+| **Walking** | The server moves every player through the map with PhysX, like the game, sixty times a second. VeloxSL finds the walls and floors around a player once instead of anew in every step, and only tests those he can reach. |
+| **Who sees whom** | 100 players are 9,900 pairs in every frame. VeloxSL compares one player with the whole crowd at once, and packs what others see of him once instead of 99 times. |
+| **Things at rest** | Items, bodies, doors and lockers that nobody touches cost nothing. |
+| **Network** | Everything that happens in a frame leaves together. Players get 62 packets a second instead of about 105, with the same content, and get it earlier. |
+| **No stops** | The whole map is prepared at the start, and a player who respawns no longer holds up the server. |
+| **The program itself** | The compiler knew from a recorded round what matters, and there is a build for newer processors. |
 
-|   | official | rust-sl |
-|---|--:|--:|
-| Startup to "Waiting for players" (median of 10) | 21.4 s | 0.75 s |
-| Size on disk | 675 MB (install) | 58 MB (executable) |
+Everything in detail: **[docs/CHANGES.md](docs/CHANGES.md)**.
 
-100% CPU is one full core, and the VPS has two. From 10 players up the official server is
-saturated and its CPU stops climbing, so compare frame rates there.
+## Exploits and bugs
 
-<details>
-<summary><b>Methodology and caveats</b></summary>
+VeloxSL was attacked for days with garbage, with sensible messages at the wrong time, and with far too many of both. Somebody with a changed game could
+stop rust-sl, double items, or keep others from picking something up. That is fixed, and so are some things that rust-sl does differently from the
+official server. [The list](docs/CHANGES.md#exploits)
 
-**Hardware.** KVM VPS, 2 vCPU Xeon E5-2680 v4 @ 2.40 GHz, 3.8 GB RAM, Ubuntu 26.04. Only one
-server ran at a time.
+## Is it still the same game?
 
-**Load.** In every ten dummies there are five shooters, one Class-D with medkits, one scientist
-and three SCPs, all in god mode. They are told to walk at 2.5 m/s, turn, jump, fire six-second
-bursts, reload, heal and attack. Both servers confirmed the same number of actions in every run
-(84,269 at 100 players).
+Yes, and that was checked, not assumed. The same 23 rounds were played on rust-sl 1.6.0 and on VeloxSL, with up to 100 clients who walk, talk and open
+doors, with dummies who shoot, and with clients who send garbage. Every message to every client and the place of every object were the same, bit by
+bit, in all 18,700 frames, once rust-sl had the same six bugs fixed. How that works, and where the last digit can still differ:
+[docs/CHANGES.md](docs/CHANGES.md#why-the-game-stays-the-same).
 
-**Measurement.** Each run has 30 s standing and 90 s under load, or 60 s idle with no players.
-CPU and memory are sampled from `/proc` once per second. Frames are counted one by one, with a
-LabAPI plugin on the official server and a uprobe on rust-sl. The official `tps` command
-reported 50 in every run, even at 3 frames/s, so it was not used.
+## Questions
 
-**Caveats.**
-- Dummies have no network connection. The cost of serializing and sending state to real
-  clients, which grows with the number of observers, is not measured on either server.
-- `dummy action` commands have a cost of their own that real clients don't generate.
-- Dummies can't throw grenades on either server, so the load has no explosions.
-- This is two runs on one VPS with one seed, and the official server was measured the day
-  before rust-sl v1.2.0. rust-sl does not hold 60 frames/s at 100 players.
+**How does it compare with the official server?** That was not measured: the official server does not run on the test machine. TryPr0x has
+[measured rust-sl against it](https://github.com/rustsl-labs/rust-sl#performance) on a small rented server: with 25 dummies the official one was down
+to 22.6 of 60 frames a second and rust-sl held 60, and with 100 they were at 3.4 and 55.8. In that same benchmark VeloxSL needs half of rust-sl's
+processor time.
 
-To reproduce on a clean Ubuntu machine, as root:
+**Does it use more threads?** No. A frame takes so little that spreading it would cost more than it saves. The server mostly sleeps.
 
-```sh
-tools/bench/setup.sh sl-server-v1.2.0-x86_64-unknown-linux-gnu.tar.gz
-tools/bench/run_all.sh results
-python3 tools/bench/report.py results
-```
+**Do players have to install anything?** No.
 
-</details>
+**Something is broken?** If it also happens on rust-sl, TryPr0x wants to know [there](https://github.com/rustsl-labs/rust-sl/issues). Otherwise open an
+issue here. Not at Northwood, and not at the author of a plugin: they cannot fix it.
 
-## Architecture
+## Measure it yourself
 
-```
-                ┌──────────────────────────────────────────────┐
-                │                 sl-server                    │  binary: args, startup,
-                │   main loop · central · preauth · A2S        │  replaces Unity's player loop
-                └───────────────┬──────────────────────────────┘
-                                │
-          ┌─────────────────────┼─────────────────────┐
-          ▼                     ▼                     ▼
-   ┌─────────────┐       ┌─────────────┐       ┌─────────────┐
-   │   sl-game   │       │  sl-config  │       │   sl-auth   │
-   │ game logic, │       │ YamlConfig, │       │ ECDSA,      │
-   │ map, roles, │       │ GameConfig  │       │ central key,│
-   │ movement    │       │             │       │ preauth     │
-   └──────┬──────┘       └─────────────┘       └─────────────┘
-          ▼
-   ┌─────────────┐       ┌─────────────┐       ┌─────────────┐
-   │   sl-core   │──────▶│  sl-mirror  │──────▶│  sl-netlib  │
-   │ server-side │       │ writer and  │       │ LiteNetLib  │
-   │ Mirror      │       │ reader,     │       │ protocol 13,│
-   │ runtime     │       │ batching    │       │ UDP         │
-   └─────────────┘       └─────────────┘       └─────────────┘
-```
-
-| Crate | Role | Original counterpart |
-|---|---|---|
-| [`sl-netlib`](crates/sl-netlib) | LiteNetLib transport: connections, channels, ACKs, merging, fragmentation, ping, A2S | `LiteNetLib4Mirror` |
-| [`sl-mirror`](crates/sl-mirror) | Mirror wire format: `NetworkWriter`/`NetworkReader`, compression, batching, stable IDs | `Mirror` |
-| [`sl-core`](crates/sl-core) | Server-side Mirror runtime: connections, spawning, observers, SyncVars, RPCs, authority | `NetworkServer`, `NetworkIdentity` |
-| [`sl-auth`](crates/sl-auth) | Preauth, ECDSA signatures, central server key, bans, rate limiting | `CentralAuth`, `CustomLiteNetLib4MirrorTransport` |
-| [`sl-config`](crates/sl-config) | `YamlConfig`, the dedicated server folder layout, `config_gameplay.txt` | `GameCore.ConfigFile` |
-| [`sl-physics`](crates/sl-physics) | PhysX 4.1 scene for capsules, queries, ragdolls and pickups | Unity physics |
-| [`sl-game`](crates/sl-game) | Everything else: players, permissions, map, roles, movement, items, SCPs | `Northwood.SCPSL` |
-| [`sl-server`](crates/sl-server) | The binary: arguments, startup sequence, main loop, shutdown | `ServerStatic`, `CustomNetworkManager` |
-| [`sl-plugin`](crates/sl-plugin) | Patina, the plugin API: events, handles, commands, timers | `LabApi` |
-| [`sl-plugins`](crates/sl-plugins) | Loads the plugins, native and in WebAssembly, and runs their handlers | `LabApi.Loader` |
-| [`sl-csharp`](crates/sl-csharp) | Writes the C# side of Patina, whose SDK is in [`sdk/csharp`](sdk/csharp) | |
-
-The project follows four rules:
-- **Wire compatibility is exact.** Message IDs, field order, dirty masks, channels and timings
-  match the original byte for byte. If the original client can tell the difference, it's a bug.
-- **Data comes from the assets.** Prefab values, asset IDs, room layouts, colliders and spawn
-  points are extracted from the game files, never guessed.
-- **Client input is untrusted.** Nothing a client sends can panic the server, and everything
-  from the network is bounds-checked.
-- **Code traces back to the source.** Doc comments name the original C# member each piece
-  implements.
-
-Confirmed protocol details are in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Everything that made the numbers above is in [`tools/compare`](tools/compare), with the clients and the results of every single run.
 
 ## Building from source
 
-Requires stable Rust and a C++ compiler (MSVC on Windows). `sl-physics` builds PhysX 4.1.1
-from source, with [two small changes](vendor/physx-sys/RUST-SL.md) to move players like
-Unity's 4.1.2 does. The map colliders in `data/geometry.bin` are embedded
-in the executable.
+Needs Rust 1.98 or newer and clang. (Rust 1.97 works as well with `--ignore-rust-version`, which only a library asks for.) The simple way gives a program that
+is a little slower than the packages:
 
 ```sh
-cargo build --release
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo build --release -p sl-server -p sl-overseer
 ```
 
-Tests cover the wire format, the handshake, authentication, map generation (including spawn
-sequence digests for fixed seeds), roles, movement, items, SCP abilities, and clients that send
-garbage.
+[`tools/release`](tools/release) has the way the packages were made, and [`dotnet/build.sh`](dotnet/build.sh) makes the two .NET files for LabAPI's plugins,
+which are in the repository as well. rust-sl's documents still hold: [architecture](docs/ARCHITECTURE.md), [what is implemented](docs/STATUS.md),
+[movement](docs/FPC.md), [plugins](docs/PLUGINS.md).
 
-### Regenerating the data
+## Credits
 
-[`data/`](data/) holds what the server needs from the Unity assets: `NetworkManager` values,
-the 1,229 `NetworkIdentity` prefabs and their asset IDs, the Facility scene identities, room
-layouts, colliders, hitboxes, animators and spawn points. To regenerate it from a local install:
+**TryPr0x** for rust-sl, without which there would be nothing to make faster, and **Unbistrackted**, who gave him the idea. VeloxSL's changes:
+**Lunar**.
 
-```sh
-python -m venv .venv && .venv/bin/pip install -r tools/asset-dump/requirements.txt
-for script in dump layout bounds roles reflection hitboxes animators items scp914 toys; do
-  .venv/bin/python "tools/asset-dump/$script.py" "<install>/SCPSL_Data"
-done
-```
-
-The file formats are described in [`data/README.md`](data/README.md).
-
-## Known limitations
-
-- **LabAPI and EXILED plugins don't load.** They are .NET assemblies made for the official
-  server. rust-sl has its own plugin API, [Patina](#plugins), for Rust and C#.
-- **Look-at and hand IK** on hitboxes use an in-house solver, because Unity's is closed source.
-- **PhysX version.** rust-sl builds PhysX 4.1.1 and the game uses 4.1.2. Of 9 million recorded
-  moves all over the map, 0.05% end more than a centimeter from where the original server puts them.
-- **Holiday content** follows the original holiday checks and is off in the stock 15.0 build.
-  It has only been exercised by automated tests.
-
-Found a difference from the official server? Please [open an issue](https://github.com/rustsl-labs/rust-sl/issues)
-with the steps to reproduce it.
-
-## Special thanks
-
-- **[Unbistrackted](https://github.com/Unbistrackted)** - For giving me the original idea of rewriting SL Server Code in Rust.
-- **[NotZer0Two](https://github.com/NotZer0Two)** - For the idea of supporting plugins in C# through WebAssembly.
-- **Hubert Moszka** - For creating SCP:SL.
+SCP: Secret Laboratory and LabAPI are made by **Northwood Studios**, the game after Hubert Moszka's original. VeloxSL is not affiliated with or endorsed
+by Northwood Studios, rust-sl, or the authors of any plugin.
 
 ## License
 
-The original work in this repository is Copyright © 2026 [TryPr0x](https://trypr0x.lol) and
-licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). You may use,
-modify and share it for non-commercial purposes with attribution, and derivatives must use the
-same license. See [`LICENSE`](LICENSE).
+VeloxSL is a modified version of rust-sl, Copyright © 2026 [TryPr0x](https://trypr0x.lol), and like it under
+[CC BY-NC-SA 4.0](LICENSE): use, change and share it for non-commercial purposes, name both, and keep the license. The plugin API in
+`crates/sl-plugin`, the C# SDK in `sdk` and the plugin in `plugins/example` are under 0BSD, and `vendor/physx-sys` and `vendor/cecil` have licenses of their own.
 
-Patina in [`crates/sl-plugin`](crates/sl-plugin), its C# SDK in [`sdk`](sdk) and the example
-in [`plugins/example`](plugins/example) are under [0BSD](crates/sl-plugin/LICENSE) instead, which
-asks for nothing, not even credit. [`vendor/physx-sys`](vendor/physx-sys) keeps its own licenses, which are
-in its folder.
-
-Neither license covers what comes from the game:
-
-- **Data.** The files in [`data/`](data/) are extracted from the SCP: Secret Laboratory dedicated
-  server by Northwood Studios and converted to other formats. Most of the game's assets are under
-  [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/), and the `license.txt` of the
-  game lists the exceptions. Those terms apply to the data, not the ones above.
-- **Code.** The source code of the original server is Copyright © Hubert Moszka Northwood, all
-  rights reserved. rust-sl follows its decompiled logic, and nothing here grants rights to it.
-  Northwood keeps the copyright to whatever in rust-sl derives from it.
-
-<sub>SCP: Secret Laboratory is a trademark of Northwood Studios. This project is not affiliated
-with or endorsed by Northwood Studios.</sub>
+As with rust-sl, that does not cover what comes from the game. The files in `data/` were extracted from the dedicated server, and most of them are
+under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). The code of the original server is Copyright © Hubert Moszka Northwood, all
+rights reserved: rust-sl follows its logic, and nothing here grants rights to it. For LabAPI's plugins, VeloxSL uses the .NET files of the dedicated
+server on your computer. They are not part of it.

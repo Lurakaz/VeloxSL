@@ -29,8 +29,56 @@ use tracing::{error, info, warn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+/// The part of the wait for the next frame that is precise.
+const PRECISE_WAIT: Duration = Duration::from_millis(25);
+
+/// The crates keep the version of the rust-sl they come from, by which plugins tell whether they fit.
+const VELOXSL: &str = "1.0.0";
+
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some(sl_dotnet::PREPARE) {
+        std::process::exit(sl_dotnet::prepare_here(&args.collect::<Vec<_>>()));
+    }
+    // Before there is another thread or much memory.
+    sl_netlib::small_pages();
+    sl_dotnet::collect_in_steps();
+    run();
+}
+/// Loads LabAPI with its plugins, if there are any.
+fn start_labapi(game: &mut World, srv: &mut Server, settings: &settings::Settings, port: u16, started: Instant) {
+    let mut options = sl_dotnet::Options {
+        install: std::path::PathBuf::new(),
+        app_folder: settings.app_folder.clone(),
+        lab_folder: sl_config::lab_api_folder(),
+        config_folder: settings.config_dir.clone(),
+        port,
+        game_version: VERSION_STRING.into(),
+        veloxsl: VELOXSL.into(),
+        uptime: started.elapsed().as_secs_f64(),
+    };
+    if !options.has_plugins() {
+        return;
+    }
+    let Some(install) = sl_dotnet::Options::find_install() else {
+        error!("There are LabAPI plugins, but they need the files of the dedicated server: put this program into its folder, next to SCPSL_Data.");
+        return;
+    };
+    options.install = install;
+    game.start_lab(srv, |server| match sl_dotnet::Dotnet::start(&options, server) {
+        Ok(running) => Some(std::rc::Rc::new(running) as std::rc::Rc<dyn sl_plugin::host::Nested>),
+        Err(e) => {
+            error!("LabAPI plugins cannot run: {e}");
+            None
+        }
+    });
+}
 #[tokio::main]
-async fn main() {
+async fn run() {
+    sl_netlib::precise_timers();
     let process_start = Instant::now();
     let filter = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing::Level::INFO.into())
@@ -65,6 +113,7 @@ async fn main() {
     };
 
     info!("Game version: {VERSION_STRING}");
+    info!("VeloxSL {VELOXSL}, built on rust-sl {}", env!("CARGO_PKG_VERSION"));
     info!("Loading configs...");
     let mut cfg = settings::Settings::load(&args, port);
     info!("Config files loaded from {}", cfg.config_dir.display());
@@ -160,7 +209,9 @@ async fn main() {
         _ => world,
     };
     let mut world = world;
-    sl_game::prepare_physics();
+    if let Err(e) = std::thread::Builder::new().name("preparing".into()).spawn(sl_game::prepare) {
+        warn!("Nothing is prepared ahead: {e}");
+    }
     if query.is_some() {
         world.start_query();
     }
@@ -192,12 +243,14 @@ async fn main() {
     let plugins = sl_plugins::Paths { root: cfg.app_folder.join("RustSL"), port };
     info!("Plugins go to {}", plugins.root.join("plugins").display());
     app.game.start_plugins(&mut srv, Box::new(sl_plugins::Loader::new(plugins)));
+    start_labapi(&mut app.game, &mut srv, &cfg, port, process_start);
     // CharacterClassManager.Start of the host hub.
     let host = app.game.spawn_host(&mut srv);
     // Inventory.OnServerStarted records RoundRestart._bootupTime once.
     app.game.set_bootup_time(process_start.elapsed().as_secs_f32());
     localadmin::add_code(localadmin::code::ROUND_RESTART);
     info!("Dedicated host spawned (netId={host}). Waiting for players...");
+    app.game.waiting_for_players(&mut srv);
     // Without LocalAdmin, commands come from the standard input.
     if args.console_port.is_none() {
         std::thread::Builder::new()
@@ -278,8 +331,10 @@ async fn main() {
             match event {
                 query::Event::Connected { key, id } => app.game.query_connected(key, id),
                 query::Event::Authenticated { key, id, rights } => app.game.query_authenticated(key, id, rights),
-                query::Event::Command { line, .. } if line.len() > 1 && line.starts_with('!') => {
-                    info!("{}", server_list.command(&line));
+                query::Event::Command { key, line } if line.len() > 1 && line.starts_with('!') => {
+                    if app.game.query_may_use_console(key) {
+                        info!("{}", server_list.command(&line));
+                    }
                 }
                 query::Event::Command { key, line } => app.game.query_command(&mut srv, key, &line),
                 query::Event::Closed { key } => app.game.query_closed(key),
@@ -288,9 +343,8 @@ async fn main() {
         }
 
         shared.plugins_ask.store(app.game.plugins_ask_who_joins(), Ordering::Relaxed);
-        for applicant in std::mem::take(&mut *shared.applicants.lock()) {
-            let verdict = app.game.may_join(&mut srv, &applicant.user_id, &applicant.ip, &applicant.country);
-            let _ = applicant.answer.send(verdict);
+        for shared::Waiting { who, answer } in std::mem::take(&mut *shared.applicants.lock()) {
+            let _ = answer.send(app.game.may_join(&mut srv, &who));
         }
 
         while let Ok((player, user, result)) = lookup_rx.try_recv() {
@@ -324,6 +378,9 @@ async fn main() {
             app.game.log_network(&text, rate_limit);
         }
         app.game.update(&mut srv, dt);
+        for conn in app.game.take_admitted() {
+            srv.admit(conn, &mut app);
+        }
         for output in app.game.take_server_logs() {
             log_writer.write(output);
         }
@@ -368,6 +425,14 @@ async fn main() {
                     });
                 }
                 RoundEvent::Idle(state) => shared.idle.lock().set(state, true),
+                RoundEvent::IdleEnabled(enabled) => shared.idle.lock().enable(enabled),
+                RoundEvent::IdlePaused(paused) => shared.idle.lock().set_pause(paused),
+                RoundEvent::Tickrate(rate) => cfg.server_tickrate = rate,
+                RoundEvent::Slots { most, reserved } => {
+                    (cfg.game.max_players, cfg.game.reserved_slots) = (most, reserved);
+                    (cfg.preauth.slots, cfg.preauth.reserved_slots) = (most.max(0) as usize, reserved.max(0) as usize);
+                    let _ = preauth_tx.send(preauth::PreauthMsg::Reload(cfg.preauth.clone()));
+                }
                 // CharacterClassManager.Start of the new host hub.
                 RoundEvent::Restarted => {
                     localadmin::add_code(localadmin::code::ROUND_RESTART);
@@ -409,6 +474,9 @@ async fn main() {
                 RoundEvent::Output(code) => localadmin::add_code(code),
                 RoundEvent::Quit { restart } => quit = Some(restart),
             }
+        }
+        if app.game.plugins_want_shutdown() {
+            quit.get_or_insert(false);
         }
         {
             let mut idle = shared.idle.lock();
@@ -460,14 +528,23 @@ async fn main() {
         if next < now {
             next = now;
         }
-        tokio::select! {
-            _ = tokio::time::sleep_until(next.into()) => {}
-            _ = &mut shutdown => break,
-            _ = console_exited.notified() => {
+        // The timer of the runtime is up to a millisecond late. A frame of this server takes about as long, so the thread
+        // waits for the rest itself. Nothing else runs on it.
+        let coarse = next.checked_sub(PRECISE_WAIT).filter(|t| *t > now).unwrap_or(now);
+        let exits = tokio::select! {
+            biased;
+            _ = &mut shutdown => Some(false),
+            _ = console_exited.notified() => Some(true),
+            _ = tokio::time::sleep_until(coarse.into()), if coarse > now => None,
+            _ = std::future::ready(()), if coarse <= now => None,
+        };
+        if let Some(console) = exits {
+            if console {
                 app.game.broadcast_shutdown(&mut srv);
-                break;
             }
+            break;
         }
+        net.wait_until(next);
     }
 
     info!("Shutting down...");

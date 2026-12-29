@@ -8,6 +8,8 @@ use crate::{
     World,
 };
 use serde::Deserialize;
+use sl_core::Server;
+use sl_plugin::api::{Door, Pickup};
 use std::sync::OnceLock;
 
 /// DoorPermissionFlags.
@@ -96,6 +98,11 @@ impl World {
     /// The current role as an IDoorPermissionProvider.
     fn role_permissions(&self, player: u32, door: usize) -> Option<u16> {
         let role = self.current_role(player)?.role;
+        match self.disguise(player) {
+            None => {}
+            Some(Team::Scps) => return Some(flags::SCP_OVERRIDE),
+            Some(_) => return None,
+        }
         // FpcStandardScp, which every Scp1507Role variant derives from.
         if role == Role::Scp079 {
             return Some(u16::MAX);
@@ -153,16 +160,20 @@ impl World {
     /// KeycardPickup.ProcessCollision with a KeycardButton of door `i`. The
     /// item template grants the permissions: a custom card has none, and
     /// PermissionsUsedCallback is only set on items in an inventory.
-    pub(crate) fn card_hits_button(&mut self, i: usize, kind: ItemType) {
+    pub(crate) fn card_hits_button(&mut self, srv: &mut Server, i: usize, net: u32, kind: ItemType) {
         let door = &self.doors.list[i];
         if door.vars.locks != 0 || !self.doors.allow_interacting(i) {
             return;
         }
         let levels = items().get(&(kind as i32)).and_then(|item| item.keycard);
-        if door.policy.check(levels.map_or(0, |[c, a, admin]| keycard_levels(c, a, admin))) {
-            let target = !door.vars.target;
+        let can_open = door.policy.check(levels.map_or(0, |[c, a, admin]| keycard_levels(c, a, admin)));
+        let (pickup, door) = (Pickup(net), Door(i as u32));
+        let Some(asked) = lab_ask!(self, srv, ThrownCardUsing { pickup, door, can_open }) else { return };
+        if asked.can_open {
+            let target = !self.doors.list[i].vars.target;
             self.door_set_target(i, target);
         }
+        lab_tell!(self, srv, ThrownCardUsed { pickup, door });
     }
 
     /// DoorPermissionsPolicyExtensions.GetCombinedPermissions.
@@ -195,7 +206,7 @@ impl World {
         let mut flags = self.bypass_effect(player).unwrap_or(0);
         if self.current_role(player).is_some_and(|r|
             r.role != Role::Scp079
-                && (r.role.team() == Team::Scps || crate::movement::visibility::flamingo(r.role))) {
+                && (self.team_of(player) == Some(Team::Scps) || crate::movement::visibility::flamingo(r.role))) {
             flags |= flags::SCP_OVERRIDE;
         }
         let Some((kind, serial)) = self.held_item(player) else { return (flags, None) };

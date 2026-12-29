@@ -13,6 +13,7 @@ use crate::{
 };
 use sl_core::{Identity, Server, RELIABLE};
 use sl_mirror::{rpc::function_hash, sync, NetworkWriter, Result};
+use crate::plugins::more::HazardStaying;
 use sl_plugin::{api::{Hazard, HazardKind, Player}, events::PlayerLeftHazard};
 use std::collections::BTreeMap;
 
@@ -28,8 +29,9 @@ const RPC_DESPAWN: &str = "System.Void Hazards.TantrumEnvironmentalHazard::RpcDe
 // Serialized TantrumEnvironmentalHazard fields (resources.assets 82200).
 const MAX_DISTANCE: f32 = 2.;
 const MAX_HEIGHT_DISTANCE: f32 = 0.55;
+const SOURCE_OFFSET: f32 = 0.85;
 /// `_correctPosition` (GroundDecal under Offset) plus SourceOffset (0, 0.85, 0).
-const SOURCE_FROM_ROOT: [f32; 3] = [0.2, -1.15 + 0.85, 0.];
+const SOURCE_FROM_ROOT: [f32; 3] = [0.2, -1.15 + SOURCE_OFFSET, 0.];
 const HAZARD_DURATION: f32 = 180.;
 const DELAYED_DESTROY: f32 = 6.;
 const EXPLOSION_HEIGHT: f32 = 5.;
@@ -57,13 +59,42 @@ pub(crate) struct Tantrum {
     pub sizzle: bool,
     pub destroy_in: Option<f32>,
     pub affected: Vec<u32>,
+    /// MaxHeightDistance and HazardDuration, which only plugins change.
+    height: f32,
+    duration: f32,
+    /// _decaySpeedOverride of a plugin.
+    speed: Option<f32>,
+    /// A plugin set IsActive to false: it stays as it is and nobody else is affected.
+    idle: bool,
 }
+/// What plugins read and write about a hazard: MaxDistance, MaxHeightDistance, SourceOffset, IsActive, the decay speed a
+/// plugin gave it or -1, HazardDuration, Elapsed, and the PauseDuration and the AmnesiaDuration of a cloud.
+pub(crate) type HazardValues = [f32; 11];
+
 impl Tantrum {
     fn source(&self) -> [f32; 3] {
         std::array::from_fn(|i| self.root[i] + SOURCE_FROM_ROOT[i] + self.offset[i])
     }
     fn active(&self) -> bool {
         !self.destroyed
+    }
+    fn values(&self) -> HazardValues {
+        let [x, y, z] = self.offset;
+        let there = f32::from(u8::from(self.active() && !self.idle));
+        [self.max_distance, self.height, x, y + SOURCE_OFFSET, z, there, self.speed.unwrap_or(-1.), self.duration, self.elapsed, 0., 0.]
+    }
+    fn set(&mut self, field: u8, value: f32) {
+        match field {
+            0 => self.max_distance = value.max(0.),
+            1 => self.height = value.max(0.),
+            3 => self.offset[1] = value - SOURCE_OFFSET,
+            2 | 4 => self.offset[usize::from(field - 2)] = value,
+            5 => self.idle = value == 0.,
+            6 => self.speed = Some(value).filter(|v| *v >= 0.),
+            7 => self.duration = value,
+            8 => self.elapsed = value,
+            _ => {}
+        }
     }
 }
 
@@ -100,6 +131,36 @@ impl World {
         self.instantiate_tantrum(srv, TANTRUM_CANDY_ASSET, root, offset, CANDY_MAX_DISTANCE)
     }
 
+    /// Whether these prefabs are puddles or sinkholes.
+    pub(crate) fn is_hazard(asset: u32) -> bool {
+        matches!(asset, TANTRUM_ASSET | TANTRUM_CHRISTMAS_ASSET | TANTRUM_CANDY_ASSET | map::SINKHOLE_ASSET | crate::movement::CLOUD_ASSET)
+    }
+    /// One a plugin made.
+    pub(crate) fn spawn_given_hazard(&mut self, srv: &mut Server, asset: u32, root: [f32; 3], rotation: [f32; 4], state: &[u8]) -> Option<u32> {
+        if asset == crate::movement::CLOUD_ASSET {
+            return self.spawn_given_cloud(srv, root, state);
+        }
+        if asset == map::SINKHOLE_ASSET {
+            return self.spawn_sinkhole(srv, root, rotation);
+        }
+        let reach = if asset == TANTRUM_CANDY_ASSET { CANDY_MAX_DISTANCE } else { MAX_DISTANCE };
+        self.instantiate_tantrum(srv, asset, root, [0.; 3], reach)
+    }
+    /// Its object goes at once, without the animation. False if it is no such hazard.
+    pub(crate) fn remove_hazard(&mut self, srv: &mut Server, net: u32) -> bool {
+        if self.hazards.map.sinkhole(net).is_some() {
+            self.destroy_hazard(srv, net);
+            return true;
+        }
+        let Some(affected) = self.hazards.tantrums.get(&net).map(|t| t.affected.clone()) else { return false };
+        for id in affected.into_iter().rev() {
+            self.tantrum_exit(net, id);
+        }
+        self.hazards.tantrums.remove(&net);
+        srv.destroy(net, self);
+        true
+    }
+
     fn instantiate_tantrum(
         &mut self,
         srv: &mut Server,
@@ -131,9 +192,52 @@ impl World {
                 sizzle: false,
                 destroy_in: None,
                 affected: Vec::new(),
+                height: MAX_HEIGHT_DISTANCE,
+                duration: HAZARD_DURATION,
+                speed: None,
+                idle: false,
             },
         );
         Some(net)
+    }
+
+    pub(crate) fn hazard_values(&self, net: u32) -> Option<HazardValues> {
+        if let Some(t) = self.hazards.tantrums.get(&net) {
+            return Some(t.values());
+        }
+        self.hazards.clouds.get(&net).map(|c| c.values()).or_else(|| self.hazards.map.sinkhole_values(net))
+    }
+    pub(crate) fn set_hazard_value(&mut self, net: u32, field: u8, value: f32) {
+        if let Some(t) = self.hazards.tantrums.get_mut(&net) {
+            t.set(field, value);
+        } else if let Some(c) = self.hazards.clouds.get_mut(&net) {
+            c.set(field, value);
+        } else {
+            self.hazards.map.set_sinkhole_value(net, field, value);
+        }
+    }
+    /// TantrumEnvironmentalHazard.SynchronizedPosition, or the state of a cloud, as a plugin wrote it. False if it is neither.
+    pub(crate) fn change_hazard(&mut self, net: u32, state: &[u8]) -> bool {
+        if !self.hazards.tantrums.contains_key(&net) {
+            return self.change_cloud(net, state);
+        }
+        let Ok(point) = SpawnPoint::read_position(&mut sl_mirror::NetworkReader::new(state)) else { return false };
+        self.edit::<HazardPosition>(net, 0, 1).0 = point;
+        if let (Some(at), Some(t)) = (self.layout.absolute(point.waypoint, point.relative), self.hazards.tantrums.get_mut(&net)) {
+            t.root = at;
+        }
+        true
+    }
+    /// EnvironmentalHazard.AffectedPlayers.
+    pub(crate) fn hazard_players(&self, net: u32) -> Vec<u32> {
+        if let Some(t) = self.hazards.tantrums.get(&net) {
+            return t.affected.clone();
+        }
+        self.hazards.clouds.get(&net).map(|c| c.affected().to_vec()).or_else(|| self.hazards.map.sinkhole_players(net)).unwrap_or_default()
+    }
+    /// All hazards, also those that are about to go.
+    pub(crate) fn hazard_objects(&self) -> impl Iterator<Item = u32> + '_ {
+        self.hazards.tantrums.keys().chain(self.hazards.clouds.keys()).copied().chain(self.hazards.map.sinkhole_ids())
     }
 
     /// The kind, the place and the owner of a hazard.
@@ -189,6 +293,10 @@ impl World {
             self.set_stained(id, 2.);
         }
         self.tell_left_hazard(net, id);
+    }
+    /// EnvironmentalHazard.OnExit asks plugins of LabAPI first.
+    pub(crate) fn may_leave_hazard(&mut self, srv: &mut Server, net: u32, id: u32) -> bool {
+        lab_ask!(self, srv, HazardLeaving { player: Player(id), hazard: Hazard(net) }).is_some()
     }
     /// Somebody is not in a hazard any more.
     pub(crate) fn tell_left_hazard(&mut self, net: u32, id: u32) {
@@ -269,7 +377,8 @@ impl World {
                 }
                 continue;
             }
-            let (source, max_distance) = (t.source(), t.max_distance);
+            let (source, max_distance, height, idle) = (t.source(), t.max_distance, t.height, t.idle);
+            let mut staying = Vec::new();
             for &id in ids {
                 if !self.movement.active(id) {
                     continue;
@@ -278,11 +387,10 @@ impl World {
                     continue;
                 };
                 let affected = self.hazards.tantrums[&net].affected.contains(&id);
-                if in_area(source, pos, max_distance, MAX_HEIGHT_DISTANCE) {
+                if in_area(source, pos, max_distance, height) {
                     if affected {
-                        // OnStay.
-                        self.set_stained(id, 1.);
-                    } else if self.hazards.tantrums[&net].active() && !self.hazard_ignores(id) {
+                        staying.push(id);
+                    } else if self.hazards.tantrums[&net].active() && !idle && !self.hazard_ignores(id) {
                         // OnEnter.
                         let (player, hazard) = (Player(id), Hazard(net));
                         if allowed!(self, srv, PlayerEnteringHazard { player, hazard }) {
@@ -291,21 +399,35 @@ impl World {
                             tell!(self, srv, PlayerEnteredHazard { player, hazard });
                         }
                     }
-                } else if affected {
+                } else if affected && self.may_leave_hazard(srv, net, id) {
                     self.tantrum_exit(net, id);
                 }
             }
+            // OnStay.
+            for id in self.who_stays(srv, net, staying) {
+                self.set_stained(id, 1.);
+            }
             // TemporaryHazard.Update with TantrumEnvironmentalHazard.DecaySpeed.
             let speed = 1. + self.scp244_fog_at(source);
-            let t = self.hazards.tantrums.get_mut(&net).unwrap();
-            if t.active() {
-                if t.elapsed > HAZARD_DURATION {
+            let Some(t) = self.hazards.tantrums.get_mut(&net) else { continue };
+            if t.active() && !t.idle {
+                if t.elapsed > t.duration {
                     self.destroy_tantrum(srv, net, false);
                 } else {
-                    t.elapsed += dt * speed;
+                    t.elapsed += dt * t.speed.unwrap_or(speed);
                 }
             }
         }
+    }
+
+    /// The end of EnvironmentalHazard.UpdateTargets: whom a hazard goes on to do something to.
+    pub(crate) fn who_stays(&mut self, srv: &mut Server, net: u32, staying: Vec<u32>) -> Vec<u32> {
+        if staying.is_empty() || !self.wants::<HazardStaying>() {
+            return staying;
+        }
+        let mut event = HazardStaying { hazard: Hazard(net), players: staying.into_iter().map(Player).collect() };
+        self.emit(srv, &mut event);
+        event.players.into_iter().map(|p| p.0).filter(|&id| self.movement.active(id)).collect()
     }
 
     /// Scp173TantrumAbility.CheckDeath: Hume Shield reward for stained kills.

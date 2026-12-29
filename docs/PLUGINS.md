@@ -8,8 +8,8 @@ protects it. It makes two kinds of plugins:
 - **In C#**, or another language that compiles to WebAssembly (`.wasm`). One file runs everywhere.
   This is experimental, and [PLUGINS-CSHARP.md](PLUGINS-CSHARP.md) tells how to write one.
 
-Neither needs .NET on the server. LabAPI and EXILED plugins are made for the official server and do
-not load.
+Neither needs .NET on the server. Plugins made for LabAPI are another matter: VeloxSL runs those,
+too, and [LABAPI.md](LABAPI.md) is about them. Plugins made for EXILED do not load.
 
 > [!WARNING]
 > A native plugin is a program with every right the server has. One in WebAssembly only reaches its

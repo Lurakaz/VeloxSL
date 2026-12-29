@@ -189,7 +189,7 @@ fn sendable(srv: &Server, settings: &[Definition]) -> bool {
 }
 fn entries_pack(settings: &[Definition]) -> NetworkWriter {
     let mut w = NetworkWriter::new();
-    w.write_u16(message_id(ENTRIES_PACK));
+    w.write_u16(const { message_id(ENTRIES_PACK) });
     w.write_i32(VERSION);
     w.write_u8(settings.len() as u8);
     settings.iter().for_each(|s| s.write(&mut w));
@@ -202,7 +202,7 @@ fn label_update(setting: &Definition, label: &str) -> NetworkWriter {
     payload.write_string(Some(label)).expect("setting text");
     payload.write_string(setting.hint.as_deref()).expect("setting text");
     let mut w = NetworkWriter::new();
-    w.write_u16(message_id(UPDATE));
+    w.write_u16(const { message_id(UPDATE) });
     w.write_i32(setting.id);
     w.write_u8(setting.entry.code());
     w.write_i32(payload.position() as i32);
@@ -685,7 +685,7 @@ impl World {
             return;
         };
         let wall = self.layout.scene.raycast_hit(camera.into(), forward * distance, HITREG | MOVEMENT | INTERACTABLE);
-        let team = |id| self.current_role(id).map(|r| r.role.team());
+        let team = |id| self.team_of(id);
         let enemies = team(target).zip(team(id)).is_none_or(|(target, own)| is_enemy(target, own));
         if wall.is_none() && !enemies {
             self.stats_mut(target).heal(HP);

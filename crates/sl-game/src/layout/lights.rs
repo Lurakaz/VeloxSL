@@ -150,6 +150,34 @@ impl World {
         self.edit::<RoomLight>(l.net, l.component, 2).color = color;
     }
 
+    /// What plugins for LabAPI see of a light and can change with [`Self::set_light_value`].
+    pub(crate) fn light_values(&self, i: usize) -> [f64; 6] {
+        let l = &self.layout.lights[i];
+        let state = self.get::<RoomLight>(l.net, l.component);
+        let [r, g, b, a] = state.map_or([0.; 4], |s| s.color.map(f64::from));
+        let on = |b: bool| f64::from(u8::from(b));
+        [on(state.is_some_and(|s| s.enabled)), r, g, b, a, on(l.prevent_blackouts)]
+    }
+    pub(crate) fn set_light_value(&mut self, i: usize, field: u8, value: f64) {
+        let l = &mut self.layout.lights[i];
+        let on = value != 0.;
+        match field {
+            // Lights a plugin turns off stay off until something turns them on.
+            0 => {
+                l.remaining = if on { 0. } else { f32::INFINITY };
+                let (n, c) = (l.net, l.component);
+                self.edit::<RoomLight>(n, c, 1).enabled = on;
+            }
+            1..=4 => {
+                let mut color = self.light_color(i);
+                color[usize::from(field) - 1] = value as f32;
+                self.set_light_color(i, color);
+            }
+            5 => l.prevent_blackouts = on,
+            _ => {}
+        }
+    }
+
     /// Scp079BlackoutRoomAbility.RefreshCurrentController: the first
     /// RoomLightController of the room within 50 m of the camera height that
     /// allows blackouts.

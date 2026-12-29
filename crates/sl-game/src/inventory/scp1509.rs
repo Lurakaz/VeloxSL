@@ -2,7 +2,8 @@
 //! criteria: melee, the held Hume Shield and resurrecting spectators.
 use crate::{HashMap, HashSet};
 use crate::movement::bodies::Cue;
-use super::{firearms::autosync, melee::HitResult, ItemType, World};
+use crate::plugins::Point;
+use super::{firearms::autosync, melee::{HitResult, Strike}, ItemType, World};
 use crate::{
     blockers::blocked::{ITEM_PRIMARY_ACTION, ITEM_USAGE},
     damage::{DamageHandler, Kind},
@@ -14,6 +15,7 @@ use crate::{
 use rapier3d::prelude::Vector;
 use sl_core::{ConnId, Server, RELIABLE};
 use sl_mirror::{NetworkReader, NetworkWriter};
+use sl_plugin::api::{self, Player};
 
 /// Scp1509MessageType.
 pub(crate) mod msg {
@@ -31,19 +33,11 @@ pub(crate) mod msg {
     pub const FULL_RESYNC: u8 = 11;
 }
 
-/// Scp1509Item prefab values.
-const MELEE_DAMAGE: f32 = 50.;
-const SECONDARY_DAMAGE: f32 = 20.;
+/// Scp1509Item prefab values: the damage to whoever is hit first, and to the others.
+const STRIKE: Strike = Strike::new(50., [20., 0., 0.]);
 pub(super) const MELEE_COOLDOWN: f64 = 0.66;
-const SHIELD_REGEN: f32 = 3.;
-const SHIELD_DECAY: f32 = 10.;
-const SHIELD_DAMAGE_PAUSE: f64 = 5.;
-const UNEQUIP_DECAY_DELAY: f64 = 3.;
-const REVIVE_COOLDOWN: f64 = 30.;
 const EQUIPPED_HS: f32 = 35.;
-const REVIVED_BLUR: f32 = 1.;
-const AOE_AHP: f32 = 25.;
-const AOE_DISTANCE: f32 = 7.5;
+const SHIELD_DECAY: f32 = 10.;
 /// HitmarkerType.Blocked.
 const HITMARKER_BLOCKED: i32 = 2;
 
@@ -54,8 +48,53 @@ enum Holder {
     Pickup(u32),
 }
 
+/// The numbers of a Scp1509Item plugins can change, in the order of `dotnet/Bridge/Game/Values.cs`.
+#[derive(Clone, Copy)]
+struct Numbers {
+    /// EquippedHS, ShieldRegenRate, ShieldDecayRate, ShieldOnDamagePause and UnequipDecayDelay.
+    shield: f32,
+    regen: f32,
+    decay: f32,
+    damage_pause: f32,
+    unequip_delay: f32,
+    /// ReviveCooldown, RevivedPlayerBlurTime, RevivedPlayerAOEBonusAHP and RevivedPlayerAOEBonusAHPDistance.
+    cooldown: f32,
+    blur: f32,
+    ahp: f32,
+    distance: f32,
+    /// What patches make of HsMax, HsRegeneration and CanResurrect.
+    max: Option<f32>,
+    speed: Option<f32>,
+    can: Option<bool>,
+}
+impl Default for Numbers {
+    fn default() -> Self {
+        Self {
+            shield: EQUIPPED_HS,
+            regen: 3.,
+            decay: SHIELD_DECAY,
+            damage_pause: 5.,
+            unequip_delay: 3.,
+            cooldown: 30.,
+            blur: 1.,
+            ahp: 25.,
+            distance: 7.5,
+            max: None,
+            speed: None,
+            can: None,
+        }
+    }
+}
+impl Numbers {
+    /// HsMax for somebody with that much AHP.
+    fn max(&self, ahp: f32) -> f32 {
+        self.max.unwrap_or((self.shield - ahp).max(0.))
+    }
+}
+
 struct Blade {
     holder: Holder,
+    numbers: Numbers,
     next_resurrect: f64,
     /// _lastCanResurrect of the item, _prevRevive of the pickup.
     can: bool,
@@ -72,6 +111,7 @@ impl Blade {
     fn new(holder: Holder, next_resurrect: f64) -> Self {
         Self {
             holder,
+            numbers: Numbers::default(),
             next_resurrect,
             can: false,
             dirty: false,
@@ -179,8 +219,9 @@ impl World {
             b.triggered = false;
             b.regen = 0.;
         }
+        let delay = data.blades.get(&serial).map(|b| b.numbers).unwrap_or_default().unequip_delay;
         for s in data.sessions.iter_mut().filter(|s| s.hub == id) {
-            s.unequip = now + UNEQUIP_DECAY_DELAY;
+            s.unequip = now + f64::from(delay);
         }
     }
 
@@ -216,8 +257,8 @@ impl World {
         let ahp = self.stats(id).map_or(0., |s| s.cur(StatId::Ahp));
         let mut sum = (0., 0.);
         for b in blades.values().filter(|b| b.holder == Holder::Inventory(id)) {
-            sum.0 += (EQUIPPED_HS - ahp).max(0.);
-            sum.1 += b.regen;
+            sum.0 += b.numbers.max(ahp);
+            sum.1 += b.numbers.speed.unwrap_or(b.regen);
         }
         sum
     }
@@ -232,7 +273,7 @@ impl World {
         let mut serials = std::mem::take(&mut self.inventory.scp1509.serials);
         serials.clear();
         for (&serial, b) in &mut self.inventory.scp1509.blades {
-            let can = b.next_resurrect < now && any;
+            let can = b.numbers.can.unwrap_or(b.next_resurrect < now && any);
             if can != b.can {
                 b.can = can;
                 b.dirty = matches!(b.holder, Holder::Pickup(_));
@@ -269,16 +310,18 @@ impl World {
                 .map_or((0., 0.), |s| (s.cur(StatId::HumeShield), s.cur(StatId::Ahp)));
             if let Some(serial) = equipped {
                 self.inventory.scp1509.sessions[i].item = serial;
-                let max = (EQUIPPED_HS - ahp).max(0.);
-                let paused = now - last_damage <= SHIELD_DAMAGE_PAUSE;
+                let numbers = self.inventory.scp1509.blades.get(&serial).map(|b| b.numbers).unwrap_or_default();
+                let max = numbers.max(ahp);
+                let paused = now - last_damage <= f64::from(numbers.damage_pause);
                 if let Some(b) = self.inventory.scp1509.blades.get_mut(&serial) {
-                    b.regen = if cur > max || paused { 0. } else { SHIELD_REGEN };
+                    b.regen = if cur > max || paused { 0. } else { numbers.regen };
                 }
                 if cur > max {
                     self.set_hume(srv, hub, max);
                 }
             } else if unequip - now <= 0. {
-                let value = (cur - dt * SHIELD_DECAY).max(0.);
+                let decay = self.inventory.scp1509.blades.get(&item).map_or(SHIELD_DECAY, |b| b.numbers.decay);
+                let value = (cur - dt * decay).max(0.);
                 self.set_hume(srv, hub, value);
                 if value <= 0. {
                     self.inventory.scp1509.sessions.remove(i);
@@ -299,33 +342,48 @@ impl World {
         }
         let allow_attack = !self.has_block(id, ITEM_PRIMARY_ACTION);
         let allow_inspect = !self.has_block(id, ITEM_USAGE);
+        let (player, item) = (Player(id), api::Item(serial.into()));
+        let Some(asked) = lab_ask!(self, srv, BladeUsing { player, item, message: header, attack: allow_attack, inspect: allow_inspect }) else { return };
         let Some(b) = self.inventory.scp1509.blades.get_mut(&serial) else {
             return;
         };
-        match header {
-            msg::ATTACK_TRIGGERED if allow_attack && !b.triggered && b.cooldown.tolerant_is_ready(now) => {
+        match asked.message {
+            msg::ATTACK_TRIGGERED => {
+                if !asked.attack || b.triggered || !b.cooldown.tolerant_is_ready(now) {
+                    return;
+                }
                 b.triggered = true;
                 b.cooldown.trigger(now, MELEE_COOLDOWN);
-                self.scp1509_rpc(srv, serial, header, &[]);
+                self.scp1509_rpc(srv, serial, asked.message, &[]);
             }
-            msg::ATTACK_PERFORMED if b.triggered => {
-                if !allow_attack {
+            msg::ATTACK_PERFORMED => {
+                if !b.triggered {
+                    return;
+                }
+                if !asked.attack {
                     self.typed_hitmarker(srv, id, 1., true, HITMARKER_BLOCKED);
                     return;
                 }
                 b.triggered = false;
                 self.scp1509_attack(srv, id, serial, &mut reader);
             }
-            msg::INSPECT if allow_inspect => self.scp1509_rpc(srv, serial, header, &[]),
+            msg::INSPECT if asked.inspect => {
+                if !self.may_inspect(srv, id, serial) {
+                    return;
+                }
+                self.scp1509_rpc(srv, serial, asked.message, &[]);
+            }
             _ => {}
         }
+        lab_tell!(self, srv, BladeUsed { player, item, message: asked.message });
     }
 
     /// Scp1509Item.Scp1509ServerAttack.
     fn scp1509_attack(&mut self, srv: &mut Server, id: u32, serial: u16, reader: &mut NetworkReader<'_>) {
         let attacker = self.footprint(id);
-        let swing = self.melee_attack(srv, id, Some(reader), |direction, primary| {
-            let damage = if primary { MELEE_DAMAGE } else { SECONDARY_DAMAGE };
+        let strike = self.strike(srv, serial, STRIKE);
+        let swing = self.melee_attack(srv, id, &strike, Some(reader), |direction, primary| {
+            let damage = if primary { strike.damage } else { strike.other[0] };
             DamageHandler::new(Kind::Scp1509 { direction }, damage, attacker.clone())
         });
         let header = match swing.result {
@@ -407,6 +465,9 @@ impl World {
     /// Scp1509Item.ServerProcessKill, while the victim still has its role.
     pub(crate) fn scp1509_kill(&mut self, srv: &mut Server, owner: u32, victim: u32) {
         let serial = self.held_serial(owner);
+        self.between_patches(srv, Point::BladeKill, &(owner, serial, victim), move |world, srv| world.scp1509_process_kill(srv, owner, serial, victim));
+    }
+    fn scp1509_process_kill(&mut self, srv: &mut Server, owner: u32, serial: u16, victim: u32) {
         let now = srv.local_time();
         let Some(next) = self.inventory.scp1509.blades.get(&serial).map(|b| b.next_resurrect) else {
             return;
@@ -428,18 +489,55 @@ impl World {
                 _ => Role::None,
             };
         }
-        let Some(player) = player.filter(|_| role != Role::None) else {
+        let item = api::Item(serial.into());
+        let asked = lab_ask!(self, srv, Resurrecting { player: Player(owner), item, victim: Player(victim), revived: player.map(Player), role });
+        let Some(asked) = asked else { return };
+        role = asked.role;
+        let revived = asked.revived.map(|p| p.0).filter(|p| self.sessions.contains_key(p));
+        let Some(player) = revived.filter(|_| role != Role::None) else {
             return;
         };
         if let Some(b) = self.inventory.scp1509.blades.get_mut(&serial) {
-            b.next_resurrect = now + REVIVE_COOLDOWN;
+            b.next_resurrect = now + f64::from(b.numbers.cooldown);
         }
-        self.scp1509_resurrect(srv, (owner, serial), victim, player, role, flamingo);
+        let about = (owner, serial, victim, player, role as i8);
+        self.between_patches(srv, Point::BladeRevives, &about, move |world, srv| world.scp1509_resurrect(srv, (owner, serial), victim, player, role, flamingo));
         let mut w = NetworkWriter::new();
         for c in srv.identity(player).map_or([0.; 3], |i| i.position) {
             w.write_f32(c);
         }
         self.scp1509_rpc(srv, serial, msg::RESURRECT_PARTICLES, w.as_slice());
+        lab_tell!(self, srv, Resurrected { player: Player(owner), item, victim: Player(victim), revived: Player(player), role });
+    }
+
+    /// What a plugin wrote into the item.
+    pub(crate) fn tune_blade(&mut self, serial: u16, n: &[f32; 12]) {
+        let Some(b) = self.inventory.scp1509.blades.get_mut(&serial) else { return };
+        let number = |i: usize| crate::plugins::finite(n[i]).clamp(0., 1e6);
+        let maybe = |i: usize| (!n[i].is_nan()).then(|| number(i));
+        b.numbers = Numbers {
+            shield: number(0),
+            regen: number(1),
+            decay: number(2),
+            damage_pause: number(3),
+            unequip_delay: number(4),
+            cooldown: number(5),
+            blur: number(6),
+            ahp: number(7),
+            distance: number(8),
+            max: maybe(9),
+            speed: maybe(10),
+            can: maybe(11).map(|v| v != 0.),
+        };
+    }
+    /// NextResurrectTime.
+    pub(super) fn next_resurrect(&self, serial: u16) -> f64 {
+        self.inventory.scp1509.blades.get(&serial).map_or(0., |b| b.next_resurrect)
+    }
+    pub(super) fn set_next_resurrect(&mut self, serial: u16, time: f64) {
+        if let Some(b) = self.inventory.scp1509.blades.get_mut(&serial) {
+            b.next_resurrect = time;
+        }
     }
 
     /// Scp1509Item.ServerApplyResurrectEffects.
@@ -463,7 +561,10 @@ impl World {
             at = position(srv, owner);
         }
         self.override_position(srv, player, at);
-        self.set_timed_effect(player, BLURRED, 1, REVIVED_BLUR);
+        let numbers = self.inventory.scp1509.blades.get(&serial).map(|b| b.numbers).unwrap_or_default();
+        if numbers.blur > 0. {
+            self.set_timed_effect(player, BLURRED, 1, numbers.blur);
+        }
         if !flamingo {
             self.server_set_effect(player, SCP1509_RESURRECTED, 1);
         }
@@ -472,13 +573,13 @@ impl World {
             self.enable_pocket_corroding(player);
         }
         let ahp = self.stats(owner).map_or(0., |s| s.cur(StatId::Ahp));
-        self.set_hume(srv, owner, (EQUIPPED_HS - ahp).max(0.));
+        self.set_hume(srv, owner, numbers.max(ahp));
         let blade = self.inventory.scp1509.blades.get(&serial);
         let revived = blade.map_or(Vec::new(), |b| b.revived.clone());
         let from = Vector::from(position(srv, owner));
         for other in revived {
-            if (Vector::from(position(srv, other)) - from).norm() <= AOE_DISTANCE && self.stats(other).is_some() {
-                self.stats_mut(other).add_ahp_process(AOE_AHP, AOE_AHP, 0., 0.7, 0., false);
+            if (Vector::from(position(srv, other)) - from).norm() <= numbers.distance && self.stats(other).is_some() {
+                self.stats_mut(other).add_ahp_process(numbers.ahp, numbers.ahp, 0., 0.7, 0., false);
             }
         }
         if let Some(b) = self.inventory.scp1509.blades.get_mut(&serial) {
@@ -542,6 +643,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_kill_resurrects_the_longest_waiting_spectator_once() {
+        use crate::plugins::more::Resurrecting;
         let (mut l, serial) = armed(3).await;
         let [a, b, c] = l.players[..] else { panic!() };
         l.set_role(c, Role::ClassD);
@@ -553,12 +655,17 @@ mod tests {
         face(&mut l, a, b);
         l.world.stats_mut(b).set(StatId::Health, 40., 0.);
         l.drain();
+        let spy = crate::plugins::tests::LabSpy::new(&mut l);
+        spy.on(|e: &mut Resurrecting| e.role = sl_plugin::types::RoleTypeId::ChaosRifleman);
         let hit = swing(&l, msg::ATTACK_PERFORMED, a, b);
         let at = l.server.identity(b).unwrap().position;
         l.world.process_autosync(&mut l.server, a, serial, KIND, &[msg::ATTACK_TRIGGERED]);
         l.world.process_autosync(&mut l.server, a, serial, KIND, &hit);
         assert!(l.world.is_dead(b));
-        assert_eq!(l.world.current_role(c).unwrap().role, Role::ChaosConscript);
+        let asked = spy.took::<Resurrecting>().remove(0);
+        assert_eq!((asked.player.0, asked.victim.0, asked.revived.map(|p| p.0)), (a, b, Some(c)));
+        assert_eq!(asked.role, sl_plugin::types::RoleTypeId::ChaosConscript);
+        assert_eq!(l.world.current_role(c).unwrap().role, Role::ChaosRifleman);
         let to = l.server.identity(c).unwrap().position;
         let from = l.server.identity(a).unwrap().position;
         assert!([at, from].iter().any(|p| (0..3).all(|i| (p[i] - to[i]).abs() < 0.1)));

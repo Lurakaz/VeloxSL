@@ -20,9 +20,6 @@ const SYNC: &str = "InventorySystem.Items.Usables.Scp330.SyncScp330Message";
 const SOUND_RPC: &str = "System.Void Interactables.Interobjects.Scp330Interobject::RpcMakeSound()";
 /// Scp330Bag.MaxCandies.
 const MAX_CANDIES: usize = 6;
-/// Scp330Interobject.MaxAmountPerLife and TakeCooldown.
-const MAX_PER_LIFE: usize = 2;
-const TAKE_COOLDOWN: f64 = 0.1;
 /// ExplosionType.PinkCandy.
 const PINK_EXPLOSION: u8 = 2;
 
@@ -147,7 +144,7 @@ pub(super) fn random_candy(holiday: crate::Holiday) -> u8 {
 
 fn sync_message(serial: u16, candies: &[u8]) -> NetworkWriter {
     let mut w = NetworkWriter::with_capacity(5 + candies.len());
-    w.write_u16(message_id(SYNC));
+    w.write_u16(const { message_id(SYNC) });
     w.write_u16(serial);
     w.write_u8(candies.len() as u8);
     w.write_bytes(candies);
@@ -157,7 +154,7 @@ fn sync_message(serial: u16, candies: &[u8]) -> NetworkWriter {
 /// Scp330NetworkHandler.SerializeSelectMessage.
 fn select_message(serial: u16, candy: i32, drop: bool) -> NetworkWriter {
     let mut w = NetworkWriter::with_capacity(5);
-    w.write_u16(message_id(SELECT));
+    w.write_u16(const { message_id(SELECT) });
     w.write_u16(serial);
     let n = candy + 1;
     w.write_i8(if drop { -n } else { n } as i8);
@@ -224,6 +221,14 @@ impl World {
         candies.truncate(MAX_CANDIES);
         self.inventory.scp330.bags.entry(serial).or_default().candies = candies;
         self.refresh_bag(srv, id, serial);
+    }
+
+    /// Scp330Pickup.StoredCandies.
+    pub(super) fn floor_candies(&self, net: u32) -> &[u8] {
+        self.inventory.scp330.pickups.get(&net).map_or(&[], |candies| candies)
+    }
+    pub(super) fn fill_floor_bag(&mut self, net: u32, candies: Vec<u8>) {
+        self.inventory.scp330.pickups.insert(net, candies);
     }
 
     /// Scp330Bag.ServerConfirmAcqusition: the client drops a SyncScp330Message
@@ -364,6 +369,10 @@ impl World {
         let Some(&kind) = self.bag_candies(serial).get(index) else {
             return;
         };
+        let (player, item) = (Player(id), sl_plugin::api::Item(serial.into()));
+        if !allowed!(self, srv, PlayerUsingItem { player, item, kind: ItemType::SCP330 }) {
+            return;
+        }
         if let Some(bag) = self.inventory.scp330.bags.get_mut(&serial) {
             bag.selected = index as i32;
         }
@@ -649,7 +658,8 @@ impl World {
             return;
         }
         let now = self.inventory.usables.time;
-        let mut cooldown = TAKE_COOLDOWN;
+        let (most, pause) = (self.plugins.rules.candies, self.plugins.rules.candy_cooldown);
+        let mut cooldown = pause;
         let mut uses = 0;
         for &(hub, time) in &self.inventory.scp330.bowls[bowl].uses {
             if hub == player {
@@ -657,29 +667,38 @@ impl World {
                 uses += 1;
             }
         }
-        if cooldown < TAKE_COOLDOWN || !self.can_add_candy(player) {
+        if cooldown < pause || !self.can_add_candy(player) {
             return;
         }
         let kind = random_candy(self.holiday);
         let god = self.stats(player).is_some_and(|s| s.has_flag(admin::GOD_MODE));
         let candy = Candy::from_index(kind.into()).unwrap_or_default();
-        let lose_hands = !god && uses >= MAX_PER_LIFE;
+        let lose_hands = !god && uses >= most;
         let by = Player(player);
+        self.lab_extra(&!god);
         let Some(asked) = ask!(self, srv, PlayerTakingCandy { player: by, uses: uses as u32, candy, lose_hands }) else { return };
+        // PlaySound, AllowPunishment and Uses.
+        let answer: Option<(bool, bool, i32)> = self.lab_answer();
+        let (sound, punish) = answer.map_or((true, !god), |a| (a.0, a.1));
+        let uses = answer.map_or(uses, |a| a.2);
+        let lose_hands = answer.map_or(asked.lose_hands, |_| punish && uses >= most);
         let kind = asked.candy as u8;
         if kind == candy::NONE || !self.try_add_candy(srv, player, kind) {
             return;
         }
         let (net, component) = (self.inventory.scp330.bowls[bowl].net, self.inventory.scp330.bowls[bowl].component);
-        srv.send_rpc(net, component, function_hash(SOUND_RPC), &[], RELIABLE, true);
+        if sound {
+            srv.send_rpc(net, component, function_hash(SOUND_RPC), &[], RELIABLE, true);
+        }
         let bowl = &mut self.inventory.scp330.bowls[bowl];
-        if asked.lose_hands {
+        if lose_hands {
             bowl.uses.retain(|u| u.0 != player);
             self.server_set_effect(player, SEVERED_HANDS, 1);
         } else {
             bowl.uses.push((player, now));
         }
-        tell!(self, srv, PlayerTookCandy { player: by, uses: uses as u32, candy: asked.candy, lose_hands: asked.lose_hands });
+        self.lab_extra(&(sound, punish));
+        tell!(self, srv, PlayerTookCandy { player: by, uses: uses as u32, candy: asked.candy, lose_hands });
     }
 
     /// Route an interaction to a registered Scp330Interobject.

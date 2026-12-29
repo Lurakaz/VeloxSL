@@ -48,6 +48,9 @@ pub(super) struct Action {
     pub dropped_battery: bool,
 }
 impl Action {
+    pub fn state(&self) -> u8 {
+        self.mode
+    }
     pub fn firing(&self) -> bool {
         self.mode != 0
     }
@@ -192,6 +195,7 @@ impl Equipped {
             }
         }
         c.others(DISRUPTOR, &[5, mode]);
+        c.trigger_shot(std::iter::empty(), mode);
     }
 }
 

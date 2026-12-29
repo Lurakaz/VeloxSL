@@ -148,6 +148,7 @@ impl World {
         self.distribute_items(srv);
         self.fill_lockers(srv);
         self.distribute_hazards(srv);
+        self.patches_see_lockers(srv);
     }
 
     pub(crate) fn spawn_structures_for_door(&mut self, srv: &mut Server, door: usize) {
@@ -158,6 +159,7 @@ impl World {
         for spawn in pending {
             self.spawn_layout_identity(srv, &mut registration, &spawn);
         }
+        self.patches_see_lockers(srv);
     }
 }
 impl Layout {

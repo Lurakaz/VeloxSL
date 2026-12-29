@@ -42,7 +42,7 @@ pub(crate) struct Settings {
     pub torque: [f32; 3],
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct Explosion {
     pub radius: f32,
     pub scp: f32,
@@ -57,8 +57,25 @@ pub(crate) struct Explosion {
     pub lift: f32,
     pub hume: f32,
 }
+impl Explosion {
+    /// What plugins can change, in the order of [`Explosion::tuned`].
+    pub(super) fn numbers(&self) -> [f32; 9] {
+        [self.radius, self.scp, self.hume, self.force, self.lift, self.burned, self.deafened, self.concussed, self.minimal]
+    }
+    /// With the numbers of a plugin. The curves stay.
+    pub(super) fn tuned(&self, [radius, scp, hume, force, lift, burned, deafened, concussed, minimal]: [f32; 9]) -> Self {
+        // One divides by this.
+        let hume = hume.max(1e-6);
+        Self { radius: radius.max(0.), scp, hume, force, lift, burned, deafened, concussed, minimal, ..self.clone() }
+    }
+    /// With everything a plugin wrote into a grenade.
+    pub(super) fn written(&self, w: &mut crate::plugins::Written) -> Self {
+        let numbers = self.tuned(w.numbers());
+        Self { damage: w.curve(), effect: w.curve(), door: w.curve(), ..numbers }
+    }
+}
 
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub(crate) struct Flash {
     pub blind: f32,
     pub blinding: Curve,
@@ -177,6 +194,8 @@ pub(crate) struct Throwables {
     pub(super) items: HashMap<u16, State>,
     /// Live ThrownProjectile instances by net id.
     pub(super) projectiles: HashMap<u32, super::projectiles::Live>,
+    /// The grenade that goes off at this moment, if one does.
+    pub(super) exploding: Option<u32>,
     /// TimedGrenadePickup._replaceNextFrame with the triggering attacker.
     pub(super) chain: Vec<(u32, crate::damage::Footprint)>,
     /// DoorVariant.UnlockLater: door, due time and DoorLockReason.
@@ -186,6 +205,14 @@ pub(crate) struct Throwables {
     /// SnowballItem.StartCookingTimes and ThrownCooked, by serial.
     pub(super) cooking: HashMap<u16, f64>,
     pub(super) cooked: crate::HashSet<u16>,
+}
+impl Throwables {
+    pub(super) fn renumber(&mut self, old: u32, new: u32) {
+        if let Some(live) = self.projectiles.remove(&old) {
+            self.projectiles.insert(new, live);
+        }
+        self.chain.iter_mut().filter(|c| c.0 == old).for_each(|c| c.0 = new);
+    }
 }
 
 /// ThrowableNetworkHandler.GetLimitedVelocity.
@@ -253,7 +280,7 @@ impl World {
     fn throw_audio(&self, srv: &mut Server, serial: u16, kind: u8) {
         self.animation_cue(Cue::Throw(serial, kind));
         let mut w = NetworkWriter::with_capacity(5);
-        w.write_u16(message_id(AUDIO));
+        w.write_u16(const { message_id(AUDIO) });
         w.write_u16(serial);
         w.write_u8(kind);
         self.send_authenticated(srv, &w);
@@ -365,13 +392,18 @@ impl World {
         };
         let (player, item) = (Player(id), api::Item(msg.serial.into()));
         let full_force = msg.kind == request::FULL;
+        let cooked = data.cooked.filter(|_| self.throws_cooked(self.throw_state(msg.serial).throw));
+        let settings = |full: bool| if full { cooked.unwrap_or(data.full) } else { data.weak };
+        let shown = settings(full_force);
+        self.lab_extra(&(shown.velocity, shown.upwards, shown.torque));
         let Some(asked) = ask!(self, srv, PlayerThrowingProjectile { player, item, kind, full_force }) else {
             self.deny_throw(srv, id, msg.serial);
             return;
         };
         let full = asked.full_force;
-        let cooked = data.cooked.filter(|_| self.throws_cooked(self.throw_state(msg.serial).throw));
-        let settings = if full { cooked.unwrap_or(data.full) } else { data.weak };
+        let chosen = settings(full);
+        let (force, upwards, torque): (f32, f32, [f32; 3]) = self.lab_answer().unwrap_or((chosen.velocity, chosen.upwards, chosen.torque));
+        let (force, upwards, torque) = (crate::plugins::finite(force), crate::plugins::finite(upwards), crate::plugins::point(torque.into()));
         let velocity = limited(finite(msg.velocity).unwrap_or_else(Vector::zeros));
         let thrown = self.server_throw(
             srv,
@@ -379,9 +411,9 @@ impl World {
             msg.serial,
             kind,
             (start, rotation),
-            settings.velocity,
-            settings.upwards,
-            Vector::from(settings.torque),
+            force,
+            upwards,
+            Vector::from(torque),
             velocity,
         );
         let Some(net) = thrown else {
@@ -389,6 +421,7 @@ impl World {
             return;
         };
         self.throw_audio(srv, msg.serial, if full { request::FULL } else { request::WEAK });
+        self.lab_extra(&(force, upwards, torque));
         tell!(self, srv, PlayerThrewProjectile { player, pickup: Pickup(net), kind, full_force: full });
     }
 
@@ -445,6 +478,7 @@ impl World {
         self.projectile_thrown(srv, net, owner);
         let text = format!("{} threw {kind:?}.", self.logged_name(id));
         self.log(crate::server_logs::Module::Throwable, crate::server_logs::Type::GameEvent, &text);
+        self.patches_see(srv, crate::plugins::Point::Thrown, &(id, serial, net));
         Some(net)
     }
 
@@ -563,7 +597,7 @@ impl World {
     fn deny_throw(&self, srv: &mut Server, id: u32, serial: u16) {
         if let Some(session) = self.sessions.get(&id) {
             let mut w = NetworkWriter::with_capacity(4);
-            w.write_u16(message_id(CANCELLATION));
+            w.write_u16(const { message_id(CANCELLATION) });
             w.write_u16(serial);
             srv.send_bytes(session.conn, w.as_slice(), RELIABLE);
         }

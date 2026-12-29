@@ -1,0 +1,18 @@
+[package]
+name = "swarm"
+version = "1.0.0"
+edition = "2021"
+license = "CC-BY-NC-SA-4.0"
+publish = false
+
+# On its own, so that building the server does not build this.
+[workspace]
+
+[dependencies]
+libc = "0.2"
+sl-mirror = { path = "../../../crates/sl-mirror" }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"

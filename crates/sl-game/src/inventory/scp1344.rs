@@ -3,7 +3,7 @@
 use crate::{HashMap, HashSet};
 use super::effects::index::*;
 use super::{ItemType, World};
-use crate::roles::is_enemy;
+use crate::{plugins::Point, roles::is_enemy};
 use sl_core::{Server, RELIABLE};
 use sl_mirror::{message_id, NetworkWriter};
 
@@ -84,7 +84,7 @@ pub(crate) struct Scp1344 {
 
 fn message(serial: u16, status: u8) -> NetworkWriter {
     let mut w = NetworkWriter::with_capacity(5);
-    w.write_u16(message_id(STATUS));
+    w.write_u16(const { message_id(STATUS) });
     w.write_u16(serial);
     w.write_u8(status);
     w
@@ -95,6 +95,10 @@ impl World {
         self.inventory.scp1344.items.get(&serial).copied()
     }
 
+    /// The state it had when it was taken off or dropped last.
+    pub(super) fn scp1344_was(&self, serial: u16) -> Option<u8> {
+        self.inventory.scp1344.removed.filter(|r| r.0 == serial).map(|r| r.1)
+    }
     pub(super) fn scp1344_status(&self, serial: u16) -> Option<u8> {
         self.scp1344(serial).map(|i| i.status)
     }
@@ -117,7 +121,7 @@ impl World {
     }
 
     /// Scp1344Item.ServerSetStatus.
-    fn set_scp1344(&mut self, srv: &mut Server, serial: u16, status: u8) {
+    pub(super) fn set_scp1344(&mut self, srv: &mut Server, serial: u16, status: u8) {
         let Some(owner) = self.scp1344(serial).map(|i| i.owner) else {
             return;
         };
@@ -254,7 +258,10 @@ impl World {
     }
 
     /// Scp1344Item.ActivateFinalEffects.
-    fn scp1344_final_effects(&mut self, id: u32) {
+    fn scp1344_final_effects(&mut self, srv: &mut Server, id: u32, serial: u16) {
+        self.between_patches(srv, Point::Goggles, &(id, serial), move |world, _| world.scp1344_tears_eyes(id));
+    }
+    fn scp1344_tears_eyes(&mut self, id: u32) {
         self.set_blindness(id, LOCKED_BLINDNESS);
         self.set_effect_intensity(id, SCP1344, 0);
         if self.effect(id, SEVERED_EYES) == 0 {
@@ -283,7 +290,7 @@ impl World {
                 _ => continue,
             };
             if matches!(status, ACTIVE | STABBING | DEACTIVATING) {
-                self.scp1344_final_effects(id);
+                self.scp1344_final_effects(srv, id, serial);
             }
         }
     }
@@ -367,8 +374,9 @@ impl World {
             self.set_blindness(owner, saved);
             return;
         }
-        self.scp1344_final_effects(owner);
-        if self.server_drop_item_base(srv, owner, serial).is_none() {
+        self.scp1344_final_effects(srv, owner, serial);
+        let net = self.server_drop_item_base(srv, owner, serial);
+        if self.dropped_for_patches(srv, owner, serial, net).is_none() {
             self.server_remove_item(srv, owner, serial);
         }
     }
@@ -443,7 +451,7 @@ impl World {
 
     /// Scp1344Detected.ValidateObserver.
     fn scp1344_valid_observer(&self, observer: u32, target: u32) -> bool {
-        let team = |id| self.current_role(id).map(|r| r.role.team());
+        let team = |id| self.team_of(id);
         let (Some(a), Some(b)) = (team(observer), team(target)) else {
             return false;
         };
@@ -551,6 +559,8 @@ impl World {
             if !known && self.scp1344_valid_observer(owner, target) {
                 self.inventory.scp1344.seen_by.entry(target).or_default().push(owner);
                 self.scp1344_detected_status(target);
+                let (player, target) = (sl_plugin::api::Player(owner), sl_plugin::api::Player(target));
+                lab_tell!(self, srv, GogglesDetected { player, target });
             }
         }
         // Scp1344Detected.OnEffectUpdate.

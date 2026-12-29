@@ -15,7 +15,7 @@ fn payload_wire_format_matches_write_self() {
     let p = Payload::text("HELLO", true, true);
     let w = p.message();
     let mut r = NetworkReader::new(w.as_slice());
-    assert_eq!(r.read_u16().unwrap(), message_id(MESSAGE));
+    assert_eq!(r.read_u16().unwrap(), const { message_id(MESSAGE) });
     assert_eq!(r.read_string().unwrap(), Some("HELLO"));
     assert_eq!(r.read_u8().unwrap(), 1 + 127);
 
@@ -124,6 +124,31 @@ async fn scp_terminations_merge_while_waiting() {
     let Subtitles::FromTranslation(parts) = &current.payload.subtitles else { panic!() };
     assert_eq!(parts.len(), 3);
     assert_eq!(parts[2].kind, subtitle::TERMINATED_BY_WARHEAD);
+}
+
+#[tokio::test]
+async fn labapi_words_the_end_of_an_scp() {
+    use crate::plugins::{more::*, tests::LabSpy};
+    let mut l = Lobby::new(1, Default::default()).await;
+    let id = l.players[0];
+    l.set_role(id, Role::Scp173);
+    let spy = LabSpy::new(&mut l);
+    let warhead = DamageHandler::new(Kind::Warhead, -1., Footprint::default());
+    spy.on(|e: &mut TerminationQueuing| e.allowed = false);
+    l.world.cassie_scp_termination(&mut l.server, id, &warhead);
+    assert!(l.world.cassie.queue.is_empty());
+    let asked = spy.took::<TerminationQueuing>().remove(0);
+    assert_eq!(asked.text, "SUCCESSFULLY TERMINATED BY ALPHA WARHEAD");
+    assert_eq!(asked.parts, [(subtitle::TERMINATED_BY_WARHEAD, vec![])]);
+    spy.on(|e: &mut TerminationQueuing| {
+        e.text = "GONE".into();
+        e.parts = vec![(3, vec![Some("x".into()), None])];
+    });
+    l.world.cassie_scp_termination(&mut l.server, id, &warhead);
+    let Variant::Termination(t) = &l.world.cassie.queue[0].variant else { panic!() };
+    assert_eq!((t.tts.as_str(), &t.subtitles[..]), ("GONE", &[Part { kind: 3, data: vec![Some("x".into()), None] }][..]));
+    l.world.run_plugin_jobs(&mut l.server);
+    assert_eq!(spy.took::<TerminationQueued>()[0].text, "GONE");
 }
 
 #[tokio::test]

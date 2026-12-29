@@ -9,12 +9,14 @@ pub mod connection;
 pub mod disconnect;
 pub mod ema;
 pub mod identity;
+pub mod ids;
 pub mod server;
 
 pub use connection::Connection;
 pub use ema::ExponentialMovingAverage;
 pub use identity::{ComponentMeta, Identity, Visibility};
-pub use server::{App, EntityStore, Server, ServerConfig};
+pub use ids::IdMap;
+pub use server::{Examined, App, EntityStore, Life, Server, ServerConfig};
 
 /// Mirror connection id (`peer.Id + 1`; 0 is the reserved host connection).
 pub type ConnId = i32;

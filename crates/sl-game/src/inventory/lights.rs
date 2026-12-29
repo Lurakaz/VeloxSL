@@ -10,14 +10,14 @@ const MESSAGE: &str = "InventorySystem.Items.ToggleableLights.FlashlightNetworkH
 #[derive(Default)]
 pub(crate) struct Lights {
     /// Held items without IsEmittingLight.
-    off: HashSet<u16>,
+    pub(super) off: HashSet<u16>,
     /// AlreadyRequestedFirstimeSync.
     asked: HashSet<u32>,
 }
 
 fn message(serial: u16, on: bool) -> NetworkWriter {
     let mut w = NetworkWriter::with_capacity(5);
-    w.write_u16(message_id(MESSAGE));
+    w.write_u16(const { message_id(MESSAGE) });
     w.write_u16(serial);
     w.write_bool(on);
     w
@@ -82,6 +82,15 @@ impl World {
                 tell!(self, srv, PlayerToggledLight { player, item, enabled: on });
             }
         }
+    }
+    /// ToggleableLightItemBase.IsEmittingLight, set by a plugin.
+    pub(super) fn switch_light(&mut self, srv: &mut Server, serial: u16, on: bool) {
+        if on {
+            self.inventory.lights.off.remove(&serial);
+        } else {
+            self.inventory.lights.off.insert(serial);
+        }
+        self.send_light_status(srv, serial, on);
     }
     /// The hub object with its net id is destroyed.
     pub(crate) fn lights_left(&mut self, id: u32) {

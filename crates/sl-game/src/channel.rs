@@ -69,10 +69,16 @@ impl Channel {
             body.extend(encrypted);
         }
         let mut w = NetworkWriter::new();
-        w.write_u16(message_id(ENVELOPE));
+        w.write_u16(const { message_id(ENVELOPE) });
         w.write_bool(self.key.is_some());
         w.write_array(Some(&body)).unwrap();
         w
+    }
+    /// Sends something a plugin wrote. Only the console works without a key.
+    pub fn pass_on(&mut self, srv: &mut Server, c: ConnId, kind: u8, data: &[u8]) {
+        if kind == 1 || kind < 3 && self.key.is_some() {
+            srv.send_bytes(c, self.packet(kind, data).as_slice(), RELIABLE);
+        }
     }
     pub fn console(&mut self, srv: &mut Server, c: ConnId, text: &str) {
         srv.send_bytes(c, self.packet(1, text.as_bytes()).as_slice(), RELIABLE);

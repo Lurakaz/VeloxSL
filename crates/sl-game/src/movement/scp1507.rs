@@ -5,7 +5,7 @@ use crate::{
     damage::{DamageHandler, Kind},
     inventory::effects::index::CONCUSSED,
     layout::{doors, geometry::{ATTACK, INTERACTABLE}},
-    roles::{is_enemy, PlayerRoleManager, RoleChangeReason, RoleTypeId as Role, SpawnPoint, Team},
+    roles::{PlayerRoleManager, RoleChangeReason, RoleTypeId as Role, SpawnPoint, Team},
     stats::StatId,
     subroutines::{AbilityCooldown, Recipients, TolerantAbilityCooldown},
     templates::evaluate,
@@ -302,7 +302,7 @@ impl World {
         };
         let mut best = None;
         for other in self.hub_ids() {
-            if other == id || !self.current_role(other).is_some_and(|r| is_enemy(role.team(), r.role.team())) {
+            if other == id || !self.enemy_of(role.team(), other) {
                 continue;
             }
             let Some(score) = attack.score(self, srv, other, DETECTION_OFFSET, DETECTION_RADIUS) else {
@@ -377,7 +377,7 @@ impl World {
         };
         f.vocalize.trigger(now, VOCALIZE_COOLDOWN);
         for other in self.hub_ids() {
-            let enemy = self.current_role(other).is_some_and(|r| is_enemy(role.team(), r.role.team()));
+            let enemy = self.enemy_of(role.team(), other);
             let near = srv
                 .identity(other)
                 .is_some_and(|i| (Vector::from(i.position) - at).norm_squared() <= CONCUSSION_RANGE_SQR);
@@ -443,6 +443,7 @@ mod tests {
 
     async fn flock(roles: &[Role]) -> Lobby {
         let mut l = Lobby::new(roles.len(), Default::default()).await;
+        l.world.holiday = crate::Holiday::Christmas;
         for (i, &role) in roles.iter().enumerate() {
             let id = l.players[i];
             l.set_role(id, role);

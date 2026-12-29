@@ -343,8 +343,19 @@ impl World {
         self.sized_hitmarker(srv, id, 1., audio);
     }
 
-    /// Hitmarker.CheckHitmarkerPerms: IHitmarkerPreventer effects, then roles.
-    pub(crate) fn hitmarker_allowed(&self, h: &crate::damage::DamageHandler, victim: u32) -> bool {
+    /// Hitmarker.CheckHitmarkerPerms.
+    pub(crate) fn hitmarker_allowed(&mut self, srv: &mut Server, h: &crate::damage::DamageHandler, victim: u32) -> bool {
+        let result = self.shows_hitmarker(h, victim);
+        if self.wants::<crate::plugins::more::HitmarkerChecked>() {
+            if let Some(player) = h.attacker.hub.map(Player) {
+                let damage = self.show_damage(h);
+                self.emit(srv, &mut crate::plugins::more::HitmarkerChecked { player, victim: Player(victim), damage, result });
+            }
+        }
+        result
+    }
+    /// IHitmarkerPreventer effects, then roles.
+    fn shows_hitmarker(&self, h: &crate::damage::DamageHandler, victim: u32) -> bool {
         use crate::roles::RoleTypeId as Role;
         if self.effect(victim, super::MovementEffect::Invisible as usize) != 0 {
             return false;
@@ -356,7 +367,7 @@ impl World {
         !matches!(role, Role::Scp3114 | Role::Scp953)
             || (role == Role::Scp953 && !self.fox_disguised(victim))
             || self.auth.config.friendly_fire
-            || crate::roles::is_enemy(h.attacker.role.team(), disguise.team())
+            || crate::roles::is_enemy(h.attacker.team(), disguise.team())
     }
 
     pub(crate) fn sized_hitmarker(&mut self, srv: &mut Server, id: u32, size: f32, audio: bool) {
@@ -365,12 +376,14 @@ impl World {
 
     /// Hitmarker.SendHitmarkerDirectly with its HitmarkerType.
     pub(crate) fn typed_hitmarker(&mut self, srv: &mut Server, id: u32, size: f32, audio: bool, kind: i32) {
+        self.lab_extra(&(audio, kind));
         let Some(asked) = ask!(self, srv, HitmarkerSending { player: Player(id), size: size.clamp(0., 2.55) }) else {
             return;
         };
+        let (id, audio, kind): (u32, bool, i32) = self.lab_answer().unwrap_or((id, audio, kind));
         let size = asked.size;
         let mut w = NetworkWriter::new();
-        w.write_u16(message_id("Hitmarker+HitmarkerMessage"));
+        w.write_u16(const { message_id("Hitmarker+HitmarkerMessage") });
         w.write_u8((size.clamp(0., 2.55) / 2.55 * 255.).round_ties_even() as u8);
         w.write_bool(audio);
         w.write_i32(kind);
@@ -379,6 +392,7 @@ impl World {
                 srv.send_bytes(session.conn, w.as_slice(), RELIABLE);
             }
         }
+        self.lab_extra(&(audio, kind));
         tell!(self, srv, HitmarkerSent { player: Player(id), size });
     }
 }
@@ -535,7 +549,8 @@ impl World {
             left -= 1;
             let other = self.read_hub(r).ok()?;
             let pos = self.read_position(r)?;
-            if let Some(other) = other {
+            // A client names everybody once. Others could keep the server busy with a single message.
+            if let Some(other) = other.filter(|other| !claims.contains_key(other)) {
                 reported = reported.or(Some(other));
                 if let Some(pose) = self.backtracked_position(srv, other, pos, 0.4, 0., true) {
                     claims.insert(other, Vector::from(pose));
@@ -625,9 +640,15 @@ impl Melee {
         offset: f32,
         size: f32,
     ) -> Option<(f32, f32)> {
-        let boxes = world.hitboxes(other, self.center(srv, other)?)?;
+        let (center, sphere) = (self.center(srv, other)?, self.camera + self.rotation * Vector::z() * offset);
+        // Most others are somewhere else, and to pose them takes far longer than this.
+        let reach = world.hitbox_reach(other, world.movement.motors.get(&other)?.scale) + size;
+        if (center - sphere).norm_squared() > reach * reach {
+            return None;
+        }
+        let boxes = world.hitboxes(other, center)?;
         let detected = boxes
-            .overlap_sphere(self.camera + self.rotation * Vector::z() * offset, size)
+            .overlap_sphere(sphere, size)
             .into_iter()
             .any(|i| {
                 !world.layout.scene.obstructed(

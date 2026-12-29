@@ -378,7 +378,7 @@ Restrict macro
 /**
 Noalias macro
 */
-#if PX_MICROSOFT_FAMILY
+#if PX_MICROSOFT_FAMILY && !defined(__MINGW32__)	// veloxsl: MinGW knows neither this nor the way to align things below
 #define PX_NOALIAS __declspec(noalias)
 #else
 #define PX_NOALIAS
@@ -396,7 +396,7 @@ This declaration style is parsed correctly by Visual Assist.
 
 */
 #ifndef PX_ALIGN
-#if PX_MICROSOFT_FAMILY
+#if PX_MICROSOFT_FAMILY && !defined(__MINGW32__)	// veloxsl
 #define PX_ALIGN(alignment, decl) __declspec(align(alignment)) decl
 #define PX_ALIGN_PREFIX(alignment) __declspec(align(alignment))
 #define PX_ALIGN_SUFFIX(alignment)

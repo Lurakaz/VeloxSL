@@ -365,6 +365,15 @@ async fn scp127_comments_on_ranks_waves_and_terminations() {
     spoken(&mut r);
     r.l.world.scp127_exp(&mut r.l.server, r.a, r.serial, 1000.);
     assert_eq!(spoken(&mut r)[0].0, lines.trigger("Scp127OnRankupVoiceTrigger"));
+    // Plugins of LabAPI choose another line, or none.
+    let spy = crate::plugins::tests::LabSpy::new(&mut r.l);
+    spy.on(|e: &mut crate::plugins::more::GunTalking| e.line = 7);
+    r.l.world.scp127_wave_announced(&mut r.l.server, crate::roles::Faction::FoundationStaff);
+    assert_eq!(spoken(&mut r)[0].1, 7);
+    spy.on(|e: &mut crate::plugins::more::GunTalking| e.allowed = false);
+    r.l.world.scp127_wave_announced(&mut r.l.server, crate::roles::Faction::FoundationStaff);
+    assert!(spoken(&mut r).is_empty());
+    spy.on(|_: &mut crate::plugins::more::GunTalking| {});
     for faction in [crate::roles::Faction::FoundationStaff, crate::roles::Faction::FoundationEnemy] {
         r.l.world.scp127_wave_announced(&mut r.l.server, faction);
         assert_eq!(spoken(&mut r)[0].0, lines.trigger("Scp127SpawnWaveVoiceTrigger"));

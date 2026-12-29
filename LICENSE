@@ -6,6 +6,9 @@ https://creativecommons.org/licenses/by-nc-sa/4.0/
 This covers the original work in this repository, except crates/sl-plugin and
 plugins/example. Those two folders have a LICENSE file of their own.
 
+VeloxSL is a modified version of that work: rust-sl 1.6.0 with the changes in
+docs/CHANGES.md, which are Copyright (c) 2026 Lunar, under the same license.
+
 The data and code that come from SCP: Secret Laboratory keep their own terms:
 see "License" in README.md.
 

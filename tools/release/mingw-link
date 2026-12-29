@@ -1,0 +1,4 @@
+#!/bin/bash
+# Everything but the libraries of Windows goes into the program. With a profile, the same inline function of PhysX is in a section for
+# hot code in one file and in one for cold code in the next. The linker does not see that they are the same, and takes the first.
+exec x86_64-w64-mingw32-g++-posix "$@" -static -static-libgcc -static-libstdc++ -Wl,--allow-multiple-definition

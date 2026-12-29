@@ -31,6 +31,17 @@ pub fn application_data() -> PathBuf {
         .unwrap_or_default()
 }
 
+/// Where LabAPI keeps its plugins (`PathManager`). It knows nothing about `-appdatapath`, and with
+/// `gamedir_for_configs` it makes the game's folder once more inside `AppData`.
+pub fn lab_api_folder() -> PathBuf {
+    let inside = fs::read("hoster_policy.txt").is_ok_and(|text| {
+        let text = String::from_utf8_lossy(&text).to_ascii_lowercase();
+        text.lines().any(|line| line.contains("gamedir_for_configs: true"))
+    });
+    let data = if inside { "AppData".into() } else { application_data() };
+    data.join("SCP Secret Laboratory").join("LabAPI")
+}
+
 #[derive(Clone, Debug)]
 pub struct ConfigPaths {
     pub port: u16,

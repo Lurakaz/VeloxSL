@@ -28,7 +28,7 @@ impl World {
             }
         }
     }
-    pub(crate) fn shatter_camera(&mut self, srv: &mut Server, room: usize) {
+    pub(crate) fn shatter_camera(&mut self, srv: &mut Server, room: usize, lamp: u32) {
         let now = srv.local_time();
         for owner in self.computers.keys().copied().collect::<Vec<_>>() {
             let pc = &self.computers[&owner];
@@ -42,13 +42,16 @@ impl World {
             {
                 continue;
             }
-            let seconds = if pc.lost(now) { 0. } else { 10. };
+            let lost = pc.lost(now);
+            let seconds = if lost { 0. } else { 10. };
             let player = Player(owner);
+            self.lab_extra(&(lamp, lost));
             let Some(asked) = ask!(self, srv, Scp079LosingSignal { player, seconds }) else {
                 continue;
             };
             let seconds = crate::plugins::finite(asked.seconds).max(0.);
             self.cut_signal(srv, owner, seconds);
+            self.lab_extra(&(lamp, true));
             tell!(self, srv, Scp079LostSignal { player, seconds });
         }
     }
@@ -119,6 +122,11 @@ impl World {
         if locked.is_some_and(|(i, _)| {
             allowed!(self, srv, Scp079UnlockingDoor { player: Player(id), door: Door(i as u32) })
         }) {
+            // A plugin can name another door.
+            let other = self.lab_answer().map(|i: u32| i as usize).filter(|&i| i < self.doors.len());
+            if let (Some(other), Some((i, _))) = (other, self.computers.get_mut(&id).and_then(|pc| pc.locked.as_mut())) {
+                *i = other;
+            }
             self.release_lock(srv, id);
         }
     }
@@ -150,16 +158,16 @@ impl World {
         if pc.lockdown.is_empty() {
             return;
         }
-        if now >= pc.next_lockdown - 10. {
-            let room = Room(pc.lockdown_room as u32);
-            for i in std::mem::take(&mut pc.lockdown) {
+        let room = Room(pc.lockdown_room as u32);
+        if now >= pc.next_lockdown - 10. && lab_ask!(self, srv, LockdownEnding { player: Player(id), room }).is_some() {
+            for i in std::mem::take(&mut self.computers.get_mut(&id).unwrap().lockdown) {
                 self.door_change_lock(i, lock::LOCKDOWN_079, false)
             }
             self.send_lockdown(srv, id);
             tell!(self, srv, Scp079UnlockedRoom { player: Player(id), room });
             return;
         }
-        for i in pc.lockdown.clone() {
+        for i in self.computers[&id].lockdown.clone() {
             let door = &self.doors.list[i];
             if door.vars.locks & lock::LOCKDOWN_079 == 0
                 && (!door.vars.target || self.doors.exact(i) >= 0.7)
@@ -208,6 +216,8 @@ impl World {
                 if !allowed!(self, srv, Scp079UsingTesla { player, tesla }) {
                     return;
                 }
+                let i = self.lab_answer().map(|i: u32| i as usize).filter(|&i| i < self.teslas.gates.len()).unwrap_or(i);
+                let tesla = Tesla(i as u32);
                 let pc = self.computers.get_mut(&id).unwrap();
                 pc.aux -= 40.;
                 pc.next_tesla = now + 5.;
@@ -244,6 +254,8 @@ impl World {
                         })
                         .collect();
                     locked = !doors.is_empty() && allowed!(self, srv, Scp079LockingRoom { player, room });
+                    let other = self.lab_answer().map(|room: u32| room as usize).filter(|_| locked);
+                    let doors = other.map_or(doors, |room| (0..self.doors.len()).filter(|&i| self.doors.list[i].rooms.contains(&room)).collect());
                     if locked {
                         let pc = self.computers.get_mut(&id).unwrap();
                         pc.aux -= 120.;
@@ -282,8 +294,11 @@ impl World {
                     {
                         return;
                     }
+                    // A plugin can name another door.
+                    let i = self.lab_answer().map(|i: u32| i as usize).filter(|&i| i < self.doors.len()).unwrap_or(i);
+                    let open = self.doors.list[i].vars.target;
                     let pc = self.computers.get_mut(&id).unwrap();
-                    pc.aux -= cost;
+                    pc.aux = (pc.aux - if open { 10. } else { pc.closed_cost() }).max(0.);
                     pc.locked = Some((i, now));
                     self.door_change_lock(i, lock::REGULAR_079, true);
                     self.send_lock(srv, id);

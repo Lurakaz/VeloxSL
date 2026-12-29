@@ -11,8 +11,8 @@ server compiles that to machine code when it loads it. So one `.wasm` file runs 
 Linux, the server needs no .NET, and a plugin that crashes or hangs is stopped without taking the
 server with it.
 
-It is not a way to load LabAPI or EXILED plugins. They use Unity and the code of the official
-server, which are not there. The API is another one, but [a similar one](#coming-from-exiled-or-labapi).
+It is not a way to load plugins made for LabAPI: VeloxSL runs those as they are, see
+[LABAPI.md](LABAPI.md). The API is another one, but [a similar one](#coming-from-exiled-or-labapi).
 
 [PLUGINS.md](PLUGINS.md) tells where plugins, settings and permissions are.
 

@@ -2,14 +2,14 @@
 //! registry, WriteDamageHandler and death screen serialization, and
 //! StandardDamageHandler/AttackerDamageHandler.ApplyDamage over PlayerStats.
 use crate::{
-    roles::{is_enemy, RoleTypeId as Role, SpawnPoint},
+    roles::{is_enemy, RoleTypeId as Role, SpawnPoint, Team},
     state::PlayerId,
     stats::{admin, StatId},
     templates::{template, DamageSettings},
     World,
 };
 use sl_core::Server;
-use sl_mirror::{NetworkWriter, WireWrite};
+use sl_mirror::{NetworkReader, NetworkWriter, WireWrite};
 use sl_plugin::{api::Player, events::{Damage, PlayerHurting}, types::DamageKind};
 
 /// DeathTranslations: id and LogLabel. The client localizes the rest by id.
@@ -77,6 +77,8 @@ pub struct Footprint {
     pub role: Role,
     pub unit: u8,
     pub nickname: Option<String>,
+    /// The team plugins took him for, if that was another one than that of his role.
+    pub disguise: Option<Team>,
 }
 impl Default for Footprint {
     /// `default(Footprint)`: unset, RoleTypeId 0 and a null nickname.
@@ -89,10 +91,14 @@ impl Default for Footprint {
             role: Role::Scp173,
             unit: 0,
             nickname: None,
+            disguise: None,
         }
     }
 }
 impl Footprint {
+    pub fn team(&self) -> Team {
+        self.disguise.unwrap_or(self.role.team())
+    }
     /// `new Footprint(null)`.
     pub fn null() -> Self {
         Self {
@@ -204,6 +210,16 @@ pub enum Kind {
     },
 }
 impl Kind {
+    /// What the game's own objects know about it without telling anybody.
+    pub(crate) fn hidden(&self) -> (u8, [f32; 3]) {
+        match self {
+            Self::Explosion { kind, force } => (*kind, *force),
+            Self::Scp096(attack) => (*attack as u8, [0.; 3]),
+            Self::Scp018 { ball_velocity: way } | Self::Jailbird { direction: way } | Self::Snowball { direction: way } | Self::Scp1509 { direction: way } => (0, *way),
+            Self::Firearm(f) | Self::CustomReasonFirearm { firearm: f, .. } => (0, [f.penetration, 0., 0.]),
+            _ => (0, [0.; 3]),
+        }
+    }
     fn firearm(&self) -> Option<&Firearm> {
         match self {
             Self::Firearm(f) | Self::CustomReasonFirearm { firearm: f, .. } => Some(f),
@@ -356,7 +372,7 @@ impl World {
                 Footprint::default(),
             );
         }
-        let vest = self.body_armor(victim).map_or(0, |a| a.vest);
+        let vest = self.armor_protection(victim).map_or(0, |[_, vest]| vest);
         DamageHandler::new(
             Kind::Explosion { kind, force },
             armored_damage(vest, damage, penetration),
@@ -582,6 +598,59 @@ impl DamageHandler {
         }
     }
 
+    /// DamageHandlerReaderWriter.ReadDamageHandler, for the damage LabAPI plugins make. What it does not hold comes apart from it.
+    pub(crate) fn read(r: &mut NetworkReader<'_>, damage: f32, hitbox: Hitbox, attacker: Footprint, penetration: f32, (what, force): (u8, [f32; 3])) -> sl_mirror::Result<Option<Self>> {
+        let id = r.read_u8()?;
+        let velocity = [r.read_i16()?, r.read_i16()?, r.read_i16()?].map(|v| f32::from(v) / 100.);
+        if !matches!(id, 2 | 3 | 8 | 16 | 19 | 24) {
+            PlayerId::read(r)?;
+        }
+        let firearm = |r: &mut NetworkReader<'_>| -> sl_mirror::Result<(Firearm, u8)> {
+            let (weapon, ammo, hitbox) = (r.read_i8()?, r.read_i8()?, r.read_u8()?);
+            let (direction_x, direction_z) = (r.read_i8()?, r.read_i8()?);
+            Ok((Firearm { penetration, use_human_hitboxes: true, weapon, ammo, direction_x, direction_z }, hitbox))
+        };
+        let translation = |id| translations::by_id(id).unwrap_or(translations::UNKNOWN);
+        let kind = match id {
+            0 => Kind::Recontainment,
+            1 => Kind::Firearm(firearm(r)?.0),
+            2 => Kind::Warhead,
+            3 => Kind::Universal(translation(r.read_u8()?)),
+            4 => Kind::Scp(translation(r.read_u8()?)),
+            5 => Kind::Scp096(match what {
+                0 => Scp096Attack::GateKill,
+                1 => Scp096Attack::SlapLeft,
+                2 => Scp096Attack::SlapRight,
+                _ => Scp096Attack::Charge,
+            }),
+            6 => {
+                r.read_u8()?;
+                Kind::Scp049(r.read_u8()?)
+            }
+            7 => Kind::MicroHid { mode: r.read_u8()?, prevent_ragdoll: r.read_bool()? },
+            8 => Kind::CustomReason(r.read_string()?.unwrap_or_default().into()),
+            9 => Kind::Explosion { kind: what, force },
+            10 => Kind::Scp018 { ball_velocity: force },
+            11 => Kind::Disruptor { state: r.read_u8()? },
+            12 => Kind::Jailbird { direction: force },
+            15 => Kind::Scp1507,
+            16 => Kind::Scp956 { velocity },
+            17 => Kind::Snowball { direction: force },
+            18 => {
+                let translation = r.read_u8()?;
+                Kind::CustomReasonFirearm { translation, firearm: firearm(r)?.0 }
+            }
+            19 => Kind::Silent,
+            20 => Kind::Scp1509 { direction: force },
+            21 => Kind::GrayCandy,
+            22 => Kind::Marshmallow,
+            24 => Kind::Tesla { reason: r.read_u8()? },
+            // The others carry what only the SCP that causes them knows.
+            _ => return Ok(None),
+        };
+        Ok(Some(Self { hitbox, start_velocity: velocity, ..Self::new(kind, damage, attacker) }))
+    }
+
     /// DamageHandlerBase.WriteDeathScreen and its attacker overrides.
     pub fn write_death_screen(
         &self,
@@ -677,6 +746,7 @@ impl World {
             role: role.role,
             unit: if role.role.is_human() { role.unit } else { 0 },
             nickname: Some(nick.unwrap_or_default()),
+            disguise: self.disguise(id),
         }
     }
     /// ReferenceHub.PlayerId of a hub that has not been destroyed.
@@ -741,12 +811,18 @@ impl World {
             return Some(armor);
         }
         (role.cls == "HumanRole").then(|| {
-            self.body_armor(id).map_or(0, |armor| match hitbox {
-                Hitbox::Headshot => armor.helmet,
-                Hitbox::Body => armor.vest,
+            self.armor_protection(id).map_or(0, |[helmet, vest]| match hitbox {
+                Hitbox::Headshot => helmet,
+                Hitbox::Body => vest,
                 Hitbox::Limb => 0,
             })
         })
+    }
+
+    /// AttackerDamageHandler._ffMultiplier: how much of their damage friends do to each other.
+    pub(crate) fn friendly_fire_multiplier(&self) -> f32 {
+        let config = &self.auth.config;
+        self.plugins.rules.friendly_fire.unwrap_or(if config.friendly_fire { config.friendly_fire_multiplier } else { 0. })
     }
 
     /// Melee armor and firearm hitboxes precede AttackerDamageHandler.
@@ -773,7 +849,7 @@ impl World {
                 100
             };
             h.damage = armored_damage(
-                self.body_armor(id).map_or(0, |a| a.vest),
+                self.armor_protection(id).map_or(0, |[_, vest]| vest),
                 h.damage,
                 penetration,
             );
@@ -800,14 +876,9 @@ impl World {
                 }
                 h.suicide = true;
             } else {
-                let victim = self.current_role(id).map_or(Role::None, |r| r.role);
-                if !is_enemy(h.attacker.role.team(), victim.team()) {
-                    let multiplier = if config.friendly_fire {
-                        config.friendly_fire_multiplier
-                    } else {
-                        0.
-                    };
-                    h.damage *= multiplier;
+                let victim = self.team_of(id).unwrap_or(Role::None.team());
+                if !is_enemy(h.attacker.team(), victim) {
+                    h.damage *= self.friendly_fire_multiplier();
                     h.friendly_fire = true;
                 }
             }
@@ -834,6 +905,7 @@ impl World {
             return Output::Death;
         }
         self.process_damage(srv, id, h);
+        self.patched_damage(srv, id, h);
         if h.damage > 0. && self.anti_scp207_save(srv, id, h) {
             h.damage = 0.;
         }
@@ -1091,9 +1163,12 @@ impl World {
         let mut handler = self.role_process_handler(id, handler);
         let (player, attacker) = (Player(id), handler.source());
         if self.wants::<PlayerHurting>() {
-            let damage = handler.describe();
+            let damage = self.show_damage(&handler);
             let Some(asked) = ask!(self, srv, PlayerHurting { player, attacker, damage }) else { return false };
             handler.damage = crate::plugins::finite(asked.damage.amount);
+            if let Some(other) = self.lab_other_damage() {
+                handler = other;
+            }
         }
         let output = self.apply_damage(srv, id, &mut handler);
         if output == Output::Nothing {
@@ -1130,7 +1205,7 @@ impl World {
                 self.target_attacker(srv, id, attacker);
             }
         }
-        tell!(self, srv, PlayerHurt { player, attacker, damage: handler.describe() });
+        tell!(self, srv, PlayerHurt { player, attacker, damage: self.show_damage(&handler) });
         if output == Output::Death {
             return self.kill_player(srv, id, handler);
         }
@@ -1141,11 +1216,9 @@ impl World {
     fn on_damaged(&mut self, srv: &mut Server, id: u32) {
         self.interrupt_grip(srv, id);
         let now = srv.local_time();
-        let cooldown = self
-            .current_role(id)
-            .and_then(|r| crate::templates::template(r.role, self.holiday))
-            .and_then(|t| t.hume.as_ref())
-            .map(|h| h.cooldown);
+        let cooldown = self.hume_numbers(id).map(|[_, cooldown]| cooldown);
+        // The only IHumeRegenModifier.
+        let cooldown = cooldown.filter(|_| self.effect(id, crate::inventory::effects::index::ANOMALOUS_REGENERATION) == 0);
         self.scp1509_damaged(id, now);
         let stats = self.stats_mut(id);
         stats.hurt_timestamp = now;
@@ -1174,6 +1247,7 @@ mod tests {
             role: Role::NtfSergeant,
             unit: 1,
             nickname: Some("Bob".into()),
+            disguise: None,
         }
     }
 

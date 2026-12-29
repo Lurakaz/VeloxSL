@@ -64,9 +64,7 @@ impl World {
                 ..
             }
         ) && self.sessions.contains_key(&body.hub)
-            && self
-                .current_role(body.hub)
-                .is_some_and(|r| r.role == Role::Spectator)
+            && self.patched_revival(body.hub).unwrap_or_else(|| self.current_role(body.hub).is_some_and(|r| r.role == Role::Spectator))
             && self
                 .movement
                 .resurrections
@@ -170,7 +168,12 @@ impl World {
                 allowed!(self, srv, Scp0492ConsumingCorpse { player, ragdoll })
             };
         // ResurrectError.TargetInvalid and ConsumeError.TargetNotValid.
-        let error = if allowed { error } else if doctor { 5 } else { 3 };
+        let mut error = if allowed { error } else if doctor { 5 } else { 3 };
+        if !doctor && self.wants::<crate::plugins::more::CorpseTrying>() {
+            let mut event = crate::plugins::more::CorpseTrying { player, ragdoll, error };
+            self.emit(srv, &mut event);
+            error = event.error;
+        }
         if error == 0 {
             let m = self.movement.motors.get_mut(&id).unwrap();
             m.corpse = CorpseAction {
@@ -184,6 +187,9 @@ impl World {
             }
         }
         self.send_corpse(srv, id, error);
+        if error == 0 && !doctor {
+            lab_tell!(self, srv, CorpseEating { player, ragdoll });
+        }
     }
 
     pub(in crate::movement) fn tick_corpse(&mut self, srv: &mut Server, id: u32) {
@@ -205,8 +211,9 @@ impl World {
             if doctor && !allowed!(self, srv, Scp049Resurrecting { player, ragdoll, target: Player(hub) }) {
                 // The corpse stays.
             } else if doctor {
+                let other = self.lab_answer().filter(|other| self.sessions.contains_key(other));
                 let body = &self.deaths.ragdolls[&net];
-                let owner = body.hub;
+                let owner = other.unwrap_or(body.hub);
                 let next = if crate::movement::visibility::flamingo(body.role) {
                     Role::ZombieFlamingo
                 } else {
@@ -248,14 +255,18 @@ impl World {
                 srv.destroy(net, self);
                 tell!(self, srv, Scp049Resurrected { player, target: Player(owner) });
             } else {
-                let already_consumed = self
-                    .deaths
-                    .ragdolls
-                    .get_mut(&net)
-                    .is_some_and(|r| std::mem::replace(&mut r.consumed, true));
-                if !already_consumed {
-                    self.stats_mut(id).heal(100.);
-                    tell!(self, srv, Scp0492ConsumedCorpse { player, ragdoll });
+                let asked = lab_ask!(self, srv, CorpseFinishing { player, ragdoll, heal: 100., add: true, again: false });
+                if let Some(asked) = asked {
+                    let body = self.deaths.ragdolls.get_mut(&net);
+                    let consumed = body.is_some_and(|r| {
+                        let before = r.consumed;
+                        r.consumed |= asked.add;
+                        before
+                    });
+                    if !consumed || asked.again {
+                        self.stats_mut(id).heal(crate::plugins::finite(asked.heal));
+                        tell!(self, srv, Scp0492ConsumedCorpse { player, ragdoll });
+                    }
                 }
             }
         }

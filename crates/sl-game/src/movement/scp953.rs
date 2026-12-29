@@ -5,7 +5,7 @@ use crate::{
     damage::{translations, DamageHandler, Footprint, Kind, KILL},
     inventory::effects::index::{CONCUSSED, FLASHED, HEXED},
     layout::geometry::{self, ATTACK, VISION},
-    roles::{is_enemy, PlayerRoleManager, RoleTypeId as Role, Team, MANAGER},
+    roles::{PlayerRoleManager, RoleTypeId as Role, Team, MANAGER},
     stats::StatId,
     subroutines::{AbilityCooldown, Recipients, TolerantAbilityCooldown},
 };
@@ -506,6 +506,10 @@ impl World {
     pub(crate) fn fox_disguised(&self, id: u32) -> bool {
         self.movement.foxes.get(&id).is_some_and(Fox::fully_disguised)
     }
+    /// The index of its form in Scp953DisguiseRegistry.All, and the seconds until it has it.
+    pub(crate) fn fox_form(&self, id: u32) -> (usize, f32) {
+        self.movement.foxes.get(&id).map_or((REVEAL, 0.), |f| (f.form, f.transition.max(0.)))
+    }
     /// Scp953Role.FullyRevealed.
     pub(crate) fn fox_revealed(&self, id: u32) -> bool {
         self.movement.foxes.get(&id).is_none_or(Fox::fully_revealed)
@@ -921,7 +925,7 @@ impl World {
             .filter(|&hub| {
                 hub != id
                     && self.movement.active(hub)
-                    && self.current_role(hub).is_some_and(|r| is_enemy(Team::Scps, r.role.team()))
+                    && self.enemy_of(Team::Scps, hub)
             })
             .filter_map(|hub| srv.identity(hub).map(|i| (hub, i.position)))
             .filter(|(_, p)| (Vector::from(*p) - at).norm_squared() <= range_sqr)
@@ -964,7 +968,7 @@ impl World {
         };
         let mut best = None;
         for other in self.hub_ids() {
-            if other == id || !self.current_role(other).is_some_and(|r| is_enemy(Team::Scps, r.role.team())) {
+            if other == id || !self.enemy_of(Team::Scps, other) {
                 continue;
             }
             let Some(score) = attack.score(self, srv, other, offset, radius) else {
@@ -1090,7 +1094,7 @@ impl World {
             return false;
         };
         let Some(target) = target.filter(|&t| {
-            self.current_role(t).is_some_and(|r| is_enemy(Team::Scps, r.role.team()))
+            self.enemy_of(Team::Scps, t)
         }) else {
             return false;
         };
@@ -1275,7 +1279,7 @@ impl World {
         self.movement.den.simulators.push(Simulator { attacker, victim, serial, fate: 0, ragdoll: 0, footprint, physics: Some(Default::default()) });
         self.set_fate(srv, self.movement.den.simulators.len() - 1, fate::DRAGGED_ALIVE);
         let mut w = NetworkWriter::new();
-        w.write_u16(message_id(SPAWN_MESSAGE));
+        w.write_u16(const { message_id(SPAWN_MESSAGE) });
         w.write_u32(attacker);
         w.write_u32(victim);
         w.write_u16(serial);
@@ -1289,7 +1293,7 @@ impl World {
         }
         sim.fate = fate;
         let mut w = NetworkWriter::new();
-        w.write_u16(message_id(FATE_MESSAGE));
+        w.write_u16(const { message_id(FATE_MESSAGE) });
         w.write_u16(sim.serial);
         w.write_u8(fate);
         if fate >= fate::DRAGGED_DEAD {
@@ -1378,7 +1382,7 @@ impl World {
     pub(crate) fn sync_simulators(&self, srv: &mut Server, conn: ConnId) {
         let sims = &self.movement.den.simulators;
         let mut w = NetworkWriter::new();
-        w.write_u16(message_id(JOIN_MESSAGE));
+        w.write_u16(const { message_id(JOIN_MESSAGE) });
         w.write_u16(sims.len() as u16);
         for sim in sims {
             w.write_u16(sim.serial);

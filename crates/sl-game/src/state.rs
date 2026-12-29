@@ -6,6 +6,18 @@ use sl_mirror::{
 };
 
 pub(crate) struct PlayerId(pub i32);
+impl PlayerId {
+    pub(crate) fn read(r: &mut sl_mirror::NetworkReader<'_>) -> Result<Self> {
+        let mut n = 0i32;
+        loop {
+            let part = r.read_u8()?;
+            n = n.saturating_add(part.into());
+            if part < 255 {
+                return Ok(Self(n));
+            }
+        }
+    }
+}
 impl WireWrite for PlayerId {
     fn write_to(&self, w: &mut NetworkWriter) -> Result<()> {
         let mut n = self.0;
@@ -26,7 +38,13 @@ impl WireWrite for Item {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Text(pub Option<String>);
+impl<'a> sl_mirror::WireRead<'a> for Text {
+    fn read_from(r: &mut sl_mirror::NetworkReader<'a>) -> Result<Self> {
+        Ok(Self(r.read_string()?.map(Into::into)))
+    }
+}
 impl WireWrite for Text {
     fn write_to(&self, w: &mut NetworkWriter) -> Result<()> {
         w.write_string(self.0.as_deref())

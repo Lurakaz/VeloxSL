@@ -43,7 +43,7 @@ impl Wave {
     }
     fn message(&self, index: usize, flags: u8, now: f32) -> NetworkWriter {
         let mut w = NetworkWriter::with_capacity(24);
-        w.write_u16(message_id(WAVE_MSG));
+        w.write_u16(const { message_id(WAVE_MSG) });
         w.write_i32(index as i32);
         w.write_u8(flags);
         if flags & TOKENS != 0 {
@@ -103,7 +103,7 @@ impl Default for Manager {
             queue: Queue::Idle,
             spectators: HashMap::default(),
             units: Vec::new(),
-            shuffle: crate::layout::Random::new(rand::random::<i32>() & i32::MAX),
+            shuffle: crate::layout::Random::new(crate::chance::random::<i32>() & i32::MAX),
             health_tracker: HashMap::default(),
         };
         manager.new_unit(&mut crate::unity_random::stream());
@@ -166,7 +166,7 @@ impl Manager {
 
 fn influence_message(index: usize, points: f32) -> NetworkWriter {
     let mut w = NetworkWriter::with_capacity(7);
-    w.write_u16(message_id(INFLUENCE_MSG));
+    w.write_u16(const { message_id(INFLUENCE_MSG) });
     w.write_u8(index as u8);
     w.write_f32(points);
     w
@@ -174,30 +174,20 @@ fn influence_message(index: usize, points: f32) -> NetworkWriter {
 
 fn unit_message([nato, number]: [u8; 2]) -> NetworkWriter {
     let mut w = NetworkWriter::with_capacity(5);
-    w.write_u16(message_id(UNIT_MSG));
+    w.write_u16(const { message_id(UNIT_MSG) });
     w.write_bytes(&[1, nato, number]);
     w
 }
 
-fn roles(index: usize, count: usize) -> impl Iterator<Item = Role> {
+/// PopulateQueue of the waves.
+fn roles(index: usize, rules: &crate::plugins::rules::WaveRules, count: usize) -> impl Iterator<Item = Role> + use<> {
     use Role::*;
+    let [n1, n2] = rules.shares.map(|share| (count as f32 * share) as usize);
+    let [special, common] = rules.roles;
     let (n1, n2, a, b, c) = match index {
-        0 => (
-            (count as f32 * 0.125) as usize,
-            (count as f32 * 0.3) as usize,
-            NtfCaptain,
-            NtfSergeant,
-            NtfPrivate,
-        ),
-        1 => (
-            (count as f32 * 0.2) as usize,
-            (count as f32 * 0.3) as usize,
-            ChaosRepressor,
-            ChaosMarauder,
-            ChaosRifleman,
-        ),
-        2 => (1, 0, NtfSergeant, NtfPrivate, NtfPrivate),
-        _ => (1, 0, ChaosMarauder, ChaosRifleman, ChaosRifleman),
+        0 => (n1, n2, NtfCaptain, NtfSergeant, NtfPrivate),
+        1 => (n1, n2, ChaosRepressor, ChaosMarauder, ChaosRifleman),
+        _ => (1, 0, special, common, common),
     };
     (0..count).map(move |i| {
         if i < n1 {
@@ -224,6 +214,47 @@ impl World {
         self.waves.waves[i].tokens = tokens;
         self.wave_update(srv, i, TOKENS);
     }
+    /// What plugins for LabAPI see of a wave and can change with [`Self::set_wave_value`]: tokens, seconds between two,
+    /// seconds since the last, seconds of pause, paused by somebody.
+    /// Tokens, interval, time that has passed, pause, whether it is paused for good, and whether it is the next one (1) and on its way (2).
+    pub(crate) fn wave_values(&self, i: usize) -> [f64; 6] {
+        let w = &self.waves.waves[i];
+        let pause = (w.pause_until - self.uptime).max(0.);
+        let stage = match self.waves.queue {
+            Queue::Selected(next) if next == i => 1.,
+            Queue::Spawning(next, _) if next == i => 2.,
+            _ => 0.,
+        };
+        [w.tokens.into(), w.interval.into(), w.elapsed.into(), pause.into(), f64::from(u8::from(w.forced)), stage]
+    }
+    pub(crate) fn set_wave_value(&mut self, srv: &mut Server, i: usize, field: u8, value: f64) {
+        let uptime = self.uptime;
+        let w = &mut self.waves.waves[i];
+        let flags = match field {
+            0 => {
+                w.tokens = value as i32;
+                TOKENS
+            }
+            1 => {
+                w.interval = value as f32;
+                TIMER
+            }
+            2 => {
+                w.elapsed = value as f32;
+                TIMER
+            }
+            3 => {
+                w.pause_until = uptime + value as f32;
+                PAUSE
+            }
+            4 => {
+                w.forced = value != 0.;
+                0
+            }
+            _ => return,
+        };
+        self.wave_update(srv, i, flags);
+    }
     /// Lets a wave set off, if none is on its way.
     pub(crate) fn call_wave(&mut self, i: usize) {
         if self.waves_idle() {
@@ -236,6 +267,14 @@ impl World {
 
     fn wave_update(&self, srv: &mut Server, i: usize, flags: u8) {
         self.send_authenticated(srv, &self.waves.waves[i].message(i, flags, self.uptime));
+    }
+
+    /// `NamingRulesManager.ServerGenerateName` for the Nine-Tailed Fox.
+    pub(crate) fn name_unit(&mut self, srv: &mut Server) {
+        if self.waves.units.len() < 256 {
+            let unit = self.waves.new_unit(&mut crate::unity_random::stream());
+            self.send_authenticated(srv, &unit_message(unit));
+        }
     }
 
     pub(crate) fn sync_waves(&self, srv: &mut Server, conn: ConnId, history: bool) {
@@ -280,16 +319,19 @@ impl World {
     }
 
     pub(crate) fn spectators(&self) -> impl Iterator<Item = u32> + '_ {
+        let others = self.patched_spawns().filter(|id| !self.waves.spectators.contains_key(id));
         self.waves
             .spectators
             .keys()
             .copied()
+            .filter(|id| self.patched_spawn(*id) != Some(false))
+            .chain(others)
             .filter(|id| self.sessions.get(id).is_some_and(|s| s.user.is_some()))
     }
 
     fn wave_cap(&self, index: usize) -> usize {
         let multiplier = if index >= 2 {
-            0.25
+            self.plugins.rules.waves[index].size
         } else {
             self.auth.config.wave_size[index]
         };
@@ -322,7 +364,7 @@ impl World {
         {
             let mut rng = crate::unity_random::stream();
             for id in eligible {
-                let (since, previous) = self.waves.spectators[&id];
+                let (since, previous) = self.waves.spectators.get(&id).copied().unwrap_or((self.uptime, Team::Dead));
                 let mut priority = rng.float(0., 0.25) + (self.uptime - since) / 15.;
                 if previous == team {
                     priority += 3.;
@@ -372,6 +414,8 @@ impl World {
                     self.reset_timer(srv, i, true);
                     return;
                 }
+                let i = self.lab_answer().map(|i: u8| i.into()).filter(|&i: &usize| i < 4).unwrap_or(i);
+                let wave = WaveKind::ALL[i];
                 self.waves.queue = Queue::Spawning(i, now + ANIMATION[i]);
                 if i == 0 {
                     self.start_ntf_arrival(srv);
@@ -436,27 +480,38 @@ impl World {
             }
         }
         let wave = WaveKind::ALL[i];
+        let rules = self.plugins.rules.waves[i];
         let mut players = self.eligible_wave_players(i);
         let mut respawns = !players.is_empty();
+        let mut chosen: Option<HashMap<u32, Role>> = None;
         if respawns && self.wants::<WaveRespawning>() {
+            self.lab_extra(&roles(i, &rules, players.len()).map(|r| r as i8).collect::<Vec<_>>());
             let asked = ask!(self, srv, WaveRespawning { wave, players: players.iter().copied().map(Player).collect() });
             respawns = asked.is_some();
             players = asked.map_or_else(Vec::new, |e| e.players.into_iter().map(|p| p.0).collect());
+            // LabAPI's plugins see and choose who becomes what.
+            if let Some(list) = self.lab_answer::<Vec<(u32, i8)>>().filter(|_| respawns) {
+                players = list.iter().map(|p| p.0).collect();
+                chosen = Some(list.into_iter().map(|(id, role)| (id, Role::from_i8(role).unwrap_or(Role::Spectator))).collect());
+            }
             let mut seen = HashSet::default();
             players.retain(|id| self.sessions.contains_key(id) && seen.insert(*id));
             players.truncate(self.wave_cap(i));
         }
         let count = players.len();
-        if i.is_multiple_of(2) && count > 0 && self.waves.units.len() < 256 {
-            let unit = self.waves.new_unit(&mut crate::unity_random::stream());
-            self.send_authenticated(srv, &unit_message(unit));
+        if i.is_multiple_of(2) && count > 0 && self.ask_patches::<bool>(srv, crate::plugins::Point::Unit, &()) != Some(true) {
+            self.name_unit(srv);
         }
         let reason = if i >= 2 {
             RoleChangeReason::RespawnMiniwave
         } else {
             RoleChangeReason::Respawn
         };
-        for (&id, role) in players.iter().zip(roles(i, count)) {
+        let given: Vec<Role> = match &chosen {
+            Some(chosen) => players.iter().map(|id| chosen[id]).collect(),
+            None => roles(i, &rules, count).collect(),
+        };
+        for (&id, &role) in players.iter().zip(&given) {
             let flags = if i == 0 && self.ntf_rope_deployed(srv) {
                 !4
             } else {
@@ -479,7 +534,7 @@ impl World {
                 },
             );
         }
-        for (&id, role) in players.iter().zip(roles(i, count)) {
+        for (&id, role) in players.iter().zip(&given) {
             let text = format!("Player {} respawned as {role:?}.", self.logged_name(id));
             self.log(crate::server_logs::Module::ClassChange, crate::server_logs::Type::GameEvent, &text);
         }
@@ -493,7 +548,7 @@ impl World {
             self.cassie_wave(i, count, unit);
         }
         if i < 2 {
-            self.waves.waves[i].interval += count as f32 * 10.;
+            self.waves.waves[i].interval += count as f32 * rules.extra;
             self.wave_update(srv, i, TIMER | SPAWN);
         }
         for side in 0..2 {
@@ -585,12 +640,28 @@ impl World {
         self.waves.influence[side_of(role.team().faction()).unwrap() + 1]
     }
 
+    /// How many respawns both sides can still earn together.
+    pub(crate) fn respawns_left(&self) -> i32 {
+        self.waves.available
+    }
+    pub(crate) fn set_respawns_left(&mut self, srv: &mut Server, left: i32) {
+        self.waves.available = left;
+        if left == 0 {
+            self.wave_update(srv, 0, MAX);
+            self.wave_update(srv, 1, MAX);
+        }
+    }
+
     /// FactionInfluenceManager.Add.
     pub(crate) fn wave_influence_add(&mut self, srv: &mut Server, faction: Faction, points: f32) {
-        let Some(side) = side_of(faction) else { return };
+        if side_of(faction).is_none() {
+            return;
+        }
         let Some(points) = ask!(self, srv, InfluenceChanging { faction, amount: points }).map(|e| e.amount) else {
             return;
         };
+        let faction = self.lab_answer().and_then(|i: u8| Faction::from_index(i.into())).unwrap_or(faction);
+        let Some(side) = side_of(faction) else { return };
         let value = self.waves.influence[side + 1] + points;
         self.waves.influence[side + 1] = value;
         if self.waves.available > 0 {
@@ -598,7 +669,13 @@ impl World {
                 .get(self.waves.next_threshold[side])
                 .is_some_and(|&m| m <= value)
             {
+                let number = self.waves.next_threshold[side];
+                let (threshold, place) = (MILESTONES[number] as i32, number as i32);
                 self.waves.next_threshold[side] += 1;
+                if lab_ask!(self, srv, MilestoneReaching { faction, threshold, number: place }).is_none() {
+                    continue;
+                }
+                lab_tell!(self, srv, MilestoneReached { faction, threshold, number: place });
                 self.waves.waves[side].tokens += 1;
                 self.waves.available -= 1;
                 self.wave_update(srv, side, TOKENS);
@@ -662,6 +739,8 @@ mod tests {
 
     #[test]
     fn role_splits_and_unit_names() {
+        let rules = crate::plugins::rules::Rules::default().waves;
+        let roles = |i: usize, count| roles(i, &rules[i], count);
         let ntf: Vec<_> = roles(0, 10).collect();
         assert_eq!(ntf.iter().filter(|&&r| r == Role::NtfCaptain).count(), 1);
         assert_eq!(ntf.iter().filter(|&&r| r == Role::NtfSergeant).count(), 3);

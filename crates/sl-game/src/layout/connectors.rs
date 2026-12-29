@@ -63,6 +63,23 @@ impl Socket {
     }
 }
 
+/// RoomIdentifier.ConnectedRooms: the pairs of rooms whose exits meet.
+pub(super) fn neighbours(rooms: &[Placed]) -> Vec<[u32; 2]> {
+    let sockets: Vec<_> = (0u32..)
+        .zip(rooms)
+        .flat_map(|(i, room)| room.room.sockets.iter().map(move |socket| (i, room.world(socket.point))))
+        .collect();
+    let mut pairs = Vec::new();
+    for (n, &(a, at)) in sockets.iter().enumerate() {
+        for &(b, there) in &sockets[n + 1..] {
+            if a != b && distance2(at, there) <= 1. && !pairs.contains(&[a, b]) {
+                pairs.push([a, b]);
+            }
+        }
+    }
+    pairs
+}
+
 fn resolve(rooms: &[Placed]) -> Vec<Socket> {
     // Mono HashSet enumerates slots in order and reuses the last removed slot.
     let mut slots: Vec<Option<Socket>> = Vec::new();

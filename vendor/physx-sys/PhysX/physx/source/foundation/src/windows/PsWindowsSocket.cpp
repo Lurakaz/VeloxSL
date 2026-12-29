@@ -34,7 +34,7 @@
 #include "PsThread.h"
 #include "PsArray.h"
 
-#include <WinSock2.h>
+#include <winsock2.h>	// veloxsl: the name of the file, for systems that tell the cases apart
 #pragma comment(lib, "Ws2_32")
 
 namespace physx

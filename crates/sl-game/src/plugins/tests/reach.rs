@@ -1,6 +1,6 @@
 //! Events that need more than a player to come up.
 use super::*;
-use crate::test_support::Store;
+use crate::{plugins::more::{BanReplaced, BanReplacing}, test_support::Store};
 use api_types::*;
 use sl_auth::bans::BanHandler;
 
@@ -43,20 +43,44 @@ async fn whoever_leaves_drops_what_they_carry() {
     }
 }
 
+fn who(country: &str) -> Applicant {
+    Applicant { user_id: "1@steam".into(), ip: "192.0.2.1".into(), country: country.into(), fits: true, ..Default::default() }
+}
+#[tokio::test]
+async fn labapi_plugins_know_all_about_who_joins() {
+    let mut l = lobby(1).await;
+    let lab = LabSpy::new(&mut l);
+    let someone = |fits| Applicant { fits, expiration: 77, flags: 3, signature: vec![1, 2], position: 9, ..who("BR") };
+    // Without a word from a plugin the slot decides.
+    assert_eq!(l.world.may_join(&mut l.server, &someone(true)), Welcome::Yes);
+    assert_eq!(l.world.may_join(&mut l.server, &someone(false)), Welcome::Full);
+    let answer = std::rc::Rc::new(std::cell::RefCell::new((true, None::<(Vec<u8>, bool)>)));
+    let given = answer.clone();
+    lab.on_more(move |_: &mut PlayerPreAuthenticating, more| {
+        let (_, _, expiration, flags, signature, _, _, position) = postcard::from_bytes::<(bool, bool, i64, u8, Vec<u8>, String, Vec<u8>, u32)>(more).unwrap();
+        assert_eq!((expiration, flags, signature, position), (77, 3, vec![1, 2], 9));
+        *more = postcard::to_stdvec(&*given.borrow()).unwrap();
+    });
+    assert_eq!(l.world.may_join(&mut l.server, &someone(false)), Welcome::Yes);
+    answer.borrow_mut().0 = false;
+    assert_eq!(l.world.may_join(&mut l.server, &someone(true)), Welcome::Full);
+    answer.borrow_mut().1 = Some((vec![6, 5], true));
+    assert_eq!(l.world.may_join(&mut l.server, &someone(true)), Welcome::Refused { data: vec![6, 5], at_once: true });
+}
 #[tokio::test]
 async fn who_joins_and_who_leaves() {
     let mut l = lobby(2).await;
     let spy = Spy::new(&mut l);
     assert!(l.world.plugins_ask_who_joins());
-    assert_eq!(l.world.may_join(&mut l.server, "1@steam", "192.0.2.1", "BR"), Ok(()));
+    assert_eq!(l.world.may_join(&mut l.server, &who("BR")), Welcome::Yes);
     spy.on(|e: &mut PlayerPreAuthenticating| {
         if e.country == "BR" {
             e.reason = format!("{} may not", e.user_id);
             e.cancel();
         }
     });
-    assert_eq!(l.world.may_join(&mut l.server, "1@steam", "192.0.2.1", "BR"), Err("1@steam may not".into()));
-    assert_eq!(l.world.may_join(&mut l.server, "1@steam", "192.0.2.1", "PT"), Ok(()));
+    assert_eq!(l.world.may_join(&mut l.server, &who("BR")), Welcome::No("1@steam may not".into()));
+    assert_eq!(l.world.may_join(&mut l.server, &who("PT")), Welcome::Yes);
 
     // The second player never got past the login.
     l.world.sessions.get_mut(&l.players[1]).unwrap().user = None;
@@ -83,6 +107,19 @@ async fn bans_are_shown_changed_and_refused() {
     assert!(banned(&l));
     let issued = spy.took::<BanIssued>();
     assert_eq!((issued[0].ban.reason.as_str(), issued[0].ban.expires - issued[0].ban.issued), ("Rewritten", 60));
+    // LabAPI has events of its own for a ban that is there already.
+    let lab = LabSpy::new(&mut l);
+    lab.on(|e: &mut BanReplacing| e.allowed = false);
+    let again = |l: &mut Lobby| l.world.issue_ban(&mut l.server, BanKind::UserId, "7@steam", ("Somebody", "Me"), "Reason", 90).unwrap();
+    again(&mut l);
+    assert!(spy.took::<BanIssued>().is_empty());
+    lab.on(|e: &mut BanReplacing| e.ban.issuer = "You".into());
+    again(&mut l);
+    assert_eq!(spy.took::<BanIssued>()[0].ban.issuer, "You");
+    l.world.run_plugin_jobs(&mut l.server);
+    let replaced = lab.took::<BanReplaced>();
+    let lasted = |ban: &api_types::Ban| ban.expires - ban.issued;
+    assert_eq!((replaced.len(), lasted(&replaced[0].old), lasted(&replaced[0].ban)), (1, 60, 90));
     spy.on(|e: &mut BanRevoking| e.cancel());
     l.plugin(|| server::unban(BanKind::UserId, "7@steam"));
     assert!(banned(&l) && spy.took::<BanRevoked>().is_empty());

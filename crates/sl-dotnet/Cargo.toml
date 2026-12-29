@@ -1,0 +1,19 @@
+[package]
+name = "sl-dotnet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Runs plugins written for LabAPI, with the .NET runtime of the dedicated server"
+
+[dependencies]
+sl-plugin = { path = "../sl-plugin" }
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+libloading = "0.9"
+sha2.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+tracing.workspace = true
+
+[dev-dependencies]
+tracing-subscriber.workspace = true

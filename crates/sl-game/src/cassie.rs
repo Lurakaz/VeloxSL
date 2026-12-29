@@ -7,8 +7,10 @@ use crate::{
     roles::{RoleTypeId as Role, Team},
     World,
 };
+use crate::plugins::more::{AnnouncementPlaying, AnnouncementQueuing, TerminationQueued, TerminationQueuing};
+use crate::plugins::Point;
 use sl_core::Server;
-use sl_mirror::{message_id, NetworkWriter};
+use sl_mirror::{message_id, NetworkReader, NetworkWriter};
 use sl_plugin::api::Player;
 use std::sync::OnceLock;
 
@@ -54,6 +56,10 @@ pub(crate) struct Part {
 impl Part {
     pub fn new(kind: u8) -> Self {
         Self { kind, data: Vec::new() }
+    }
+    /// The way plugins of LabAPI see them.
+    fn shown(parts: &[Self]) -> Vec<(u8, Vec<Option<String>>)> {
+        parts.iter().map(|part| (part.kind, part.data.clone())).collect()
     }
     pub fn with(kind: u8, arg: impl Into<String>) -> Self {
         Self { kind, data: vec![Some(arg.into())] }
@@ -107,7 +113,11 @@ impl Payload {
     /// CassieTtsPayload.WriteSelf, prefixed with the message id.
     pub fn message(&self) -> NetworkWriter {
         let mut w = NetworkWriter::new();
-        w.write_u16(message_id(MESSAGE));
+        w.write_u16(const { message_id(MESSAGE) });
+        self.write_self(&mut w);
+        w
+    }
+    fn write_self(&self, w: &mut NetworkWriter) {
         w.write_string(Some(&self.content)).expect("CASSIE text");
         let mode = match self.subtitles {
             Subtitles::None => 0,
@@ -118,10 +128,39 @@ impl Payload {
         w.write_u8(mode + if self.background { 127 } else { 0 });
         match &self.subtitles {
             Subtitles::Custom(s) => w.write_string(s.as_deref()).expect("CASSIE subtitle"),
-            Subtitles::FromTranslation(parts) => write_subtitles(&mut w, parts),
+            Subtitles::FromTranslation(parts) => write_subtitles(w, parts),
             _ => {}
         }
-        w
+    }
+    /// The way LabAPI's plugins see it.
+    fn shown(&self) -> Vec<u8> {
+        let mut w = NetworkWriter::new();
+        self.write_self(&mut w);
+        w.as_slice().to_vec()
+    }
+    /// `new CassieTtsPayload(reader)`.
+    pub fn read(data: &[u8]) -> Option<Self> {
+        let r = &mut NetworkReader::new(data);
+        let own = |text: Option<String>| text.map(|t| crate::plugins::fit(&t).to_owned());
+        let content = own(r.read_string().ok()?.map(Into::into)).unwrap_or_default();
+        let mode = r.read_u8().ok()?;
+        let subtitles = match mode % 127 {
+            1 => Subtitles::Automatic,
+            2 => Subtitles::Custom(own(r.read_string().ok()?.map(Into::into))),
+            3 => {
+                let mut parts = Vec::new();
+                for _ in 0..r.read_u8().ok()? {
+                    let mut data = Vec::new();
+                    for _ in 0..r.read_u8().ok()? {
+                        data.push(own(r.read_string().ok()?.map(Into::into)));
+                    }
+                    parts.push(Part { kind: r.read_u8().ok()?, data });
+                }
+                Subtitles::FromTranslation(parts)
+            }
+            _ => Subtitles::None,
+        };
+        Some(Self { content, subtitles, background: mode >= 127 })
     }
 }
 
@@ -152,10 +191,35 @@ pub(crate) struct Announcement {
     pub variant: Variant,
     /// Whether the plugins had their say about it.
     pub shown: bool,
+    /// Whether LabAPI's plugins had theirs.
+    pub told: bool,
+    /// LabAPI's plugins know it by this number. They count their own from [`GIVEN`] on.
+    pub id: u32,
 }
+/// The first number of announcements LabAPI's plugins make.
+pub(crate) const GIVEN: u32 = 1 << 31;
 impl Announcement {
     pub fn new(payload: Payload, priority: f32, glitch_scale: f32) -> Self {
-        Self { payload, priority, glitch_scale, variant: Variant::Normal, shown: false }
+        Self { payload, priority, glitch_scale, variant: Variant::Normal, shown: false, told: false, id: 0 }
+    }
+    /// What LabAPI's plugins say about it: whether they put another one in its place, and what it says.
+    fn change(&mut self, other: bool, payload: &[u8], priority: f32, glitch: f32) {
+        if other && !matches!(self.variant, Variant::Recontain079(_)) {
+            self.variant = Variant::Normal;
+        }
+        if let Some(payload) = Payload::read(payload) {
+            self.payload = payload;
+        }
+        (self.priority, self.glitch_scale) = (crate::plugins::finite(priority), crate::plugins::finite(glitch));
+    }
+    /// What kind of announcement it is: 0 a text, 1 the end of SCPs, 2 a wave and which one, 3 the end of SCP-079.
+    fn kind(&self) -> (u8, u8) {
+        match &self.variant {
+            Variant::Normal => (0, 0),
+            Variant::Termination(_) => (1, 0),
+            Variant::Wave(i) => (2, *i as u8),
+            Variant::Recontain079(_) => (3, 0),
+        }
     }
     /// CassieAnnouncement.PostAnnouncementCooldown.
     fn cooldown(&self) -> f32 {
@@ -169,6 +233,8 @@ pub(crate) struct Dispatcher {
     pub current: Option<Announcement>,
     pub finish_time: f64,
     pub next_time: f64,
+    /// The last number given to an announcement.
+    last_id: u32,
 }
 
 // ---------------------------------------------------------------- line database
@@ -614,8 +680,20 @@ fn unspecified() -> (String, Vec<Part>) {
 
 impl World {
     /// CassieAnnouncementDispatcher.AddToQueue.
-    pub(crate) fn cassie_queue(&mut self, announcement: Announcement) {
+    pub(crate) fn cassie_queue(&mut self, mut announcement: Announcement) {
+        if announcement.id == 0 {
+            self.cassie.last_id = (self.cassie.last_id + 1) % GIVEN;
+            announcement.id = self.cassie.last_id;
+        }
         self.cassie.queue.push(announcement);
+    }
+    /// CassieAnnouncementDispatcher.Cancel, after LabAPI's plugins were asked.
+    pub(crate) fn cassie_cancel(&mut self, id: u32) {
+        self.cassie.queue.retain(|a| a.id != id);
+    }
+    /// CassieAnnouncementDispatcher.SetPositionWithinPriority: the order LabAPI's plugins want.
+    pub(crate) fn cassie_order(&mut self, ids: &[u32]) {
+        self.cassie.queue.sort_by_key(|a| ids.iter().position(|&id| id == a.id).unwrap_or(usize::MAX));
     }
 
     /// CassieAnnouncementDispatcher.ClearAll.
@@ -627,41 +705,71 @@ impl World {
         }
         let clear = Payload::custom("", Some(String::new()), false);
         self.send_authenticated(srv, &clear.message());
+        lab_tell!(self, srv, CassieCleared {});
     }
 
     /// Shows the plugins what is new in the queue. Deaths of SCPs have an event of their own.
     fn show_announcements(&mut self, srv: &mut Server) {
         let mut i = 0;
         while let Some(a) = self.cassie.queue.get_mut(i) {
-            if std::mem::replace(&mut a.shown, true) {
-                i += 1;
+            let (shown, told) = (std::mem::replace(&mut a.shown, true), std::mem::replace(&mut a.told, true));
+            if !(shown || self.ask_about_announcement(srv, i)) || !(told || self.show_announcement(srv, i)) {
                 continue;
-            }
-            let text = a.payload.content.clone();
-            let subtitles = match &a.payload.subtitles {
-                Subtitles::Custom(own) => own.clone(),
-                _ => None,
-            };
-            // The end of SCP-079 waits for its announcement.
-            let needed = matches!(a.variant, Variant::Recontain079(_));
-            let asked = ask!(self, srv, CassieQueuing { text, subtitles: subtitles.clone() });
-            let Some(a) = self.cassie.queue.get_mut(i) else { return };
-            match asked {
-                Some(asked) => {
-                    a.payload.content = crate::plugins::fit(&asked.text).to_owned();
-                    if asked.subtitles != subtitles {
-                        a.payload.subtitles = Subtitles::Custom(asked.subtitles.map(|s| crate::plugins::fit(&s).to_owned()));
-                    }
-                    tell!(self, srv, CassieQueued { text: asked.text });
-                }
-                None if needed => a.payload = Payload::custom("", Some(String::new()), false),
-                None => {
-                    self.cassie.queue.remove(i);
-                    continue;
-                }
             }
             i += 1;
         }
+    }
+    /// False if it is gone now.
+    fn ask_about_announcement(&mut self, srv: &mut Server, i: usize) -> bool {
+        let Some(a) = self.cassie.queue.get(i) else { return false };
+        let text = a.payload.content.clone();
+        let subtitles = match &a.payload.subtitles {
+            Subtitles::Custom(own) => own.clone(),
+            _ => None,
+        };
+        // The end of SCP-079 waits for its announcement.
+        let needed = matches!(a.variant, Variant::Recontain079(_));
+        let asked = ask!(self, srv, CassieQueuing { text, subtitles: subtitles.clone() });
+        let Some(a) = self.cassie.queue.get_mut(i) else { return false };
+        match asked {
+            Some(asked) => {
+                a.payload.content = crate::plugins::fit(&asked.text).to_owned();
+                if asked.subtitles != subtitles {
+                    a.payload.subtitles = Subtitles::Custom(asked.subtitles.map(|s| crate::plugins::fit(&s).to_owned()));
+                }
+                tell!(self, srv, CassieQueued { text: asked.text });
+            }
+            None if needed => a.payload = Payload::custom("", Some(String::new()), false),
+            None => {
+                self.cassie.queue.remove(i);
+                return false;
+            }
+        }
+        true
+    }
+    /// Shows LabAPI's plugins an announcement of the queue. False if they do not want it.
+    fn show_announcement(&mut self, srv: &mut Server, i: usize) -> bool {
+        let Some(a) = self.cassie.queue.get(i).filter(|_| self.wants::<AnnouncementQueuing>()) else { return true };
+        let ((kind, wave), id, needed) = (a.kind(), a.id, matches!(a.variant, Variant::Recontain079(_)));
+        let (victims, text) = match &a.variant {
+            Variant::Termination(t) => (t.victims.clone(), t.tts.clone()),
+            _ => Default::default(),
+        };
+        let (payload, priority, glitch) = (a.payload.shown(), a.priority, a.glitch_scale);
+        let asked = lab_ask!(self, srv, AnnouncementQueuing { id, kind, wave, victims, text, payload, priority, glitch, other: false });
+        let Some(i) = self.cassie.queue.iter().position(|a| a.id == id) else { return false };
+        match asked {
+            Some(e) => {
+                self.cassie.queue[i].change(e.other, &e.payload, e.priority, e.glitch);
+                lab_tell!(self, srv, AnnouncementQueued { id });
+            }
+            None if needed => self.cassie.queue[i].payload = Payload::custom("", Some(String::new()), false),
+            None => {
+                self.cassie.queue.remove(i);
+                return false;
+            }
+        }
+        true
     }
 
     /// CassieAnnouncementDispatcher.UpdateQueue, every frame.
@@ -700,10 +808,23 @@ impl World {
 
     /// CassieAnnouncementDispatcher.PlayNewAnnouncement.
     fn cassie_play(&mut self, srv: &mut Server, mut a: Announcement, now: f64) {
+        let mut ready = false;
+        if self.wants::<AnnouncementPlaying>() {
+            let (id, payload, priority, glitch) = (a.id, a.payload.shown(), a.priority, a.glitch_scale);
+            let Some(e) = lab_ask!(self, srv, AnnouncementPlaying { id, payload, priority, glitch, other: false, ready }) else {
+                // Nothing would ever stop SCP-079 anymore.
+                if matches!(a.variant, Variant::Recontain079(_)) {
+                    self.begin_overcharge(srv);
+                }
+                return;
+            };
+            a.change(e.other, &e.payload, e.priority, e.glitch);
+            ready = e.ready;
+        }
         // CurrentAnnouncement is overwritten without OnFinishedPlaying, as in the
         // original, when a frame skips the whole post-announcement cooldown.
         // CassieScpTerminationAnnouncement.OnStartedPlaying builds the payload.
-        if let Variant::Termination(t) = &a.variant {
+        if let (Variant::Termination(t), false) = (&a.variant, ready) {
             let mut text = String::new();
             let mut parts = Vec::new();
             for (i, &role) in t.victims.iter().enumerate() {
@@ -717,18 +838,23 @@ impl World {
             a.payload = Payload::translated(text, parts);
         }
         // CassieAnnouncement.OnStartedPlaying.
-        let scale = a.glitch_scale * if self.warhead.detonated { 2. } else { 1. };
-        a.payload.content = glitchify(&a.payload.content, scale).to_uppercase();
+        if !ready {
+            let scale = a.glitch_scale * if self.warhead.detonated { 2. } else { 1. };
+            a.payload.content = crate::plugins::fit(&glitchify(&a.payload.content, scale).to_uppercase()).to_owned();
+        }
         let total = duration(&a.payload);
         self.cassie.finish_time = now + total;
         self.cassie.next_time = self.cassie.finish_time + f64::from(a.cooldown());
         self.send_authenticated(srv, &a.payload.message());
         let text = a.payload.content.clone();
+        let (finish, next) = (self.cassie.finish_time, self.cassie.next_time);
+        lab_tell!(self, srv, AnnouncementPlayed { id: a.id, payload: a.payload.shown(), finish, next });
         self.cassie.current = Some(a);
         tell!(self, srv, CassiePlaying { text });
     }
 
     fn cassie_finished(&mut self, srv: &mut Server, a: Announcement) {
+        lab_tell!(self, srv, AnnouncementFinished { id: a.id });
         match a.variant {
             Variant::Wave(index) => {
                 let ntf = index % 2 == 0;
@@ -890,6 +1016,12 @@ impl World {
     /// CassieScpTerminationAnnouncement.AnnounceScpTermination (PlayerStats.OnAnyPlayerDied).
     pub(crate) fn cassie_scp_termination(&mut self, srv: &mut Server, id: u32, h: &DamageHandler) {
         let Some(role) = self.current_role(id).map(|r| r.role) else { return };
+        if self.patched(Point::Terminated) {
+            let damage = self.damage_bytes(h);
+            if !self.patches_allow(srv, Point::Terminated, &(id, damage)) {
+                return;
+            }
+        }
         let is_scp = role.team() == Team::Scps && !matches!(role, Role::Scp0492 | Role::ZombieFlamingo);
         let flamingo = |r: Role| match r.team() {
             Team::Flamingos => true,
@@ -907,10 +1039,30 @@ impl World {
                 return;
             }
         }
-        let Some((tts, subtitles)) = self.cassie_death_announcement(h) else { return };
-        if !allowed!(self, srv, ScpTerminationAnnouncing { player: Player(id), role }) {
+        let Some((mut tts, mut subtitles)) = self.cassie_death_announcement(h) else { return };
+        let player = Player(id);
+        if !allowed!(self, srv, ScpTerminationAnnouncing { player, role }) {
             return;
         }
+        let heard = self.wants::<TerminationQueuing>() || self.wants::<TerminationQueued>();
+        if heard {
+            let damage = self.show_damage(h);
+            let mut event = TerminationQueuing { player, text: tts, parts: Part::shown(&subtitles), damage, allowed: true };
+            self.emit(srv, &mut event);
+            if !event.allowed {
+                return;
+            }
+            tts = event.text;
+            subtitles = event.parts.into_iter().map(|(kind, data)| Part { kind, data }).collect();
+        }
+        let now = heard.then(|| (tts.clone(), Part::shown(&subtitles)));
+        self.queue_termination(role, tts, subtitles);
+        if let Some((text, parts)) = now {
+            let damage = self.show_damage(h);
+            self.emit(srv, &mut TerminationQueued { player, text, parts, damage });
+        }
+    }
+    fn queue_termination(&mut self, role: Role, tts: String, subtitles: Vec<Part>) {
         for a in &mut self.cassie.queue {
             if let Variant::Termination(t) = &mut a.variant {
                 if t.tts == tts && t.subtitles == subtitles {
@@ -926,6 +1078,8 @@ impl World {
             glitch_scale: 1.,
             variant: Variant::Termination(Termination { victims: vec![role], tts, subtitles, remaining_wait: 1. }),
             shown: true,
+            told: false,
+            id: 0,
         });
     }
 
@@ -991,6 +1145,8 @@ impl World {
             glitch_scale: 1.,
             variant: Variant::Wave(index),
             shown: false,
+            told: false,
+            id: 0,
         });
     }
 }

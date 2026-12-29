@@ -3,17 +3,18 @@
 //! Scp018Physics, Scp2176Projectile and the TimedGrenadePickup chain reaction.
 use super::{
     pickups::{Extra, Info},
-    throwables::{throwable, Explosion, Projectile},
+    throwables::{throwable, Explosion, Flash, Projectile},
     ItemType, World,
 };
 use crate::{
     damage::Footprint,
     layout::doors::lock::{LOCKDOWN_079, LOCKDOWN_2176, REGULAR_079, WARHEAD},
     layout::geometry::ATTACK,
-    roles::{is_enemy, RoleTypeId as Role, Team},
+    roles::{RoleTypeId as Role, Team},
     stats::StatId,
     templates::evaluate,
 };
+use crate::plugins::Point;
 use rapier3d::prelude::{Ball, Vector};
 use sl_core::{Server, RELIABLE};
 use sl_mirror::{message_id, rpc::function_hash, NetworkWriter};
@@ -42,6 +43,8 @@ const SHATTER_SQR: f32 = 8.5 * 8.5;
 const ACTIVATE_SQR: f32 = 6.5 * 6.5;
 /// TimedGrenadePickup.ActivationRange.
 const CHAIN_RANGE: f32 = 0.4;
+/// Scp2176Projectile.LockdownDuration.
+const LOCKDOWN: f32 = 13.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Class {
@@ -91,6 +94,8 @@ pub(crate) struct Live {
     played: bool,
     ball: Option<BallPhysics>,
     pub(super) flight: Option<super::snowballs::Flight>,
+    /// What a plugin made of its numbers, in the order of [`World::projectile_numbers`].
+    tuned: [Option<f32>; 2],
 }
 
 pub(super) fn projectile(kind: ItemType) -> Option<&'static Projectile> {
@@ -142,6 +147,7 @@ impl World {
                 played: false,
                 ball: None,
                 flight: None,
+                tuned: [None; 2],
             },
         );
     }
@@ -175,7 +181,7 @@ impl World {
         }
     }
     /// TimeGrenade.TargetTime.
-    pub(super) fn set_fuse(&mut self, srv: &Server, net: u32, seconds: f32) {
+    pub(crate) fn set_fuse(&mut self, srv: &Server, net: u32, seconds: f32) {
         let now = self.inventory.throwables.time;
         let Some(live) = self.inventory.throwables.projectiles.get_mut(&net).filter(|l| l.class != Class::Flyby) else {
             return;
@@ -191,6 +197,32 @@ impl World {
             info.flags |= Info::LOCKED;
             self.set_pickup_info(net, info);
         }
+    }
+
+    /// MaxRadius and ScpDamageMultiplier of a frag grenade, the BlindTime of a flashbang, the time in which SCP-018 spares friends or the LockdownDuration of SCP-2176.
+    pub(crate) fn projectile_numbers(&self, net: u32) -> Option<[f32; 2]> {
+        let live = self.inventory.throwables.projectiles.get(&net)?;
+        let data = projectile(live.kind)?;
+        let plain = match live.class {
+            Class::Explosion => data.explosion.as_ref().map(|e| [e.radius, e.scp])?,
+            Class::Flash => [data.flash.as_ref()?.blind, 0.],
+            Class::Scp018 => [data.scp018.as_ref()?.ff, 0.],
+            Class::Scp2176 => [data.lockdown.unwrap_or(LOCKDOWN), 0.],
+            _ => return None,
+        };
+        Some([0, 1].map(|i| live.tuned[i].unwrap_or(plain[i])))
+    }
+    pub(crate) fn set_projectile_number(&mut self, net: u32, which: usize, value: f32) {
+        let live = self.inventory.throwables.projectiles.get_mut(&net);
+        if let Some(number) = live.and_then(|l| l.tuned.get_mut(which)) {
+            *number = Some(crate::plugins::finite(value).clamp(0., 1e5));
+        }
+    }
+    /// The projectiles that have such numbers.
+    pub(crate) fn tunable_projectiles(&self) -> Vec<u32> {
+        let mut found: Vec<_> = self.inventory.throwables.projectiles.keys().copied().filter(|&net| self.projectile_numbers(net).is_some()).collect();
+        found.sort_unstable();
+        found
     }
 
     /// Forget a destroyed projectile.
@@ -220,13 +252,12 @@ impl World {
             .collect();
         nets.sort_unstable();
         for net in nets {
-            let impacts = self
-                .inventory
-                .pickups
-                .bodies
-                .get_mut(&net)
-                .map(|b| std::mem::take(&mut b.impacts))
-                .unwrap_or_default();
+            let bodies = &mut self.inventory.pickups.bodies;
+            let impacts = if bodies.get(&net).is_none_or(|b| b.impacts.is_empty()) {
+                Vec::new()
+            } else {
+                std::mem::take(&mut bodies.get_mut(&net).unwrap().impacts)
+            };
             for sqr in impacts {
                 if !self.inventory.throwables.projectiles.contains_key(&net) {
                     break;
@@ -310,7 +341,7 @@ impl World {
 
     /// TimeGrenade.ServerFuseEnd and the subclass overrides.
     fn fuse_end(&mut self, srv: &mut Server, net: u32) {
-        let Some(live) = self.inventory.throwables.projectiles.get(&net).cloned() else {
+        let Some(mut live) = self.inventory.throwables.projectiles.get(&net).cloned() else {
             return;
         };
         let Some(position) = self.projectile_position(net) else {
@@ -327,25 +358,57 @@ impl World {
             return;
         };
         let position = Vector::from(crate::plugins::point(asked.position));
+        if let Some(other) = self.lab_answer::<Option<u32>>() {
+            live.owner = other.map_or_else(Footprint::null, |id| self.footprint(id));
+        }
+        let player = live.owner.hub.map(Player);
+        lab_tell!(self, srv, GrenadeExploded { pickup: api::Pickup(net), player, position: asked.position });
+        let [first, second] = live.tuned;
+        let mut written = if matches!(live.class, Class::Explosion | Class::Flash) { self.written(srv, Point::Blast, net) } else { None };
         match live.class {
             Class::Explosion => {
                 self.spawn_explosion_effect(srv, position, live.kind);
                 self.destroy_pickup(srv, net);
                 if let Some(settings) = projectile(live.kind).and_then(|p| p.explosion.as_ref()) {
-                    self.explode(srv, &live.owner, position, settings, GRENADE);
+                    self.inventory.throwables.exploding = Some(net);
+                    let own = if let Some(w) = &mut written {
+                        Some(settings.written(w))
+                    } else if first.is_some() || second.is_some() {
+                        Some(Explosion { radius: first.unwrap_or(settings.radius), scp: second.unwrap_or(settings.scp), ..settings.clone() })
+                    } else {
+                        None
+                    };
+                    self.explode(srv, &live.owner, position, own.as_ref().unwrap_or(settings), GRENADE);
+                    self.inventory.throwables.exploding = None;
                 }
             }
             Class::Flash => {
                 self.spawn_explosion_effect(srv, position, live.kind);
-                self.destroy_pickup(srv, net);
-                if live.owner.role.team() != Team::Scps {
-                    self.flash(srv, &live.owner, position, live.kind);
+                // Patches want to see the grenade.
+                let watched = self.patched(Point::Flashed);
+                if !watched {
+                    self.destroy_pickup(srv, net);
+                }
+                if let Some(settings) = projectile(live.kind).and_then(|p| p.flash.as_ref()).filter(|_| live.owner.team() != Team::Scps) {
+                    let own = if let Some(w) = &mut written {
+                        let [blind, surface, blur, minimal] = w.numbers();
+                        let numbers = Flash { blind: blind.max(0.), surface: surface.max(1e-3), blur, minimal, ..Default::default() };
+                        Some(Flash { blinding: w.curve(), away: w.curve(), deafen: w.curve(), away_deafen: w.curve(), ..numbers })
+                    } else {
+                        first.map(|blind| Flash { blind, ..settings.clone() })
+                    };
+                    self.flash(srv, &live.owner, position, own.as_ref().unwrap_or(settings), net);
+                }
+                if watched {
+                    self.destroy_pickup(srv, net);
                 }
             }
             Class::Scp2176 => {
                 self.spawn_explosion_effect(srv, position, live.kind);
                 self.destroy_pickup(srv, net);
-                self.shatter(srv, &live.owner, position, live.kind);
+                self.inventory.throwables.exploding = Some(net);
+                self.shatter(srv, &live.owner, position, live.kind, first);
+                self.inventory.throwables.exploding = None;
             }
             Class::Scp018 => {
                 self.server_explode(srv, position, &live.owner, SCP018);
@@ -368,7 +431,7 @@ impl World {
         kind: ItemType,
     ) {
         let mut w = NetworkWriter::with_capacity(10);
-        w.write_u16(message_id(EXPLOSION));
+        w.write_u16(const { message_id(EXPLOSION) });
         w.write_u8(kind as i32 as u8);
         self.layout
             .relative(position.into(), 0.)
@@ -392,9 +455,17 @@ impl World {
         self.explode(srv, attacker, position, settings, kind);
     }
 
-    /// HitboxIdentity.IsDamageable(RoleTypeId, RoleTypeId).
-    pub(crate) fn role_damageable(&self, attacker: Role, victim: Role) -> bool {
-        self.auth.config.friendly_fire || is_enemy(attacker.team(), victim.team())
+    /// The same for a plugin, with what it wrote into the grenade it takes for that. The effect is up to the plugin.
+    pub(crate) fn lab_explode(&mut self, srv: &mut Server, position: [f32; 3], attacker: Option<u32>, kind: u8, written: Option<Vec<f32>>) {
+        let Some(settings) = he_settings() else { return };
+        let own = written.map(|w| settings.written(&mut w.into()));
+        let attacker = attacker.map_or_else(Footprint::default, |id| self.footprint(id));
+        self.explode(srv, &attacker, position.into(), own.as_ref().unwrap_or(settings), kind);
+    }
+
+    /// HitboxIdentity.IsDamageable.
+    pub(crate) fn may_hurt(&self, attacker: Team, victim: u32) -> bool {
+        self.auth.config.friendly_fire || self.enemy_of(attacker, victim)
     }
 
     /// ExplosionGrenade.Explode.
@@ -409,9 +480,21 @@ impl World {
         let player = attacker.hub.map(Player);
         let shown = ExplosionKind::from_index(kind.into()).unwrap_or(ExplosionKind::Custom);
         let position = <[f32; 3]>::from(position).into();
+        let by = self.inventory.throwables.exploding.take();
+        self.lab_extra(&(by, settings.numbers()));
         let Some(asked) = ask!(self, srv, ExplosionSpawning { player, position, kind: shown }) else {
             return;
         };
+        // DestroyDoors, ExplosionType, Player and Settings.
+        let answer = self.lab_answer::<(bool, u8, Option<u32>, [f32; 9])>();
+        let doors = answer.as_ref().is_none_or(|a| a.0);
+        let kind = answer.as_ref().map_or(kind, |a| a.1);
+        let own = answer.as_ref().map(|a| settings.tuned(a.3.map(crate::plugins::finite)));
+        let settings = own.as_ref().unwrap_or(settings);
+        let other = answer.as_ref().filter(|a| a.2 != attacker.hub).map(|a| a.2.map_or_else(Footprint::null, |id| self.footprint(id)));
+        let attacker = other.as_ref().unwrap_or(attacker);
+        let player = attacker.hub.map(Player);
+        let shown = ExplosionKind::from_index(kind.into()).unwrap_or(ExplosionKind::Custom);
         let position = Vector::from(crate::plugins::point(asked.position));
         // ExplosionGrenade.OnExploded subscribers.
         self.hazards_exploded(srv, position.into());
@@ -479,7 +562,7 @@ impl World {
             let victim = self.current_role(id).map_or(Role::None, |r| r.role);
             if duration > 0.
                 && victim.is_alive()
-                && (own || self.role_damageable(attacker.role, victim))
+                && (own || self.may_hurt(attacker.team(), id))
             {
                 let minimal = settings.minimal;
                 for (effect, scale) in [
@@ -526,6 +609,9 @@ impl World {
         }
         // InteractableCollider doors.
         for door in self.doors_in_sphere(position.into(), radius) {
+            if !doors {
+                break;
+            }
             let distance = (Vector::from(self.door_position(door)) - position).norm();
             let damage = evaluate(&settings.door, distance);
             if damage > 0. {
@@ -578,6 +664,7 @@ impl World {
             body.velocity += dir * (settings.force / mass) * (1. - distance / radius);
             body.wake();
         }
+        self.lab_extra(&(by, doors));
         tell!(self, srv, ExplosionSpawned { player, position: asked.position, kind: shown });
     }
 
@@ -606,11 +693,10 @@ impl World {
         srv: &mut Server,
         owner: &Footprint,
         position: Vector<f32>,
-        kind: ItemType,
+        settings: &Flash,
+        net: u32,
     ) {
-        let Some(settings) = projectile(kind).and_then(|p| p.flash.as_ref()) else {
-            return;
-        };
+        let blind_time = settings.blind;
         let range = settings.blinding.last().map_or(0., |k| k.0);
         let mut hits = 0;
         let mut ids = self.hub_ids();
@@ -624,7 +710,7 @@ impl World {
             };
             if (position - at).norm_squared() > range * range
                 || owner.hub == Some(id)
-                || !self.role_damageable(owner.role, role)
+                || !self.may_hurt(owner.team(), id)
             {
                 continue;
             }
@@ -643,6 +729,9 @@ impl World {
                 camera.into(),
                 crate::layout::geometry::VISION,
             ) {
+                continue;
+            }
+            if !self.patches_allow(srv, Point::Flashed, &(net, id)) {
                 continue;
             }
             let offset = position - camera;
@@ -666,7 +755,7 @@ impl World {
             let deafen = if facing {
                 evaluate(&settings.deafen, distance)
             } else {
-                blur * settings.blind
+                blur * blind_time
             };
             if deafen > settings.minimal {
                 self.enable_effect(id, DEAFENED, deafen);
@@ -677,11 +766,11 @@ impl World {
                 .is_some_and(|e| e.values[FLASHED] != 0);
             if blinding > settings.minimal && !flashed {
                 hits += 1;
-                self.enable_effect(id, FLASHED, blinding * settings.blind);
+                self.enable_effect(id, FLASHED, blinding * blind_time);
                 self.log_flash(id, "flashed", owner);
             }
             if distance <= 10. {
-                self.enable_effect(id, BLURRED, blur * settings.blind + settings.blur * blur);
+                self.enable_effect(id, BLURRED, blur * blind_time + settings.blur * blur);
                 self.log_flash(id, "blinded", owner);
             }
         }
@@ -739,6 +828,7 @@ impl World {
         owner: &Footprint,
         position: Vector<f32>,
         kind: ItemType,
+        lockdown: Option<f32>,
     ) {
         if owner.is_set && owner.role.team() == Team::Scps {
             return;
@@ -751,8 +841,9 @@ impl World {
         if let Some(hub) = owner.hub.filter(|_| owner.is_set && self.computers.keys().any(watching)) {
             self.achieve(srv, hub, crate::achievements::Name::SignalLost);
         }
-        self.shatter_camera(srv, room);
-        let lockdown = projectile(kind).and_then(|p| p.lockdown).unwrap_or(13.);
+        let lamp = self.inventory.throwables.exploding.take().unwrap_or_default();
+        self.shatter_camera(srv, room, lamp);
+        let lockdown = lockdown.or(projectile(kind).and_then(|p| p.lockdown)).unwrap_or(LOCKDOWN);
         let gate = self
             .teslas
             .gates
@@ -1038,9 +1129,10 @@ impl World {
             let motion = position - prev;
             let velocity = motion / (now - last_time) as f32;
             let damage = evaluate(&settings.damage, ball.speed);
-            let ignore_ff = !self.inventory.throwables.projectiles[&net].owner.is_set
-                || now > ball.activation + f64::from(settings.ff);
-            let owner = self.inventory.throwables.projectiles[&net].owner.clone();
+            let live = &self.inventory.throwables.projectiles[&net];
+            let spared = live.tuned[0].unwrap_or(settings.ff);
+            let ignore_ff = !live.owner.is_set || now > ball.activation + f64::from(spared);
+            let owner = live.owner.clone();
             let mut ids = self.hub_ids();
             ids.sort_unstable();
             for id in ids {
@@ -1246,7 +1338,7 @@ mod tests {
         owner.role = Role::NtfSergeant;
         l.drain();
         l.world
-            .flash(&mut l.server, &owner, at, ItemType::GrenadeFlash);
+            .flash(&mut l.server, &owner, at, projectile(ItemType::GrenadeFlash).unwrap().flash.as_ref().unwrap(), 0);
         let fx = l
             .world
             .get::<crate::state::PlayerEffectsController>(b, 2)
@@ -1362,7 +1454,7 @@ mod tests {
         let mut owner = l.world.footprint(a);
         owner.role = Role::NtfSergeant;
         l.world
-            .flash(&mut l.server, &owner, at, ItemType::GrenadeFlash);
+            .flash(&mut l.server, &owner, at, projectile(ItemType::GrenadeFlash).unwrap().flash.as_ref().unwrap(), 0);
         let fx = l
             .world
             .get::<crate::state::PlayerEffectsController>(b, 2)
@@ -1480,6 +1572,7 @@ mod tests {
             &Footprint::default(),
             at.into(),
             ItemType::SCP2176,
+            None,
         );
         assert!(l.world.is_in_darkened_room(at));
         assert_eq!(

@@ -11,6 +11,7 @@ use crate::{
 };
 use crate::join::{ban_seconds, command_tokens};
 use sl_auth::bans::BanType;
+use crate::plugins::Console;
 use sl_plugin::{api::Ban, command::CommandOrigin, events::BanIssuing, types::BanKind};
 use std::{fmt::Write, net::IpAddr};
 
@@ -106,11 +107,11 @@ impl World {
         args: &[&str],
     ) -> Option<(bool, String)> {
         let origin = if sender == CommandSender::Console { CommandOrigin::ServerConsole } else { CommandOrigin::RemoteAdmin };
-        self.run_command(srv, sender.player(), origin, name, args, |world, srv, name, args| {
+        self.run_command(srv, sender.player(), (origin, Console::RemoteAdmin), name, args, |world, srv, name, args| {
             world.game_admin_command(srv, sender, name, args)
         })
     }
-    fn game_admin_command(&mut self, srv: &mut Server, sender: CommandSender, name: &str, args: &[&str]) -> Option<(bool, String)> {
+    pub(crate) fn game_admin_command(&mut self, srv: &mut Server, sender: CommandSender, name: &str, args: &[&str]) -> Option<(bool, String)> {
         let n = sender.player();
         let audit = self.begin_audit(n, name, args);
         let reply = self
@@ -257,7 +258,7 @@ impl World {
         reason: &str,
         seconds: u32,
     ) -> std::io::Result<()> {
-        let issued = std::time::UNIX_EPOCH.elapsed().map_or(0, |t| t.as_secs() as i64);
+        let issued = crate::chance::utc().unix_timestamp();
         let ban = Ban {
             kind,
             id: id.into(),
@@ -267,11 +268,32 @@ impl World {
             issued,
             expires: issued + i64::from(seconds),
         };
+        let past = self.lab_knows();
+        let mut ban = ban;
+        let wanted = self.wants::<crate::plugins::more::BanReplacing>() || self.wants::<crate::plugins::more::BanReplaced>();
+        let known = if wanted { self.bans().map_err(std::io::Error::other)?.list(list_of(ban.kind)) } else { Vec::new() };
+        let old = known.into_iter().find(|old| old.id == ban.id).map(|old| Ban {
+            kind: ban.kind,
+            id: old.id,
+            nickname: old.nickname,
+            issuer: old.issuer,
+            reason: old.reason,
+            issued: old.issued,
+            expires: old.expires,
+        });
+        if let Some(old) = &old {
+            let Some(asked) = lab_ask!(self, srv, BanReplacing { ban: ban.clone(), old: old.clone() }) else { return Ok(()) };
+            ban = asked.ban;
+        }
+        self.lab_extra(&past);
         let Some(BanIssuing { ban, .. }) = ask!(self, srv, BanIssuing { ban }) else { return Ok(()) };
         let seconds = (ban.expires - ban.issued).clamp(1, u32::MAX.into()) as u32;
         let list = self.bans().map_err(std::io::Error::other)?;
         list.issue(list_of(ban.kind), &ban.id, &ban.nickname, &ban.issuer, &ban.reason, seconds)?;
-        tell!(self, srv, BanIssued { ban });
+        tell!(self, srv, BanIssued { ban: ban.clone() });
+        if let Some(old) = old {
+            lab_tell!(self, srv, BanReplaced { ban, old });
+        }
         Ok(())
     }
     pub(crate) fn revoke_ban(&mut self, srv: &mut Server, kind: BanKind, id: &str) -> Result<(), String> {
@@ -378,21 +400,52 @@ impl World {
 
     /// ServerConfigSynchronizer.RefreshMainBools and ServerName.
     pub(crate) fn refresh_scene_config(&mut self) {
+        self.plugins.rules.friendly_fire = None;
         let friendly_fire = self.auth.config.friendly_fire;
         self.scene_config.flags = (self.scene_config.flags & !1) | u8::from(friendly_fire);
+        self.show_scene_config();
+    }
+    /// Sends the clients what is new of the settings they see.
+    fn show_scene_config(&mut self) {
+        let Some((net, component)) = self.config_sync else { return };
         let next = self.scene_config.clone();
-        if let Some((net, component)) = self.config_sync {
-            self.edit::<SyncConfig>(net, component, 0b11).copy_vars(&next);
+        let changed = self.edit::<SyncConfig>(net, component, 0).renew(&next);
+        self.edit::<SyncConfig>(net, component, changed);
+    }
+    /// ServerConfigSynchronizer.RefreshAllConfigs after the files were read again. The name has its own way.
+    pub(crate) fn reload_scene_config(&mut self, roles: &sl_config::YamlConfig) {
+        self.plugins.rules.friendly_fire = None;
+        let before = &self.scene_config;
+        let (name, disabled) = (before.name.clone(), before.flags & 2);
+        self.scene_config = SyncConfig::new(&self.auth.config, roles);
+        self.scene_config.name = name;
+        self.scene_config.flags |= disabled;
+        self.show_scene_config();
+        self.tell_patches(crate::plugins::Point::AdminConfig, &());
+    }
+    /// A plugin changed the settings that clients see. False if this is not the object with them.
+    pub(crate) fn give_scene_config(&mut self, net: u32, component: usize, state: &[u8]) -> bool {
+        if self.config_sync != Some((net, component)) {
+            return false;
         }
+        let Ok(next) = self.scene_config.read(state) else { return false };
+        self.scene_config = next;
+        self.show_scene_config();
+        true
     }
 
+    /// AchievementManager.AchievementsDisabled.
+    pub(crate) fn disable_achievements(&mut self, disabled: bool) {
+        self.scene_config.flags = (self.scene_config.flags & !2) | u8::from(disabled) << 1;
+        self.show_scene_config();
+    }
     pub(crate) fn set_friendly_fire(&mut self, enabled: bool) {
         self.auth.config.friendly_fire = enabled;
         self.refresh_scene_config();
     }
 
     /// RAConfigCommand.
-    fn set_config(&mut self, srv: &Server, args: &[&str]) -> Reply {
+    fn set_config(&mut self, srv: &mut Server, args: &[&str]) -> Reply {
         if args.len() < 2 {
             return Err("To execute this command provide at least 2 arguments!".into());
         }
@@ -888,9 +941,9 @@ mod tests {
         };
         assert_eq!(run(&mut l, a, "ld entrance 5").1, "Locked down Entrance for 5 seconds.");
         assert!(locked(&l, 3) && !locked(&l, 1));
-        l.world.update_doors(4.9);
+        l.world.update_doors(&mut l.server, 4.9);
         assert!(locked(&l, 3));
-        l.world.update_doors(0.2);
+        l.world.update_doors(&mut l.server, 0.2);
         assert!(!locked(&l, 3));
         assert_eq!(run(&mut l, a, "lockdown").1, "Locked down the facility.");
         assert!(locked(&l, 1) && locked(&l, 4));

@@ -282,7 +282,7 @@ impl Random {
     }
     pub(crate) fn new(seed: i32) -> Self {
         let mut state = [0; 56];
-        let mut last = 161803398 - seed;
+        let mut last = 161803398 - seed.checked_abs().unwrap_or(i32::MAX);
         state[55] = last;
         let mut next = 1;
         for i in 1..55 {
@@ -413,6 +413,69 @@ impl Placed {
         ]
     }
 }
+/// The places of the waypoints axis by axis, to find the nearest one.
+#[derive(Default)]
+struct Nearest {
+    at: [Vec<f32>; 3],
+    /// The squares of the distances up to which each one is certainly the nearest: less than halfway to the next one.
+    calm: Vec<f32>,
+    /// The last answers. Several parts of a frame ask where the same player is, and many players stand still.
+    recent: Vec<std::cell::Cell<([u32; 3], u16)>>,
+    /// The last answers in every part of the map. Most players stay with one for some time.
+    around: Vec<std::cell::Cell<u16>>,
+}
+impl Nearest {
+    const RECENT: usize = 512;
+    const NOTHING: u16 = u16::MAX;
+    fn new(waypoints: &[Vec3]) -> Self {
+        let next = |i: usize| {
+            let others = waypoints.iter().enumerate().filter(|&(j, _)| j != i);
+            others.map(|(_, w)| distance2(*w, waypoints[i])).fold(f32::INFINITY, f32::min)
+        };
+        Self {
+            calm: (0..waypoints.len()).map(|i| next(i) / 4. * 0.99).collect(),
+            around: vec![std::cell::Cell::new(0); Self::RECENT],
+            at: std::array::from_fn(|axis| waypoints.iter().map(|w| w[axis]).collect()),
+            recent: vec![std::cell::Cell::new(([0; 3], Self::NOTHING)); Self::RECENT],
+        }
+    }
+    /// The last of the nearest ones.
+    fn find(&self, position: Vec3) -> usize {
+        let key = position.map(f32::to_bits);
+        let hash = key.iter().fold(0_u64, |h, &k| (h.rotate_left(5) ^ u64::from(k)).wrapping_mul(0x517C_C1B7_2722_0A95));
+        let Some(slot) = self.recent.get(hash as usize >> 20 & (Self::RECENT - 1)) else { return 0 };
+        let (known, index) = slot.get();
+        if known == key && index != Self::NOTHING {
+            return index.into();
+        }
+        let cell = position.iter().fold(0_u32, |h, &v| (h.rotate_left(5) ^ (v * 0.25).floor() as i32 as u32).wrapping_mul(0x9E37_79B1));
+        let around = &self.around[cell as usize >> 16 & (Self::RECENT - 1)];
+        let index = usize::from(around.get());
+        if self.calm.get(index).is_some_and(|&calm| distance2(self.at.each_ref().map(|v| v[index]), position) < calm) {
+            slot.set((key, index as u16));
+            return index;
+        }
+        let [x, y, z] = &self.at;
+        let count = x.len().min(y.len()).min(z.len()).min(256);
+        let mut distances = [0_f32; 256];
+        let mut least = f32::INFINITY;
+        for (((d, x), y), z) in distances[..count].iter_mut().zip(&x[..count]).zip(&y[..count]).zip(&z[..count]) {
+            let (x, y, z) = (x - position[0], y - position[1], z - position[2]);
+            *d = x * x + y * y + z * z;
+        }
+        for &d in &distances[..count] {
+            least = if d < least { d } else { least };
+        }
+        let index = distances[..count].iter().rposition(|&d| d == least).unwrap_or(0);
+        around.set(index as u16);
+        slot.set((key, index as u16));
+        index
+    }
+}
+
+/// The place of a waypoint that is gone.
+const NOWHERE: Vec3 = [f32::INFINITY; 3];
+
 fn distance2(a: Vec3, b: Vec3) -> f32 {
     a.into_iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum()
 }
@@ -438,7 +501,14 @@ pub(crate) struct Layout {
     links: Vec<Link>,
     rooms: Vec<Placed>,
     pub(crate) elevators: Vec<elevators::Chamber>,
+    /// The NetIdWaypoints, by their numbers from 32 on. Where one is gone, nothing is near.
     waypoints: Vec<Vec3>,
+    /// The objects they belong to, or 0.
+    waypoint_nets: Vec<u32>,
+    nearest: Nearest,
+    surface_height: Option<f32>,
+    /// Where the first room of each name is.
+    named: HashMap<u8, Vec3>,
     stream: Vec<Spawn>,
     pub(crate) scene: geometry::Scene,
     pub(super) pending: Option<Vec<Component>>,
@@ -603,6 +673,11 @@ impl Layout {
             layout.stream.push(spawn);
         }
         layout.register_cameras();
+        layout.nearest = Nearest::new(&layout.waypoints);
+        layout.surface_height = layout.rooms.iter().find(|r| r.zone == 4).map(|r| r.position[1]);
+        for r in &layout.rooms {
+            layout.named.entry(r.room.name).or_insert(r.position);
+        }
         layout
     }
     fn spawn_grids(&self, role: RoleTypeId, rng: &mut UnityRandom<impl crate::unity_random::Source>) -> Option<Vec<Vec<SpawnGrid>>> {
@@ -682,15 +757,7 @@ impl Layout {
         if let Some(point) = self.relative_to_toy(position, yaw, lift.is_some()).or(lift) {
             return Some(point);
         }
-        // The last of the nearest ones.
-        let mut nearest = (f32::INFINITY, 0);
-        for (i, w) in self.waypoints.iter().enumerate() {
-            let distance = distance2(*w, position);
-            if distance <= nearest.0 {
-                nearest = (distance, i);
-            }
-        }
-        let index = nearest.1;
+        let index = self.nearest.find(position);
         let anchor = self.waypoints.get(index)?;
         Some(SpawnPoint {
             waypoint: u8::try_from(index + 32).ok()?,
@@ -705,8 +772,31 @@ impl Layout {
         if waypoint < 32 {
             return self.elevator(waypoint).map(|e| e.absolute(relative));
         }
-        let anchor = self.waypoints.get(usize::from(waypoint.checked_sub(32)?))?;
+        let anchor = self.waypoints.get(usize::from(waypoint.checked_sub(32)?)).filter(|w| **w != NOWHERE)?;
         Some(std::array::from_fn(|axis| anchor[axis] + relative[axis]))
+    }
+    /// NetIdWaypoint.Start of something that joins the map later: the game numbers all of them again, by their netIds.
+    pub(crate) fn add_net_waypoint(&mut self, net: u32, position: Vec3) {
+        let there = self.waypoint_nets.iter().copied().zip(self.waypoints.iter().copied());
+        let mut all: Vec<(u32, Vec3)> = there.filter(|w| w.0 != 0 && w.0 != net).collect();
+        // There are no numbers for more.
+        if all.len() < 222 {
+            all.push((net, position));
+        }
+        all.sort_unstable_by_key(|w| w.0);
+        (self.waypoint_nets, self.waypoints) = all.into_iter().unzip();
+        self.nearest = Nearest::new(&self.waypoints);
+    }
+    /// NetIdWaypoint.OnDestroy: the others keep their numbers for now. Whether there was one.
+    pub(crate) fn remove_net_waypoint(&mut self, net: u32) -> bool {
+        let Some(i) = self.waypoint_nets.iter().position(|w| *w == net) else { return false };
+        (self.waypoint_nets[i], self.waypoints[i]) = (0, NOWHERE);
+        self.nearest = Nearest::new(&self.waypoints);
+        true
+    }
+    /// The netIds of the objects with the numbers from 32 on, 0 for those that are gone.
+    pub(crate) fn waypoint_objects(&self) -> &[u32] {
+        &self.waypoint_nets
     }
     pub(crate) fn toy_waypoint(&self, id: u8) -> Option<&ToyWaypoint> {
         self.toy_waypoints.iter().find(|w| w.id == id)
@@ -757,6 +847,12 @@ impl Layout {
         }
         id
     }
+    pub(crate) fn change_toy_waypoint(&mut self, id: u8, pose: geometry::Pose, bounds: Vec3, priority: f32) {
+        if let Some(waypoint) = self.toy_waypoints.iter_mut().find(|w| w.id == id) {
+            waypoint.pose = pose;
+            waypoint.claim = Claim::Toy(bounds, priority);
+        }
+    }
     pub(crate) fn remove_toy_waypoint(&mut self, id: u8) {
         self.toy_waypoints.retain(|w| w.id != id);
     }
@@ -793,10 +889,7 @@ impl Layout {
             .collect()
     }
     pub(crate) fn surface(&self, position: Vec3) -> bool {
-        self.rooms
-            .iter()
-            .find(|r| r.zone == 4)
-            .is_some_and(|r| (position[1] - r.position[1]).abs() < 100.)
+        self.surface_height.is_some_and(|height| (position[1] - height).abs() < 100.)
     }
     pub(crate) fn inside_lift(&self, position: Vec3) -> bool {
         self.elevators.iter().any(|c| c.relative(position, 0.).is_some())
@@ -836,7 +929,16 @@ impl Layout {
     }
     /// RoomUtils.TryFindRoom by RoomName: the first placed room's origin.
     pub(crate) fn room_position(&self, name: u8) -> Option<Vec3> {
-        self.rooms.iter().find(|r| r.room.name == name).map(|r| r.position)
+        self.named.get(&name).copied()
+    }
+    /// Every room: the place of its prefab in the game's files, zone, position, yaw, the first asset id of its objects and
+    /// how many it has.
+    pub(crate) fn placed(&self) -> Vec<(u32, u8, Vec3, f32, u32, u32)> {
+        self.rooms.iter().map(|r| (r.key, r.zone, r.position, r.yaw, r.first, r.room.objects.len() as u32)).collect()
+    }
+    /// The rooms next to each other, as pairs of their numbers.
+    pub(crate) fn neighbours(&self) -> Vec<[u32; 2]> {
+        connectors::neighbours(&self.rooms)
     }
     pub(crate) fn room_count(&self) -> usize {
         self.rooms.len()
@@ -1190,10 +1292,14 @@ impl World {
         let mut ids = Vec::with_capacity(stream.len());
         for spawn in stream {
             let net_id = self.spawn_layout_identity(srv, &mut registration, &spawn);
+            if spawn.template.point.is_some() {
+                self.layout.waypoint_nets.push(net_id);
+            }
             self.layout.scene.bind_doors(net_id, &spawn);
             self.bind_door_views(net_id, &spawn);
             ids.push(net_id);
         }
+        debug_assert_eq!(self.layout.waypoint_nets.len(), self.layout.waypoints.len());
         self.doors.clock = registration.door;
         self.finish_doors();
         self.containment_gates(false,true);
@@ -1214,6 +1320,10 @@ fn seeded_layout_and_spawn_anchors() {
         [rng.sample(), rng.sample(), rng.sample()],
         [534011718, 237820880, 1002897798]
     );
+    // A plugin may choose any number. System.Random takes it without its sign.
+    for (seed, same) in [(-7, 7), (i32::MIN, i32::MAX), (i32::MIN + 1, i32::MAX)] {
+        assert_eq!(Random::new(seed).sample(), Random::new(same).sample());
+    }
     for seed in (1..=256).chain([123456, i32::MAX]) {
         let mut layout = Layout::generate(seed);
         assert!(layout.waypoints.len() <= 224);

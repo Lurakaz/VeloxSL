@@ -7,6 +7,7 @@ use physx_sys::*;
 use rapier3d::prelude::*;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::{
+    collections::hash_map::Entry,
     ptr::{null, null_mut},
     sync::{Mutex, OnceLock},
 };
@@ -15,7 +16,7 @@ use std::{
 type MaterialKey = ([u32; 3], u8, u8);
 struct Sdk {
     physics: *mut PxPhysics,
-    cooking: *mut PxCooking,
+    kitchen: Kitchen,
     dispatcher: *mut PxDefaultCpuDispatcher,
     material: *mut PxMaterial,
     materials: HashMap<MaterialKey, *mut PxMaterial>,
@@ -33,6 +34,106 @@ pub struct Asset {
     pub triangles: &'static [u8],
     pub convex: bool,
 }
+impl Asset {
+    fn key(&self) -> (*const u8, bool) {
+        (self.vertices.as_ptr(), self.convex)
+    }
+}
+/// What it takes to cook. PhysX lets several threads do that at a time.
+#[derive(Clone, Copy)]
+struct Kitchen {
+    cooking: *mut PxCooking,
+    insertion: *mut PxPhysicsInsertionCallback,
+}
+impl Kitchen {
+    unsafe fn triangles(self, vertices: &[Point<f32>], faces: &[[u32; 3]]) -> Option<Mesh> {
+        // Nothing is left of an object with a scale of zero. PhysX prints an error for it.
+        let is_face = |f: &[u32; 3]| {
+            let [a, b, c] = f.map(|i| vertices[i as usize]);
+            (a - b).cross(&(a - c)).norm_squared() != 0.
+        };
+        if !faces.iter().any(is_face) {
+            return None;
+        }
+        let mut desc = PxTriangleMeshDesc_new();
+        set_data(&mut desc.points, vertices);
+        set_data(&mut desc.triangles, faces);
+        let mesh = PxCooking_createTriangleMesh(
+            self.cooking,
+            &desc,
+            self.insertion,
+            null_mut(),
+        );
+        (!mesh.is_null()).then_some(Mesh::Triangles(mesh))
+    }
+    /// A TerrainCollider. As a triangle mesh the surface takes ten seconds to cook.
+    unsafe fn heights(self, field: &HeightField) -> Option<Mesh> {
+        // Unity's heights span 0 to 1 in steps of an i16. Rows follow the X
+        // axis here and columns do in parry, both stored one after the other.
+        let flat = PxBitAndByte { mData: 0 };
+        let samples: Vec<_> = field
+            .heights()
+            .iter()
+            .map(|h| PxHeightFieldSample {
+                height: (h * f32::from(i16::MAX)).round() as i16,
+                materialIndex0: flat,
+                materialIndex1: flat,
+            })
+            .collect();
+        let mut desc = PxHeightFieldDesc_new();
+        (desc.nbRows, desc.nbColumns) = (field.heights().ncols() as u32, field.heights().nrows() as u32);
+        desc.samples.data = samples.as_ptr().cast();
+        desc.samples.stride = std::mem::size_of::<PxHeightFieldSample>() as u32;
+        let native = PxCooking_createHeightField(self.cooking, &desc, self.insertion);
+        let size = field.scale();
+        let scales = [
+            size.y / f32::from(i16::MAX),
+            size.x / (desc.nbRows - 1) as f32,
+            size.z / (desc.nbColumns - 1) as f32,
+        ];
+        (!native.is_null()).then_some(Mesh::Heights(native, scales))
+    }
+    unsafe fn convex(self, vertices: &[Point<f32>]) -> Option<Mesh> {
+        let mut desc = PxConvexMeshDesc_new();
+        set_data(&mut desc.points, vertices);
+        desc.flags.mBits = PxConvexFlag::eCOMPUTE_CONVEX as u16;
+        let mesh = PxCooking_createConvexMesh(
+            self.cooking,
+            &desc,
+            self.insertion,
+            null_mut(),
+        );
+        (!mesh.is_null()).then_some(Mesh::Convex(mesh))
+    }
+    unsafe fn asset(self, asset: Asset) -> Option<Mesh> {
+        fn triples<T>(data: &[u8], read: fn([u8; 4]) -> T) -> Vec<[T; 3]> {
+            data.chunks_exact(12)
+                .map(|of| std::array::from_fn(|i| read(of[i * 4..][..4].try_into().unwrap())))
+                .collect()
+        }
+        let vertices: Vec<_> = triples(asset.vertices, f32::from_le_bytes).into_iter().map(Point::from).collect();
+        if asset.convex {
+            self.convex(&vertices)
+        } else {
+            let triangles = triples(asset.triangles, u32::from_le_bytes);
+            self.triangles(&vertices, &triangles)
+        }
+    }
+    unsafe fn shape(self, shape: &SharedShape) -> Option<Mesh> {
+        if let Some(mesh) = shape.as_trimesh() {
+            self.triangles(mesh.vertices(), mesh.indices())
+        } else if let Some(field) = shape.as_heightfield() {
+            self.heights(field)
+        } else {
+            let hull = shape.as_convex_polyhedron()?;
+            self.convex(hull.points()).or_else(|| {
+                // The hull of a flat mesh has no volume to start from. Its faces do.
+                let (v, i) = hull.to_trimesh();
+                self.triangles(&v, &i)
+            })
+        }
+    }
+}
 #[derive(Clone, Copy)]
 enum Mesh {
     Triangles(*mut PxTriangleMesh),
@@ -49,21 +150,35 @@ impl Mesh {
         }
     }
 }
+/// What PhysX has to say goes to the log. Internal errors are no news: a flat hull is tried as a solid first, for example.
+unsafe extern "C" fn report(code: PxErrorCode::Enum, message: *const i8, _file: *const i8, _line: u32, _: *const std::ffi::c_void) {
+    let text = std::ffi::CStr::from_ptr(message.cast()).to_string_lossy();
+    if code == PxErrorCode::eINTERNAL_ERROR {
+        tracing::debug!("PhysX: {text}");
+    } else {
+        tracing::warn!("PhysX: {text}");
+    }
+}
 // SAFETY: process-lifetime SDK handles, accessed only under the mutex.
 // PhysX requires a single foundation even across independent test worlds.
 unsafe impl Send for Sdk {}
 fn sdk() -> std::sync::MutexGuard<'static, Sdk> {
     static SDK: OnceLock<Mutex<Sdk>> = OnceLock::new();
     SDK.get_or_init(|| unsafe {
-        let foundation = checked(physx_create_foundation());
+        let foundation = checked(phys_PxCreateFoundation(0x04010100, get_default_allocator().cast(), create_error_callback(report, null_mut())));
         let physics = checked(physx_create_physics(foundation));
         // Like Unity. It decides the order of the triangles, and with it which side of an edge
         // stops a CharacterController.
         let mut params = PxCookingParams_new(PxPhysics_getTolerancesScale(physics));
         PxMidphaseDesc_setToDefault_mut(&mut params.midphaseDesc, PxMeshMidPhase::eBVH34);
+        // Nobody asks which triangle of the original it was.
+        params.suppressTriangleMeshRemapTable = true;
+        // Some assets are in centimeters or less until they are scaled, and PhysX warns about their size.
+        PxFoundation_setErrorLevel_mut(foundation, !PxErrorCode::eDEBUG_WARNING);
+        let cooking = checked(phys_PxCreateCooking(0x04010100, foundation, &params));
         Mutex::new(Sdk {
             physics,
-            cooking: checked(phys_PxCreateCooking(0x04010100, foundation, &params)),
+            kitchen: Kitchen { cooking, insertion: checked(PxPhysics_getPhysicsInsertionCallback_mut(physics)) },
             dispatcher: checked(phys_PxDefaultCpuDispatcherCreate(0, null_mut())),
             material: checked(PxPhysics_createMaterial_mut(physics, 0.6, 0.6, 0.)),
             materials: HashMap::default(),
@@ -89,16 +204,44 @@ fn address(shape: &SharedShape) -> *const () {
     std::sync::Arc::as_ptr(&shape.0).cast()
 }
 
-/// Cooks the mesh of a shape several colliders share ahead of its first use. Returns whether
-/// PhysX takes the shape.
+/// Cooks the mesh of a shape several colliders share ahead of its first use, without holding up anyone who needs PhysX in the
+/// meantime. Returns whether PhysX takes the shape.
 pub fn prepare(shape: &SharedShape) -> bool {
-    let mut sdk = sdk();
+    if shape.as_cuboid().is_some() || shape.as_ball().is_some() || shape.as_capsule().is_some() {
+        return true;
+    }
+    let key = address(shape);
+    let (kitchen, asset, cooked) = {
+        let sdk = sdk();
+        let asset = sdk.scaled.get(&key).map(|&(_, asset, _)| asset);
+        (sdk.kitchen, asset, asset.and_then(|a| sdk.assets.get(&a.key()).copied()))
+    };
+    // SAFETY: the kitchen lasts as long as the process. A mesh somebody else has cooked by now stays.
     unsafe {
-        let native = sdk.convert(shape, &mut Isometry::identity());
-        if !native.is_null() {
-            PxShape_release_mut(native);
+        if let Some(asset) = asset {
+            let usable = match cooked {
+                Some(mesh) => mesh.is_some(),
+                None => {
+                    let mesh = kitchen.asset(asset);
+                    match sdk().assets.entry(asset.key()) {
+                        Entry::Vacant(e) => _ = e.insert(mesh),
+                        Entry::Occupied(_) => mesh.into_iter().for_each(|m| m.release()),
+                    }
+                    mesh.is_some()
+                }
+            };
+            if usable {
+                return true;
+            }
         }
-        !native.is_null()
+        if sdk().meshes.contains_key(&key) {
+            return true;
+        }
+        let mesh = kitchen.shape(shape);
+        if let Some(mesh) = mesh {
+            sdk().keep(shape, mesh);
+        }
+        mesh.is_some()
     }
 }
 
@@ -139,11 +282,71 @@ fn untag(data: *mut std::ffi::c_void) -> ColliderHandle {
     ColliderHandle::from_raw_parts(bits as u32, (bits >> 32) as u32)
 }
 fn filter(mask: u32) -> PxFilterData {
-    PxFilterData {
-        word0: mask,
-        word1: 0,
-        word2: 0,
-        word3: 0,
+    sorted_filter([mask, 0, 0])
+}
+/// By the bits of the server's own, by the layer of the engine, and by the layer of a trigger.
+fn sorted_filter([word0, word1, word2]: [u32; 3]) -> PxFilterData {
+    PxFilterData { word0, word1, word2, word3: 0 }
+}
+
+extern "C" {
+    // These are in CctCharacterController.cpp.
+    fn veloxsl_set_literal(literal: bool);
+    fn veloxsl_drop_actor(controller: *mut PxController);
+    fn veloxsl_scene_changed(controller: *mut PxController, changed: *const PxBounds3, count: u32);
+    fn veloxsl_sphere_cast(
+        controller: *mut PxController,
+        start: *const PxVec3,
+        radius: f32,
+        dir: *const PxVec3,
+        distance: f32,
+        mask: u32,
+        same: bool,
+        out_distance: *mut f32,
+        out_normal: *mut PxVec3,
+    ) -> i32;
+}
+/// In place of a number of changes: who knows where.
+const ANYWHERE: u32 = u32::MAX;
+
+/// How far results are from those by the book, by powers of ten from a tenth of a micrometer on.
+#[cfg(feature = "literal")]
+#[derive(Default)]
+struct Differences {
+    counts: [u64; 9],
+    /// Those that are of another kind, like a move that touched the ground and one that did not.
+    others: u64,
+}
+#[cfg(feature = "literal")]
+impl Differences {
+    fn add(&mut self, distance: f32, other: bool) {
+        let class = if distance < 1e-7 { 0 } else { (distance.log10() + 8.).floor().clamp(1., 8.) as usize };
+        self.counts[class] += 1;
+        self.others += u64::from(other);
+    }
+}
+/// With `CHECK`, every move and probe is compared with one by the book.
+#[cfg(feature = "literal")]
+#[derive(Default)]
+struct Check {
+    moves: [Differences; 2],
+    probes: [Differences; 2],
+    /// Of the clear differences: moves that go like mine from a neighboring position and those that do not, and the same for
+    /// probes.
+    edges: [u64; 4],
+}
+#[cfg(feature = "literal")]
+impl Drop for Check {
+    fn drop(&mut self) {
+        println!("under 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1, more; of another kind");
+        let all = self.moves.iter().chain(&self.probes);
+        for (name, d) in ["moves", "moves from 1e-5 beside", "probe distances", "probe normals"].into_iter().zip(all) {
+            let total = d.counts.iter().sum::<u64>().max(1) as f64;
+            let shares: Vec<String> = d.counts.iter().map(|&c| format!("{c}")).collect();
+            println!("{name:>24}: {} of {total}; {} ({:.4}%)", shares.join(" "), d.others, d.others as f64 / total * 100.);
+        }
+        let [moves, odd_moves, probes, odd_probes] = self.edges;
+        println!("clear differences: moves {moves} on an edge, {odd_moves} not; probes {probes} on an edge, {odd_probes} not");
     }
 }
 
@@ -157,6 +360,8 @@ struct Controller {
     mask: u32,
     /// `Scene::moves` when it last moved.
     used: u64,
+    /// How many of all `Changes` it knows.
+    seen: u64,
 }
 impl Drop for Controller {
     fn drop(&mut self) {
@@ -166,9 +371,44 @@ impl Drop for Controller {
 /// Controllers idle for this many moves belong to players that left or died.
 const EXPIRY: u64 = 1 << 14;
 
+/// Where shapes came, went or moved. PhysX only counts that something changed, which costs every controller what it knows
+/// about its surroundings, and in a round some door is always moving.
+#[derive(Default)]
+struct Changes {
+    boxes: Vec<PxBounds3>,
+    /// How many older ones are gone.
+    gone: u64,
+    /// The queries don't know the last ones yet.
+    pending: bool,
+}
+impl Changes {
+    const MOST: usize = 4096;
+    unsafe fn add(&mut self, actor: *mut PxActor) {
+        if self.boxes.len() == Self::MOST {
+            self.boxes.drain(..Self::MOST / 2);
+            self.gone += Self::MOST as u64 / 2;
+        }
+        let mut b = PxActor_getWorldBounds(actor, 1.);
+        for (lo, hi) in [(&mut b.minimum.x, &mut b.maximum.x), (&mut b.minimum.y, &mut b.maximum.y), (&mut b.minimum.z, &mut b.maximum.z)] {
+            *lo -= CHANGE_MARGIN;
+            *hi += CHANGE_MARGIN;
+        }
+        self.boxes.push(b);
+        self.pending = true;
+    }
+}
+/// More than bounds are ever off, in meters.
+const CHANGE_MARGIN: f32 = 0.02;
+
 pub struct Scene {
     scene: *mut PxScene,
     controllers: HashMap<u64, Controller>,
+    changes: Changes,
+    /// Leaves it to PhysX when a controller looks at its surroundings again. The result is the same up to the last digits,
+    /// so only runs that compare those with the original need it.
+    literal: bool,
+    #[cfg(feature = "literal")]
+    check: Option<Box<Check>>,
     moves: u64,
     actors: HashMap<ColliderHandle, (*mut PxActor, Isometry<f32>)>,
     /// Colliders with a shape that PhysX does not take, such as a mesh without area. As in
@@ -199,6 +439,8 @@ impl Default for Scene {
     fn default() -> Self {
         let sdk = sdk();
         unsafe {
+            let literal = cfg!(feature = "literal") && std::env::var_os("LITERAL").is_some();
+            veloxsl_set_literal(literal);
             let mut desc = PxSceneDesc_new(PxPhysics_getTolerancesScale(sdk.physics));
             desc.cpuDispatcher = sdk.dispatcher.cast();
             desc.filterShader = get_default_simulation_filter_shader();
@@ -206,6 +448,10 @@ impl Default for Scene {
             Self {
                 scene,
                 controllers: HashMap::default(),
+                changes: Changes::default(),
+                literal,
+                #[cfg(feature = "literal")]
+                check: std::env::var_os("CHECK").map(|_| Default::default()),
                 moves: 0,
                 actors: HashMap::default(),
                 refused: HashSet::default(),
@@ -244,6 +490,9 @@ pub struct Touch {
 unsafe extern "C" fn more_touches(_: *const PxSweepHit, _: u32, _: *mut std::ffi::c_void) -> bool {
     false
 }
+unsafe extern "C" fn more_hits(_: *const PxRaycastHit, _: u32, _: *mut std::ffi::c_void) -> bool {
+    false
+}
 unsafe extern "C" fn query_done(_: *mut std::ffi::c_void) {}
 
 fn set_data<T>(dst: &mut PxBoundedData, src: &[T]) {
@@ -266,94 +515,26 @@ impl Sdk {
             },
         )
     }
-    unsafe fn triangles(&self, vertices: &[Point<f32>], faces: &[[u32; 3]]) -> Option<Mesh> {
-        let mut desc = PxTriangleMeshDesc_new();
-        set_data(&mut desc.points, vertices);
-        set_data(&mut desc.triangles, faces);
-        // Some assets are in centimeters or less until they are scaled, and PhysX warns about their size.
-        let foundation = PxPhysics_getFoundation_mut(self.physics);
-        PxFoundation_setErrorLevel_mut(foundation, !PxErrorCode::eDEBUG_WARNING);
-        let mesh = PxCooking_createTriangleMesh(
-            self.cooking,
-            &desc,
-            PxPhysics_getPhysicsInsertionCallback_mut(self.physics),
-            null_mut(),
-        );
-        PxFoundation_setErrorLevel_mut(foundation, PxErrorCode::eMASK_ALL);
-        (!mesh.is_null()).then_some(Mesh::Triangles(mesh))
-    }
-    /// A TerrainCollider. As a triangle mesh the surface takes ten seconds to cook.
-    unsafe fn heights(&self, field: &HeightField) -> Option<Mesh> {
-        // Unity's heights span 0 to 1 in steps of an i16. Rows follow the X
-        // axis here and columns do in parry, both stored one after the other.
-        let flat = PxBitAndByte { mData: 0 };
-        let samples: Vec<_> = field
-            .heights()
-            .iter()
-            .map(|h| PxHeightFieldSample {
-                height: (h * f32::from(i16::MAX)).round() as i16,
-                materialIndex0: flat,
-                materialIndex1: flat,
-            })
-            .collect();
-        let mut desc = PxHeightFieldDesc_new();
-        (desc.nbRows, desc.nbColumns) = (field.heights().ncols() as u32, field.heights().nrows() as u32);
-        desc.samples.data = samples.as_ptr().cast();
-        desc.samples.stride = std::mem::size_of::<PxHeightFieldSample>() as u32;
-        let callback = PxPhysics_getPhysicsInsertionCallback_mut(self.physics);
-        let native = PxCooking_createHeightField(self.cooking, &desc, callback);
-        let size = field.scale();
-        let scales = [
-            size.y / f32::from(i16::MAX),
-            size.x / (desc.nbRows - 1) as f32,
-            size.z / (desc.nbColumns - 1) as f32,
-        ];
-        (!native.is_null()).then_some(Mesh::Heights(native, scales))
-    }
-    unsafe fn convex(&self, vertices: &[Point<f32>]) -> Option<Mesh> {
-        let mut desc = PxConvexMeshDesc_new();
-        set_data(&mut desc.points, vertices);
-        desc.flags.mBits = PxConvexFlag::eCOMPUTE_CONVEX as u16;
-        let mesh = PxCooking_createConvexMesh(
-            self.cooking,
-            &desc,
-            PxPhysics_getPhysicsInsertionCallback_mut(self.physics),
-            null_mut(),
-        );
-        (!mesh.is_null()).then_some(Mesh::Convex(mesh))
-    }
+    /// The cooked mesh of `asset`, if PhysX takes it.
     unsafe fn asset(&mut self, asset: Asset) -> Option<Mesh> {
-        let key = (asset.vertices.as_ptr(), asset.convex);
-        if let Some(&mesh) = self.assets.get(&key) {
-            return mesh;
-        }
-        fn triples<T>(data: &[u8], read: fn([u8; 4]) -> T) -> Vec<[T; 3]> {
-            data.chunks_exact(12)
-                .map(|of| std::array::from_fn(|i| read(of[i * 4..][..4].try_into().unwrap())))
-                .collect()
-        }
-        let vertices: Vec<_> = triples(asset.vertices, f32::from_le_bytes).into_iter().map(Point::from).collect();
-        let mesh = if asset.convex {
-            self.convex(&vertices)
-        } else {
-            let triangles = triples(asset.triangles, u32::from_le_bytes);
-            self.triangles(&vertices, &triangles)
-        };
-        self.assets.insert(key, mesh);
-        mesh
+        let kitchen = self.kitchen;
+        *self.assets.entry(asset.key()).or_insert_with(|| kitchen.asset(asset))
     }
-    unsafe fn cook(&self, shape: &SharedShape) -> Option<Mesh> {
-        if let Some(mesh) = shape.as_trimesh() {
-            self.triangles(mesh.vertices(), mesh.indices())
-        } else if let Some(field) = shape.as_heightfield() {
-            self.heights(field)
+    /// Holds on to the `mesh` of a shape for as long as others use the shape.
+    unsafe fn keep(&mut self, shape: &SharedShape, mesh: Mesh) {
+        if self.meshes.len().is_power_of_two() {
+            self.meshes.retain(|_, (shape, mesh)| {
+                let used = std::sync::Arc::strong_count(&shape.0) > 1;
+                if !used {
+                    mesh.release();
+                }
+                used
+            });
+        }
+        if let Entry::Vacant(e) = self.meshes.entry(address(shape)) {
+            e.insert((shape.clone(), mesh));
         } else {
-            let hull = shape.as_convex_polyhedron()?;
-            self.convex(hull.points()).or_else(|| {
-                // The hull of a flat mesh has no volume to start from. Its faces do.
-                let (v, i) = hull.to_trimesh();
-                self.triangles(&v, &i)
-            })
+            mesh.release();
         }
     }
     /// The new shape keeps its own reference to the mesh.
@@ -410,23 +591,14 @@ impl Sdk {
             if let Some(&(_, mesh)) = self.meshes.get(&key) {
                 return self.mesh_shape(mesh, one);
             }
-            let Some(mesh) = self.cook(shape) else {
+            let Some(mesh) = self.kitchen.shape(shape) else {
                 return null_mut();
             };
             let native = self.mesh_shape(mesh, one);
             // The library of prefab shapes holds on to its own. Shapes of a
             // single collider, such as rescaled ones, disappear with it.
             if std::sync::Arc::strong_count(&shape.0) > 1 {
-                if self.meshes.len().is_power_of_two() {
-                    self.meshes.retain(|_, (shape, mesh)| {
-                        let used = std::sync::Arc::strong_count(&shape.0) > 1;
-                        if !used {
-                            mesh.release();
-                        }
-                        used
-                    });
-                }
-                self.meshes.insert(key, (shape.clone(), mesh));
+                self.keep(shape, mesh);
             } else {
                 mesh.release();
             }
@@ -439,7 +611,10 @@ impl Scene {
     pub fn evict(&mut self, h: ColliderHandle) {
         self.refused.remove(&h);
         if let Some((actor, _)) = self.actors.remove(&h) {
-            unsafe { PxActor_release_mut(actor) }
+            unsafe {
+                self.changes.add(actor);
+                PxActor_release_mut(actor)
+            }
         }
     }
     /// Follows a moved collider without recreating its actor. Returns whether it has one.
@@ -447,10 +622,15 @@ impl Scene {
         let Some(&(actor, axis)) = self.actors.get(&h) else {
             return false;
         };
-        unsafe { PxRigidActor_setGlobalPose_mut(actor.cast(), &pose(c.position() * axis), false) }
+        unsafe {
+            self.changes.add(actor);
+            PxRigidActor_setGlobalPose_mut(actor.cast(), &pose(c.position() * axis), false);
+            self.changes.add(actor);
+        }
         true
     }
-    pub fn insert(&mut self, h: ColliderHandle, c: &Collider, mask: u32) -> bool {
+    /// Queries find a shape by its mask, or by its layer: the second number has the bit of a solid one, the third that of a trigger.
+    pub fn insert(&mut self, h: ColliderHandle, c: &Collider, mask: [u32; 3]) -> bool {
         if self.actors.contains_key(&h) || self.refused.contains(&h) {
             return true;
         }
@@ -462,7 +642,7 @@ impl Scene {
                 self.refused.insert(h);
                 return true;
             }
-            PxShape_setQueryFilterData_mut(shape, &filter(mask));
+            PxShape_setQueryFilterData_mut(shape, &sorted_filter(mask));
             if c.contact_skin() > 0. {
                 PxShape_setContactOffset_mut(shape, c.contact_skin());
             }
@@ -475,6 +655,7 @@ impl Scene {
             }
             (*actor.cast::<PxActor>()).userData = tag(h);
             PxScene_addActor_mut(self.scene, actor.cast(), null_mut());
+            self.changes.add(actor.cast());
             self.actors.insert(h, (actor.cast(), c.position().inverse() * at));
         }
         true
@@ -491,6 +672,7 @@ impl Scene {
         let size = [m.radius, height, m.slope, m.skin];
         let position = PxExtendedVec3 { x: m.center.x.into(), y: m.center.y.into(), z: m.center.z.into() };
         let step = m.step.min(m.height);
+        self.tell(owner);
         if let Some(c) = self.controllers.get_mut(&owner) {
             if [c.size[0], c.size[2], c.size[3]] == [size[0], size[2], size[3]] {
                 if c.size[1] != height {
@@ -531,11 +713,42 @@ impl Scene {
             PxControllerManager_release_mut(manager);
             return None;
         }
-        self.controllers.insert(owner, Controller { manager, controller, size, mask, used: self.moves });
+        // Nothing here looks for it: players don't collide with each other, and every query is for static shapes.
+        veloxsl_drop_actor(controller);
+        self.controllers.insert(owner, Controller { manager, controller, size, mask, used: self.moves, seen: u64::MAX });
         Some(controller)
+    }
+    /// Tells the controller of `owner` where the scene changed.
+    fn tell(&mut self, owner: u64) {
+        let (changes, scene) = (&mut self.changes, self.scene);
+        let Some(c) = self.controllers.get_mut(&owner) else {
+            return;
+        };
+        unsafe {
+            if !self.literal && std::mem::take(&mut changes.pending) {
+                PxScene_flushQueryUpdates_mut(scene);
+            }
+            let total = changes.gone + changes.boxes.len() as u64;
+            if c.seen == total {
+                return;
+            }
+            let new = c.seen.checked_sub(changes.gone).and_then(|i| changes.boxes.get(i as usize..));
+            match new {
+                Some(new) => veloxsl_scene_changed(c.controller, new.as_ptr(), new.len() as u32),
+                None => veloxsl_scene_changed(c.controller, null(), ANYWHERE),
+            }
+            c.seen = total;
+        }
     }
     /// CharacterController.Move of `owner`.
     pub fn move_capsule(&mut self, owner: u64, m: &CapsuleMove, mask: u32) -> Option<(Vector<f32>, u8)> {
+        #[cfg(feature = "literal")]
+        if self.check.is_some() {
+            return self.checked_move(owner, m, mask);
+        }
+        self.unchecked_move(owner, m, mask)
+    }
+    fn unchecked_move(&mut self, owner: u64, m: &CapsuleMove, mask: u32) -> Option<(Vector<f32>, u8)> {
         if !m
             .center
             .iter()
@@ -568,9 +781,12 @@ impl Scene {
         let Some(dir) = motion.try_normalize(1e-6) else {
             return false;
         };
+        self.nearest(origin, dir, motion.norm(), &filter(mask)) && unsafe { (*self.ray).block.distance > 0. }
+    }
+    fn nearest(&mut self, origin: Vector<f32>, dir: Vector<f32>, distance: f32, among: &PxFilterData) -> bool {
         unsafe {
             let f = PxQueryFilterData_new_1(
-                &filter(mask),
+                among,
                 PxQueryFlags {
                     mBits: PxQueryFlag::eSTATIC as u16,
                 },
@@ -579,7 +795,7 @@ impl Scene {
                 self.scene,
                 &vec3(origin),
                 &vec3(dir),
-                motion.norm(),
+                distance,
                 self.ray,
                 PxHitFlags {
                     mBits: PxHitFlag::eDEFAULT as u16,
@@ -588,8 +804,61 @@ impl Scene {
                 null_mut(),
                 null(),
             ) && (*self.ray).hasBlock
-                && (*self.ray).block.distance > 0.
         }
+    }
+    /// Physics.Raycast among layers of the engine, those of solid shapes and those of triggers, or Physics.RaycastAll, sorted by
+    /// distance. What the ray starts in does not count.
+    pub fn raycast_layers(&mut self, origin: Vector<f32>, motion: Vector<f32>, [solid, triggers]: [u32; 2], all: bool) -> Vec<Touch> {
+        const MOST: usize = 128;
+        let Some(dir) = motion.try_normalize(1e-6) else {
+            return Vec::new();
+        };
+        let among = sorted_filter([0, solid, triggers]);
+        let touch = |h: &PxRaycastHit| Touch {
+            collider: unsafe { untag((*h.actor.cast::<PxActor>()).userData) },
+            distance: h.distance,
+            point: vector![h.position.x, h.position.y, h.position.z],
+        };
+        if !all {
+            if !self.nearest(origin, dir, motion.norm(), &among) {
+                return Vec::new();
+            }
+            let hit = unsafe { &(*self.ray).block };
+            if hit.distance > 0. {
+                return vec![touch(hit)];
+            }
+        }
+        let mut hits: Vec<Touch> = unsafe {
+            let f = PxQueryFilterData_new_1(
+                &among,
+                PxQueryFlags {
+                    mBits: (PxQueryFlag::eSTATIC | PxQueryFlag::eNO_BLOCK) as u16,
+                },
+            );
+            let mut buffer = [std::mem::zeroed::<PxRaycastHit>(); MOST];
+            let callback = checked(create_raycast_callback(more_hits, query_done, buffer.as_mut_ptr(), buffer.len() as u32, null_mut()));
+            PxScene_raycast(
+                self.scene,
+                &vec3(origin),
+                &vec3(dir),
+                motion.norm(),
+                callback,
+                PxHitFlags {
+                    mBits: PxHitFlag::eDEFAULT as u16,
+                },
+                &f,
+                null_mut(),
+                null(),
+            );
+            let count = ((*callback).nbTouches as usize).min(buffer.len());
+            delete_raycast_callback(callback);
+            buffer[..count].iter().filter(|h| h.distance > 0.).map(touch).collect()
+        };
+        hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        if !all {
+            hits.truncate(1);
+        }
+        hits
     }
     /// Physics.Raycast: the nearest collider, ignoring those around the origin.
     pub fn raycast_hit(&mut self, origin: Vector<f32>, motion: Vector<f32>, mask: u32) -> Option<Touch> {
@@ -677,6 +946,82 @@ impl Scene {
                 .collect()
         }
     }
+    /// The same move by the book, and once more from a hundredth of a millimeter beside, to see what a difference in the last
+    /// digits does. Both have controllers of their own. Where the results differ, moves by the book from the neighboring
+    /// representable positions tell whether the place decides between the two on its last digit.
+    #[cfg(feature = "literal")]
+    fn checked_move(&mut self, owner: u64, m: &CapsuleMove, mask: u32) -> Option<(Vector<f32>, u8)> {
+        let by_the_book = |scene: &mut Self, copy: u64, aside: Vector<f32>| {
+            unsafe { veloxsl_set_literal(true) };
+            let literal = std::mem::replace(&mut scene.literal, true);
+            let moved = scene.unchecked_move(owner | copy << 60, &CapsuleMove { center: m.center + aside, ..*m }, mask);
+            unsafe { veloxsl_set_literal(literal) };
+            scene.literal = literal;
+            moved.map(|(center, flags)| (center - aside, flags & 7))
+        };
+        let expected = by_the_book(self, 1, Vector::zeros());
+        let beside = by_the_book(self, 2, vector![1e-5, 0., -1e-5]);
+        let moved = self.unchecked_move(owner, m, mask);
+        let (Some(a), Some(b), Some(c)) = (expected, moved, beside) else {
+            return moved;
+        };
+        let differ = |x: &(Vector<f32>, u8), y: &(Vector<f32>, u8)| (x.0 - y.0).norm() > 1e-3 || x.1 & 7 != y.1 & 7;
+        if differ(&a, &b) {
+            let digit = m.center.map(|v| (v.abs() * f32::EPSILON).max(1e-6));
+            let near = (0..27).map(|i| digit.component_mul(&vector![(i % 3) as f32 - 1., (i / 3 % 3) as f32 - 1., (i / 9) as f32 - 1.]));
+            let same = near.filter_map(|aside| by_the_book(self, 3, aside)).filter(|r| !differ(r, &b)).count();
+            self.check.as_mut().unwrap().edges[usize::from(same == 0)] += 1;
+            if same == 0 {
+                println!("MOVE owner {owner} at {:?} motion {:?} step {} mask {mask:x}: by the book {:?} {}, mine {:?} {}",
+                    m.center, m.motion, m.step, a.0 - m.center, a.1, b.0 - m.center, b.1);
+            }
+        }
+        let check = self.check.as_mut().unwrap();
+        check.moves[0].add((a.0 - b.0).norm(), a.1 & 7 != b.1 & 7);
+        check.moves[1].add((a.0 - c.0).norm(), a.1 & 7 != c.1 & 7);
+        moved
+    }
+    /// `sphere_cast` right where the player `owner` is, who asks the same again and again. If the player moves with the mask
+    /// `same`, that stands for the same shapes.
+    pub fn sphere_cast_near(&mut self, owner: u64, start: Vector<f32>, radius: f32, motion: Vector<f32>, [mask, same]: [u32; 2]) -> Option<Contact> {
+        self.tell(owner);
+        if let Some(c) = self.controllers.get(&owner) {
+            let dir = motion.try_normalize(1e-6)?;
+            let (mut distance, mut normal) = (0., vec3(Vector::zeros()));
+            // SAFETY: the controller lives as long as its entry and knows of every shape that is gone.
+            let found = unsafe {
+                veloxsl_sphere_cast(c.controller, &vec3(start), radius, &vec3(dir), motion.norm(), mask, c.mask == same, &mut distance, &mut normal)
+            };
+            #[cfg(feature = "literal")]
+            if let Some(mut check) = self.check.take() {
+                let scene = self.sphere_cast(start, radius, motion, mask);
+                let normal = vector![normal.x, normal.y, normal.z];
+                if let (Some(s), 1) = (scene, found) {
+                    check.probes[0].add((s.distance - distance).abs(), false);
+                    check.probes[1].add((s.normal - normal).norm(), false);
+                    let differ = |s: &Contact| (s.distance - distance).abs() > 1e-3 || (s.normal - normal).norm() > 0.02;
+                    if differ(&s) {
+                        let digit = start.map(|v| (v.abs() * f32::EPSILON).max(1e-6));
+                        let near = (0..27).map(|i| digit.component_mul(&vector![(i % 3) as f32 - 1., (i / 3 % 3) as f32 - 1., (i / 9) as f32 - 1.]));
+                        let same = near.filter_map(|aside| self.sphere_cast(start + aside, radius, motion, mask)).filter(|r| !differ(r)).count();
+                        check.edges[2 + usize::from(same == 0)] += 1;
+                        if same == 0 {
+                            println!("PROBE owner {owner} at {start:?} radius {radius} motion {motion:?}: scene {} {:?}, mine {distance} {normal:?}", s.distance, s.normal);
+                        }
+                    }
+                } else if found >= 0 {
+                    check.probes[0].add(0., scene.is_some());
+                }
+                self.check = Some(check);
+            }
+            match found {
+                0 => return None,
+                1 => return Some(Contact { distance, normal: vector![normal.x, normal.y, normal.z] }),
+                _ => {}
+            }
+        }
+        self.sphere_cast(start, radius, motion, mask)
+    }
     pub fn sphere_cast(
         &mut self,
         start: Vector<f32>,
@@ -731,7 +1076,7 @@ mod tests {
             let (mut set, mut scene) = (ColliderSet::new(), Scene::default());
             for (at, half) in [([0., -0.5, 0.], [5., 0.5, 5.]), ([3., top * 0.5, 0.], [2., top * 0.5, 2.])] {
                 let h = set.insert(ColliderBuilder::cuboid(half[0], half[1], half[2]).translation(at.into()));
-                assert!(scene.insert(h, &set[h], 1));
+                assert!(scene.insert(h, &set[h], [1, 0, 0]));
             }
             let mut center = vector![0., 0.96, 0.];
             for _ in 0..60 {
@@ -761,7 +1106,7 @@ mod tests {
         let scene = |shape: SharedShape| {
             let (mut set, mut scene) = (ColliderSet::new(), Scene::default());
             let h = set.insert(ColliderBuilder::new(shape).position(turn));
-            assert!(scene.insert(h, &set[h], SOLID));
+            assert!(scene.insert(h, &set[h], [SOLID, 0, 0]));
             assert!(scene.relocate(h, &set[h]));
             scene
         };
@@ -789,7 +1134,7 @@ mod tests {
         let h = set.insert(ColliderBuilder::new(terrain));
         // About 20 ms. The same triangles as a mesh took over ten seconds.
         let start = std::time::Instant::now();
-        assert!(scene.insert(h, &set[h], 1));
+        assert!(scene.insert(h, &set[h], [1, 0, 0]));
         assert!(start.elapsed().as_secs_f32() < 2., "{:?}", start.elapsed());
     }
 
@@ -807,7 +1152,7 @@ mod tests {
             .map(|(i, shape)| {
                 let at = vector![i as f32 * 10., i as f32, 0.];
                 let h = set.insert(ColliderBuilder::new(shape.clone()).translation(at));
-                assert!(scene.insert(h, &set[h], SOLID));
+                assert!(scene.insert(h, &set[h], [SOLID, 0, 0]));
                 (h, at)
             })
             .collect();
@@ -823,7 +1168,7 @@ mod tests {
         let line = SharedShape::trimesh(vec![point![-1., 0., 0.], point![0., 0., 0.], point![1., 0., 0.]], vec![[0, 1, 2]]);
         assert!(!prepare(&line) && prepare(&mesh));
         let h = set.insert(ColliderBuilder::new(line).translation(vector![0., 100., 0.]));
-        assert!(scene.insert(h, &set[h], SOLID) && scene.insert(h, &set[h], SOLID));
+        assert!(scene.insert(h, &set[h], [SOLID, 0, 0]) && scene.insert(h, &set[h], [SOLID, 0, 0]));
         assert!(scene.sphere_cast(vector![0., 102., 0.], 0.3, vector![0., -4., 0.], SOLID).is_none());
         let shared = |shape: &SharedShape| sdk().meshes.contains_key(&address(shape));
         assert!(shared(&hull) && shared(&mesh));

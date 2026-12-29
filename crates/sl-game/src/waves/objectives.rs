@@ -4,12 +4,14 @@ use super::side_of;
 use crate::{
     damage::{DamageHandler, Footprint},
     inventory::{template, ItemType},
-    roles::{is_enemy, Faction, RoleChangeReason, RoleTypeId as Role, Team},
+    roles::{Faction, RoleChangeReason, RoleTypeId as Role, Team},
     stats::StatId,
     World,
 };
+use crate::plugins::more::{ObjectiveCompleted, ObjectiveCompleting};
 use sl_core::{Server, RELIABLE};
 use sl_mirror::{message_id, NetworkWriter};
+use sl_plugin::api::{self, Player};
 
 const MESSAGE: &str = "Respawning.ObjectiveCompletionMessage";
 /// FactionInfluenceManager.Objectives indices.
@@ -32,6 +34,15 @@ impl World {
         (self.display_name(id), self.current_role(id).map_or(Role::None, |r| r.role))
     }
 
+    /// Who is said to have achieved something. Plugins can name somebody else than `id`.
+    fn achiever(&self, event: &ObjectiveCompleting, id: Option<u32>, known: Hub) -> Hub {
+        match event.player.0 {
+            0 => known,
+            other if Some(other) == id => known,
+            other => self.hub_footprint(other),
+        }
+    }
+
     /// FactionObjectiveBase.ServerSendUpdate.
     fn send_objective(
         &self,
@@ -42,7 +53,7 @@ impl World {
         extra: impl FnOnce(&mut NetworkWriter),
     ) {
         let mut w = NetworkWriter::new();
-        w.write_u16(message_id(MESSAGE));
+        w.write_u16(const { message_id(MESSAGE) });
         w.write_i32(index);
         w.write_f32(influence);
         w.write_f32(seconds);
@@ -53,13 +64,45 @@ impl World {
         }
     }
 
+    /// An objective the way plugins for LabAPI see it.
+    fn objective(id: Option<u32>, kind: i32, faction: Faction, (influence, time): (f32, f32)) -> ObjectiveCompleting {
+        ObjectiveCompleting {
+            player: Player(id.unwrap_or_default()),
+            // They come in another order there.
+            kind: [0, 1, 2, 4, 3][kind as usize],
+            faction,
+            influence,
+            time,
+            target: None,
+            generator: None,
+            item: None,
+            old: Role::None,
+            new: Role::None,
+            show: true,
+            allowed: true,
+        }
+    }
+    /// Asks plugins about an objective. What it gives and whether players are told, or `None`.
+    fn ask_objective(&mut self, srv: &mut Server, mut event: ObjectiveCompleting) -> Option<((f32, f32), ObjectiveCompleting)> {
+        if event.player.0 != 0 && self.wants::<ObjectiveCompleting>() {
+            self.emit(srv, &mut event);
+        }
+        event.allowed.then_some(((event.influence, event.time), event))
+    }
+    fn tell_objective(&mut self, srv: &mut Server, done: ObjectiveCompleting) {
+        if done.player.0 != 0 && self.wants::<ObjectiveCompleted>() {
+            let ObjectiveCompleting { player, kind, faction, influence, time, target, generator, item, old, new, show, .. } = done;
+            self.emit(srv, &mut ObjectiveCompleted { player, kind, faction, influence, time, target, generator, item, old, new, show });
+        }
+    }
+
     /// HumanKillObjective.OnKill, before the victim changes roles.
     pub(crate) fn kill_objective(&mut self, srv: &mut Server, victim: u32, handler: &DamageHandler) {
         let attacker = &handler.attacker;
         if !handler.kind.has_attacker() || attacker.hub.is_none_or(|h| self.current_role(h).is_none()) {
             return;
         }
-        let faction = attacker.role.team().faction();
+        let faction = attacker.team().faction();
         if side_of(faction).is_none() || !self.valid_enemy(attacker.role, victim) {
             return;
         }
@@ -69,8 +112,13 @@ impl World {
             r if r.team() == Team::Scps => (15., -10.),
             _ => (2., -4.),
         };
-        self.wave_reward(srv, faction, influence, seconds);
-        self.send_objective(srv, KILL, (influence, seconds), footprint(attacker), |w| write_hub(w, &killed));
+        let event = ObjectiveCompleting { target: Some(Player(victim)), ..Self::objective(attacker.hub, KILL, faction, (influence, seconds)) };
+        let Some((reward, event)) = self.ask_objective(srv, event) else { return };
+        self.wave_reward(srv, event.faction, reward.0, reward.1);
+        if event.show {
+            self.send_objective(srv, KILL, reward, self.achiever(&event, attacker.hub, footprint(attacker)), |w| write_hub(w, &killed));
+        }
+        self.tell_objective(srv, event);
     }
     /// HumanKillObjective.IsValidEnemy.
     fn valid_enemy(&self, attacker: Role, victim: u32) -> bool {
@@ -88,7 +136,7 @@ impl World {
             Team::FoundationForces | Team::ChaosInsurgency => true,
             _ => false,
         };
-        valid && is_enemy(attacker.team(), role.team())
+        valid && self.enemy_of(attacker.team(), victim)
     }
 
     /// EscapeObjective.OnServerRoleSet, before the role changes.
@@ -113,37 +161,52 @@ impl World {
             (Role::Scientist, true) => (5., -20.),
             _ => (0., 0.),
         };
-        self.wave_reward(srv, faction, influence, seconds);
-        self.send_objective(srv, ESCAPE, (influence, seconds), (self.display_name(id), next), |_| {});
+        let event = ObjectiveCompleting { old: role, new: next, ..Self::objective(Some(id), ESCAPE, faction, (influence, seconds)) };
+        let Some((reward, event)) = self.ask_objective(srv, event) else { return };
+        self.wave_reward(srv, event.faction, reward.0, reward.1);
+        if event.show {
+            self.send_objective(srv, ESCAPE, reward, self.achiever(&event, Some(id), (self.display_name(id), next)), |_| {});
+        }
+        self.tell_objective(srv, event);
     }
 
     /// GeneratorActivatedObjective.OnGeneratorEngaged.
-    pub(crate) fn generator_objective(&mut self, srv: &mut Server, activator: &Footprint, computer: bool) {
-        let (influence, seconds) = if computer { (3., -10.) } else { (0., 0.) };
+    pub(crate) fn generator_objective(&mut self, srv: &mut Server, generator: usize, activator: &Footprint, computer: bool) {
+        let reward = if computer { (3., -10.) } else { (0., 0.) };
         let faction = activator.role.team().faction();
-        self.wave_influence_add(srv, faction, influence);
-        self.wave_advance(srv, faction, seconds);
-        if computer {
-            self.send_objective(srv, GENERATOR, (influence, seconds), footprint(activator), |_| {});
+        let generator = Some(api::Generator(generator as u32));
+        let event = ObjectiveCompleting { generator, show: computer, ..Self::objective(activator.hub, GENERATOR, faction, reward) };
+        let Some((reward, event)) = self.ask_objective(srv, event) else { return };
+        self.wave_influence_add(srv, event.faction, reward.0);
+        self.wave_advance(srv, event.faction, reward.1);
+        if event.show {
+            self.send_objective(srv, GENERATOR, reward, self.achiever(&event, activator.hub, footprint(activator)), |_| {});
         }
+        self.tell_objective(srv, event);
     }
 
     /// ScpItemPickupObjective.OnItemAdded once the item is known to count.
-    pub(crate) fn pickup_objective(&mut self, srv: &mut Server, id: u32, kind: ItemType) {
+    pub(crate) fn pickup_objective(&mut self, srv: &mut Server, id: u32, serial: u16, kind: ItemType) {
         use ItemType::*;
         let Some(role) = self.current_role(id).map(|r| r.role) else {
             return;
         };
         let consumable = matches!(kind, SCP500 | SCP207 | AntiSCP207 | SCP1853 | Scp021J);
         let reward = (1., if consumable { -2. } else { -5. });
-        self.wave_reward(srv, role.team().faction(), reward.0, reward.1);
-        self.send_objective(srv, PICKUP, reward, self.hub_footprint(id), |w| w.write_u8(kind as i32 as u8));
+        let faction = role.team().faction();
+        let event = ObjectiveCompleting { item: Some(api::Item(serial.into())), ..Self::objective(Some(id), PICKUP, faction, reward) };
+        let Some((reward, event)) = self.ask_objective(srv, event) else { return };
+        self.wave_reward(srv, event.faction, reward.0, reward.1);
+        if event.show {
+            self.send_objective(srv, PICKUP, reward, self.achiever(&event, Some(id), self.hub_footprint(id)), |w| w.write_u8(kind as i32 as u8));
+        }
+        self.tell_objective(srv, event);
     }
 
     /// HumanDamageObjective.OnPlayerDamaged: every tenth of an SCP's health.
     pub(crate) fn damage_objective(&mut self, srv: &mut Server, victim: u32, handler: &DamageHandler) {
         let hurt = self.hub_footprint(victim);
-        let faction = handler.attacker.role.team().faction();
+        let faction = handler.attacker.team().faction();
         if hurt.1.team() != Team::Scps
             || hurt.1 == Role::Scp0492
             || !handler.kind.has_attacker()
@@ -162,9 +225,14 @@ impl World {
         self.waves.health_tracker.insert(victim, now);
         let steps = (now - before) as f32;
         let reward = (steps, -2. * steps);
-        self.wave_advance(srv, faction, reward.1);
-        self.wave_influence_add(srv, faction, reward.0);
-        self.send_objective(srv, DAMAGE, reward, footprint(&handler.attacker), |w| write_hub(w, &hurt));
+        let event = ObjectiveCompleting { target: Some(Player(victim)), ..Self::objective(handler.attacker.hub, DAMAGE, faction, reward) };
+        let Some((reward, event)) = self.ask_objective(srv, event) else { return };
+        self.wave_advance(srv, event.faction, reward.1);
+        self.wave_influence_add(srv, event.faction, reward.0);
+        if event.show {
+            self.send_objective(srv, DAMAGE, reward, self.achiever(&event, handler.attacker.hub, footprint(&handler.attacker)), |w| write_hub(w, &hurt));
+        }
+        self.tell_objective(srv, event);
     }
 }
 fn footprint(f: &Footprint) -> Hub {

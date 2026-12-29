@@ -62,7 +62,8 @@ pub(crate) struct Settings {
 pub(crate) struct Controller {
     pub net: u32,
     pub component: usize,
-    data: &'static Settings,
+    /// KnobChangeCooldown, TotalSequenceTime, DoorCloseTime, ItemUpgradeTime and DoorOpenTime.
+    times: [f32; 5],
     doors: [ObjectKey; 2],
     points: Vec<(u8, [f32; 3])>,
     pub intake: Vector<f32>,
@@ -140,7 +141,7 @@ impl World {
         self.scp914 = Some(Controller {
             net,
             component,
-            data,
+            times: [data.cooldown, data.duration, data.close, data.upgrade, data.open],
             doors,
             points: colliders
                 .iter()
@@ -161,6 +162,24 @@ impl World {
             self.scp914_sound(srv, KNOB_CHANGE);
         }
     }
+    /// What plugins for LabAPI see of the machine's timing.
+    pub(crate) fn scp914_times(&self) -> [f32; 5] {
+        self.scp914.as_ref().map_or([0.; 5], |c| c.times)
+    }
+    pub(crate) fn set_scp914_time(&mut self, which: usize, seconds: f32) {
+        if let Some(time) = self.scp914.as_mut().and_then(|c| c.times.get_mut(which)) {
+            *time = seconds.max(0.);
+        }
+    }
+    /// IsUpgrading and RemainingCooldown.
+    pub(crate) fn scp914_state(&self) -> (bool, f32) {
+        self.scp914.as_ref().map_or((false, 0.), |c| (c.upgrading, c.remaining))
+    }
+    pub(crate) fn set_scp914_remaining(&mut self, seconds: f32) {
+        if let Some(c) = &mut self.scp914 {
+            c.remaining = seconds;
+        }
+    }
     /// Scp914Controller.Upgrade.
     pub(crate) fn activate_scp914(&mut self, srv: &mut Server, player: Option<u32>) {
         let (player, knob) = (player.map(Player), self.knob());
@@ -169,7 +188,7 @@ impl World {
             self.set_knob(srv, asked.knob);
         }
         let Some(c) = &mut self.scp914 else { return };
-        c.remaining = c.data.duration;
+        c.remaining = c.times[1];
         c.upgrading = true;
         c.upgraded = false;
         self.scp914_sound(srv, UPGRADING);
@@ -212,11 +231,13 @@ impl World {
         }
         match collider {
             CHANGE_MODE => {
-                c.remaining = c.data.cooldown;
                 let (player, old) = (Player(player), self.knob());
                 let knob = KnobSetting::from_index(old as usize + 1).unwrap_or(KnobSetting::Rough);
                 let asked = ask!(self, srv, Scp914KnobChanging { player, old, knob });
                 if let Some(knob) = asked.map(|e| e.knob) {
+                    if let Some(c) = &mut self.scp914 {
+                        c.remaining = c.times[0];
+                    }
                     self.set_knob(srv, knob);
                     tell!(self, srv, Scp914KnobChanged { player, old, knob });
                 }
@@ -233,15 +254,16 @@ impl World {
             return;
         };
         if c.upgrading {
-            let elapsed = c.data.duration - c.remaining;
+            let [_, duration, close, upgrade, opens] = c.times;
+            let elapsed = duration - c.remaining;
             let doors = c.doors.map(|key| self.doors.find_object(&key));
             let open = doors[0].is_some_and(|i| self.doors.list[i].vars.target);
-            if elapsed >= c.data.close && elapsed < c.data.open && open {
+            if elapsed >= close && elapsed < opens && open {
                 self.set_scp914_doors(doors, false);
-            } else if elapsed >= c.data.upgrade && !c.upgraded {
+            } else if elapsed >= upgrade && !c.upgraded {
                 self.scp914.as_mut().unwrap().upgraded = true;
                 self.scp914_upgrade(srv);
-            } else if elapsed >= c.data.open && !open {
+            } else if elapsed >= opens && !open {
                 self.set_scp914_doors(doors, true);
             }
         }
@@ -310,7 +332,10 @@ impl World {
         let at = self.inventory.pickups.bodies.get(&net).map_or(Vector::zeros(), |b| b.position);
         let out: [f32; 3] = (at + self.scp914_offset()).into();
         let asked = ask!(self, srv, Scp914ProcessingPickup { pickup: Pickup(net), kind, knob, position: out.into() });
-        let Some(asked) = asked else { return };
+        let Some(mut asked) = asked else { return };
+        if let Some(knob) = self.lab_answer().and_then(|knob: u8| KnobSetting::from_index(knob.into())) {
+            asked.knob = knob;
+        }
         let results = self.upgrade_pickup(srv, net, asked.knob as u8);
         let moved = Vector::from(<[f32; 3]>::from(asked.position)) - Vector::from(out);
         if moved.norm_squared() > 0. && moved.iter().all(|v| v.is_finite()) {
@@ -323,6 +348,7 @@ impl World {
         }
         self.scp914_created(srv, &results);
         let pickups = results.into_iter().map(Pickup).collect();
+        self.lab_extra(&<[f32; 3]>::from(asked.position));
         tell!(self, srv, Scp914ProcessedPickup { old: kind, pickups, knob: asked.knob });
     }
 
@@ -348,7 +374,11 @@ impl World {
         let (player, knob) = (Player(id), KnobSetting::from_index(setting.into()).unwrap_or_default());
         let out: [f32; 3] = (Vector::from(position) + self.scp914_offset()).into();
         let asked = ask!(self, srv, Scp914ProcessingPlayer { player, knob, position: out.into() });
-        let Some(asked) = asked else { return };
+        let Some(mut asked) = asked else { return };
+        if let Some((knob, to)) = self.lab_answer::<(u8, [f32; 3])>() {
+            asked.knob = KnobSetting::from_index(knob.into()).unwrap_or(asked.knob);
+            asked.position = crate::plugins::point(to.into()).into();
+        }
         self.override_position(srv, id, asked.position.into());
         tell!(self, srv, Scp914ProcessedPlayer { player, knob });
         let setting = asked.knob as u8;
@@ -388,6 +418,7 @@ impl World {
         let (player, knob) = (Player(id), KnobSetting::from_index(setting.into()).unwrap_or_default());
         let asked = ask!(self, srv, Scp914ProcessingItem { player, item: Item(serial.into()), kind, knob });
         let Some(knob) = asked.map(|e| e.knob) else { return };
+        let knob = self.lab_answer().and_then(|knob: u8| KnobSetting::from_index(knob.into())).unwrap_or(knob);
         let setting = knob as u8;
         // AllowHolster turns false while the pin is pulled or a cancellation runs.
         self.throw_cancellation(srv, id, serial, kind);

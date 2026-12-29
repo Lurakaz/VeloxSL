@@ -12,7 +12,7 @@ use sl_plugin::{
 };
 
 /// A rotation of a plugin the game can work with.
-pub(super) fn turn(q: Quat) -> [f32; 4] {
+pub(crate) fn turn(q: Quat) -> [f32; 4] {
     let q = <[f32; 4]>::from(q);
     let length = q.iter().map(|v| v * v).sum::<f32>().sqrt();
     if length.is_finite() && length > 1e-6 { q.map(|v| v / length) } else { [0., 0., 0., 1.] }

@@ -1,10 +1,10 @@
 //! SCP-3114. Ragdoll references are Mirror NetworkBehaviours, player references
 //! are recyclable player IDs. Both are distinct from the enclosing subroutine ID.
-use crate::HashMap;
+use crate::{plugins::Point, HashMap};
 use super::{MovementEffect, PlayerId, PlayerRoleManager, Role, World};
 use crate::{
     damage::{DamageHandler, Kind, Scp3114Attack},
-    roles::{is_enemy, SpawnPoint, MANAGER},
+    roles::{SpawnPoint, MANAGER},
     stats::StatId,
     subroutines::{AbilityCooldown, Recipients, TolerantAbilityCooldown},
 };
@@ -424,9 +424,15 @@ impl World {
                 if on && s.status() != 0 {
                     return;
                 }
+                let mut dance = 0;
+                if on {
+                    dance = crate::unity_random::stream().int(0, 255) as u8;
+                    let Some(asked) = lab_ask!(self, srv, DanceStarting { player: Player(id), dance }) else { return };
+                    dance = asked.dance;
+                }
                 let s = self.movement.skeletons.get_mut(&id).unwrap();
                 if on {
-                    s.variant = crate::unity_random::stream().int(0, 255) as u8;
+                    s.variant = dance;
                     s.dance = srv.identity(id).map(|i| i.position);
                 } else {
                     s.dance = None
@@ -483,8 +489,7 @@ impl World {
             .keys()
             .copied()
             .filter(|&n| {
-                self.current_role(n)
-                    .is_some_and(|role| is_enemy(Role::Scp3114.team(), role.role.team()))
+                self.enemy_of(Role::Scp3114.team(), n)
             })
             .filter_map(|n| Some((attack.score(self, srv, n, 0.8, 1.)?, n)))
             .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -533,7 +538,7 @@ impl World {
     }
     fn acquire(&self, srv: &Server, id: u32, r: &mut NetworkReader<'_>) -> Option<Grip> {
         let target = self.read_hub(r).ok()??;
-        if !is_enemy(Role::Scp3114.team(), self.current_role(target)?.role.team())
+        if !self.enemy_of(Role::Scp3114.team(), target)
             || self.spawn_protected(target)
             || self.blocked_grip(srv, id, target)
         {
@@ -587,9 +592,13 @@ impl World {
             return;
         }
         let player = Player(id);
-        let grip = self
-            .acquire(srv, id, r)
-            .filter(|g| allowed!(self, srv, Scp3114Strangling { player, target: Player(g.target) }));
+        let mut grip = self.acquire(srv, id, r);
+        if let Some(target) = grip.as_ref().map(|g| g.target) {
+            if !self.patched_answer(srv, Point::Strangle, &(id, target), true) {
+                grip = None;
+            }
+        }
+        let grip = grip.filter(|g| allowed!(self, srv, Scp3114Strangling { player, target: Player(g.target) }));
         let Some(grip) = grip else {
             self.end_grip(srv, id, 3);
             return;
@@ -602,6 +611,11 @@ impl World {
         tell!(self, srv, Scp3114Strangled { player, target: Player(grip.target) });
     }
     fn end_grip(&mut self, srv: &mut Server, id: u32, kind: u8) {
+        // Nobody can go on holding somebody who is gone.
+        let held = self.movement.skeletons[&id].grip.map(|g| g.target).filter(|t| kind < 4 && self.movement.active(*t));
+        if held.is_some_and(|target| lab_ask!(self, srv, StrangleEnding { player: Player(id), target: Player(target) }).is_none()) {
+            return;
+        }
         let s = self.movement.skeletons.get_mut(&id).unwrap();
         let grip = s.grip.take();
         if kind != 4 {

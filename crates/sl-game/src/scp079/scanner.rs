@@ -104,11 +104,18 @@ fn read_bools(r: &mut NetworkReader<'_>, values: &mut [bool]) -> bool {
     true
 }
 
+/// One for each that is chosen.
+fn bits(list: &[bool]) -> u8 {
+    list.iter().enumerate().fold(0, |sum, (i, &on)| sum | u8::from(on) << i)
+}
+
 impl World {
     pub(super) fn scanner_input(&mut self, srv: &mut Server, id: u32, class: &str, r: &mut NetworkReader<'_>) {
         let pc = self.computers.get_mut(&id).unwrap();
+        let player = Player(id);
         match class {
             MAP => {
+                let before = pc.map.is_some();
                 // Scp079MapToggler.ServerProcessCmd: the GUI sync vars follow an open map.
                 if r.remaining() > 0 {
                     let Ok(v) = r.read_vector3() else { return };
@@ -122,6 +129,10 @@ impl World {
                     pc.map = None;
                     self.server_send_rpc_where(srv, id, MAP, |h| h != id, |w| w.write_bool(false));
                 }
+                let open = self.computers[&id].map.is_some();
+                if open != before {
+                    lab_tell!(self, srv, MapShown { player, open });
+                }
             }
             SCANNER_MENU => {
                 let Ok(open) = r.read_bool() else { return };
@@ -129,17 +140,25 @@ impl World {
                 self.server_send_rpc(srv, id, class, Recipients::Ready, |w| w.write_bool(open));
             }
             TEAMS => {
+                let before = pc.teams;
                 if !read_bools(r, &mut pc.teams) {
                     return;
                 }
                 let teams = pc.teams;
+                for (i, (&on, _)) in teams.iter().zip(&before).enumerate().filter(|(_, (on, before))| on != before) {
+                    lab_tell!(self, srv, ScanTeamChosen { player, place: i as u8, on });
+                }
                 self.server_send_rpc(srv, id, class, Recipients::Ready, |w| write_bools(w, &teams));
             }
             ZONES => {
+                let before = pc.zones;
                 if !read_bools(r, &mut pc.zones) {
                     return;
                 }
                 let zones = pc.zones;
+                for (i, (&on, _)) in zones.iter().zip(&before).enumerate().filter(|(_, (on, before))| on != before) {
+                    lab_tell!(self, srv, ScanZoneChosen { player, place: i as u8, on });
+                }
                 self.server_send_rpc(srv, id, class, Recipients::Ready, |w| write_bools(w, &zones));
             }
             _ => {}
@@ -223,6 +242,10 @@ impl World {
         }
     }
 
+    /// The teams and the zones a computer looks for, a bit for each.
+    pub(crate) fn scan_filters(&self, id: u32) -> u16 {
+        self.computers.get(&id).map_or(0, |pc| u16::from_le_bytes([bits(&pc.teams), bits(&pc.zones)]))
+    }
     fn scanning_possible(&self, id: u32) -> bool {
         let pc = &self.computers[&id];
         pc.tier() >= SCANNER_MIN_TIER && pc.zones.iter().any(|&z| z) && pc.teams.iter().any(|&t| t)
@@ -232,10 +255,26 @@ impl World {
     pub(super) fn tick_scanner(&mut self, srv: &mut Server, id: u32) {
         self.refresh_tracked(srv, id);
         let player = Player(id);
+        let chosen = |world: &Self| {
+            let s = &world.computers[&id].scanner;
+            (bits(&s.teams), bits(&s.zones))
+        };
         if self.computers[&id].scanner.step == Step::FindNewTarget {
+            self.lab_extra(&chosen(self));
             tell!(self, srv, Scp079StartedScan { player });
         }
+        let begins = self.computers[&id].scanner.step == Step::Init;
         let message = self.update_scan(srv, id);
+        if begins && message == SCAN_TIME_SYNC && self.wants::<crate::plugins::more::ScanWaiting>() {
+            let pc = &self.computers[&id];
+            let mut event = crate::plugins::more::ScanWaiting { player, teams: bits(&pc.teams), zones: bits(&pc.zones), cooldown: COUNTDOWN };
+            self.emit(srv, &mut event);
+            let countdown = crate::plugins::finite(event.cooldown).max(0.);
+            if let Some(pc) = self.computers.get_mut(&id) {
+                pc.scanner.next_scan = srv.local_time() + f64::from(countdown);
+                pc.scanner.countdown = countdown;
+            }
+        }
         if message != 0 {
             self.computers.get_mut(&id).unwrap().scanner.message = message;
             self.send_tracker(srv, id);
@@ -243,6 +282,7 @@ impl World {
         if matches!(message, SCAN_NO_RESULTS | SCAN_SUCCESSFUL) {
             let s = &self.computers[&id].scanner;
             let found = s.tracked.get(s.detected).copied().flatten().filter(|_| message == SCAN_SUCCESSFUL);
+            self.lab_extra(&chosen(self));
             tell!(self, srv, Scp079FinishedScan { player, target: found.map(|t| Player(t.hub)) });
         }
     }

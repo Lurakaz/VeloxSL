@@ -13,7 +13,7 @@ const TRIGGER_RANGE: f32 = 20.;
 /// DeathAlarmTrigger.Duration and ExplosionAlarmTrigger.Duration.
 const ALARM_DURATION: f32 = 20.;
 /// Sinkhole, with the SinkholeEnvironmentalHazard fields of its prefab.
-const SINKHOLE_ASSET: u32 = 3539746802;
+pub(super) const SINKHOLE_ASSET: u32 = 3539746802;
 const MAX_DISTANCE: f32 = 4.5;
 const MAX_HEIGHT_DISTANCE: f32 = 1.28;
 
@@ -29,6 +29,12 @@ struct Siren {
 struct Sinkhole {
     source: [f32; 3],
     affected: Vec<u32>,
+    /// MaxDistance, MaxHeightDistance and SourceOffset, which only plugins change.
+    distance: f32,
+    height: f32,
+    offset: [f32; 3],
+    /// A plugin set IsActive to false.
+    idle: bool,
 }
 
 #[derive(Default)]
@@ -45,6 +51,25 @@ impl MapHazards {
     }
     pub(super) fn forget_sinkhole(&mut self, net: u32) {
         self.sinkholes.remove(&net);
+    }
+    pub(super) fn sinkhole_players(&self, net: u32) -> Option<Vec<u32>> {
+        self.sinkholes.get(&net).map(|s| s.affected.clone())
+    }
+    pub(super) fn sinkhole_values(&self, net: u32) -> Option<super::HazardValues> {
+        self.sinkholes.get(&net).map(|s| {
+            let [x, y, z] = s.offset;
+            [s.distance, s.height, x, y, z, f32::from(u8::from(!s.idle)), -1., 0., 0., 0., 0.]
+        })
+    }
+    pub(super) fn set_sinkhole_value(&mut self, net: u32, field: u8, value: f32) {
+        let Some(s) = self.sinkholes.get_mut(&net) else { return };
+        match field {
+            0 => s.distance = value.max(0.),
+            1 => s.height = value.max(0.),
+            2..=4 => s.offset[usize::from(field - 2)] = value,
+            5 => s.idle = value == 0.,
+            _ => {}
+        }
     }
 }
 
@@ -98,14 +123,15 @@ impl World {
         }
     }
 
-    fn spawn_sinkhole(&mut self, srv: &mut Server, source: [f32; 3], rotation: [f32; 4]) -> Option<u32> {
+    pub(super) fn spawn_sinkhole(&mut self, srv: &mut Server, source: [f32; 3], rotation: [f32; 4]) -> Option<u32> {
         let (meta, _) = crate::death::prefab_meta(SINKHOLE_ASSET)?;
         self.layout.pending = Some(vec![crate::world::Component::new(Hole)]);
         let identity = Identity::new(SINKHOLE_ASSET, 0, meta)
             .with_transform(source, rotation)
             .named("Sinkhole(Clone)");
         let net = srv.spawn(identity, None, self);
-        self.hazards.map.sinkholes.insert(net, Sinkhole { source, affected: Vec::new() });
+        let hole = Sinkhole { source, affected: Vec::new(), distance: MAX_DISTANCE, height: MAX_HEIGHT_DISTANCE, offset: [0.; 3], idle: false };
+        self.hazards.map.sinkholes.insert(net, hole);
         Some(net)
     }
 
@@ -141,26 +167,29 @@ impl World {
             .filter_map(|&id| Some((id, srv.identity(id)?.position, self.hazard_ignores(id))))
             .collect();
         let mut sinking = Vec::new();
-        let (mut entering, mut left) = (Vec::new(), Vec::new());
+        let (mut entering, mut left, mut staying) = (Vec::new(), Vec::new(), Vec::new());
         for (&net, hole) in &mut self.hazards.map.sinkholes {
             for &(id, at, ignored) in &players {
                 let affected = hole.affected.contains(&id);
-                if in_area(hole.source, at, MAX_DISTANCE, MAX_HEIGHT_DISTANCE) {
-                    if !affected && ignored {
+                let source = std::array::from_fn(|i| hole.source[i] + hole.offset[i]);
+                if in_area(source, at, hole.distance, hole.height) {
+                    if !affected && (ignored || hole.idle) {
                         continue;
                     }
                     if !affected {
                         entering.push((net, id));
                         continue;
                     }
+                    staying.push((net, id));
                 } else if affected {
-                    hole.affected.retain(|&v| v != id);
                     left.push((net, id));
-                } else {
-                    continue;
+                    sinking.push(id);
                 }
-                sinking.push(id);
             }
+        }
+        for stays in staying.chunk_by(|a, b| a.0 == b.0) {
+            let list = stays.iter().map(|s| s.1).collect();
+            sinking.extend(self.who_stays(srv, stays[0].0, list));
         }
         for (net, id) in entering {
             let (player, hazard) = (Player(id), Hazard(net));
@@ -177,6 +206,12 @@ impl World {
             self.set_sinking(id);
         }
         for (net, id) in left {
+            if !self.may_leave_hazard(srv, net, id) {
+                continue;
+            }
+            if let Some(hole) = self.hazards.map.sinkholes.get_mut(&net) {
+                hole.affected.retain(|&v| v != id);
+            }
             self.tell_left_hazard(net, id);
         }
     }

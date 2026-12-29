@@ -4,7 +4,6 @@ use super::{effects::index::*, World};
 use crate::{
     damage::{translations, DamageHandler, Kind},
     layout::geometry::{ATTACK, VISION},
-    roles::is_enemy,
     stats::StatId,
 };
 use rapier3d::prelude::Vector;
@@ -192,8 +191,7 @@ impl World {
         let Some((_, rotation)) = self.camera_pose(srv, id) else {
             return;
         };
-        let (Some(from), Some(role)) = (srv.identity(id).map(|i| i.position), self.current_role(id).map(|r| r.role))
-        else {
+        let (Some(from), Some(team)) = (srv.identity(id).map(|i| i.position), self.team_of(id)) else {
             return;
         };
         let forward = rotation * Vector::z();
@@ -202,16 +200,14 @@ impl World {
             if target == id || !self.movement.active(target) {
                 continue;
             }
-            let (Some(at), Some(victim)) =
-                (srv.identity(target).map(|i| i.position), self.current_role(target).map(|r| r.role))
-            else {
+            let Some(at) = srv.identity(target).map(|i| i.position).filter(|_| self.current_role(target).is_some()) else {
                 continue;
             };
             let delta = Vector::from(at) - Vector::from(from);
             let distance = delta.norm();
             let dot = if distance == 0. { 0. } else { delta.dot(&forward) / distance };
             if distance > 5.
-                || !self.role_damageable(role, victim)
+                || !self.may_hurt(team, target)
                 || !(distance < 0.7 || dot >= 0.75)
                 || self.layout.scene.obstructed(from, at, ATTACK)
             {
@@ -223,7 +219,7 @@ impl World {
             let damage = if 45. < hume { 45. } else { 15. + hume / 3. };
             let h = self.explosion_damage(target, self.footprint(id), [0.; 3], damage, 100, EXPLOSION_CUSTOM);
             if self.deal_damage(srv, target, h.clone()) {
-                hit |= self.hitmarker_allowed(&h, target);
+                hit |= self.hitmarker_allowed(srv, &h, target);
             }
         }
         if hit {
@@ -286,7 +282,7 @@ impl World {
             return;
         }
         for other in self.hub_ids() {
-            let enemy = self.current_role(other).is_some_and(|r| is_enemy(role.team(), r.role.team()));
+            let enemy = self.enemy_of(role.team(), other);
             if other == id
                 || !enemy
                 || !self.movement.active(other)
@@ -382,15 +378,15 @@ impl World {
 
     /// Metal.OnServerProcessFall.
     fn metal_landing(&mut self, srv: &mut Server, id: u32, damage: f32) {
-        let (Some(at), Some(role)) = (srv.identity(id).map(|i| i.position), self.current_role(id).map(|r| r.role))
-        else {
+        let (Some(at), Some(team)) = (srv.identity(id).map(|i| i.position), self.team_of(id)) else {
             return;
         };
         for target in self.hub_ids() {
             let near = |i: &sl_core::Identity| (Vector::from(i.position) - Vector::from(at)).norm_squared() <= 4.;
             if target == id
                 || !self.movement.active(target)
-                || !self.current_role(target).is_some_and(|r| self.role_damageable(role, r.role))
+                || self.current_role(target).is_none()
+                || !self.may_hurt(team, target)
                 || !srv.identity(target).is_some_and(near)
             {
                 continue;

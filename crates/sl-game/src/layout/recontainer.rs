@@ -33,11 +33,10 @@ pub(crate) struct Recontainer {
     locked_lifts: Vec<(usize, usize)>,
 }
 
-fn scp_but_not_079(role: Role) -> bool {
-    role.team() == Team::Scps && role != Role::Scp079
-}
-
 impl World {
+    fn scp_but_not_079(&self, id: u32) -> bool {
+        self.team_of(id) == Some(Team::Scps) && self.current_role(id).is_some_and(|r| r.role != Role::Scp079)
+    }
     fn recontainer_announce(&mut self, tts: String, kill: bool, delay: bool, parts: Vec<Part>) {
         let payload = Payload::translated(tts, parts);
         let mut a = Announcement::new(payload, 0., 1.);
@@ -55,7 +54,7 @@ impl World {
     }
 
     /// Scp079Recontainer.Recontain.
-    fn recontain(&mut self, delay: bool) {
+    pub(crate) fn recontain(&mut self, delay: bool) {
         if self.layout.recontainer.already_recontained {
             return;
         }
@@ -114,10 +113,10 @@ impl World {
     /// Scp079Recontainer.OnServerRoleChanged (PlayerRoleManager.OnServerRoleSet).
     pub(crate) fn recontainer_role_set(&mut self, srv: &mut Server, id: u32, new_role: Role) {
         if new_role != Role::Spectator
-            || !self.current_role(id).is_some_and(|r| scp_but_not_079(r.role))
+            || !self.scp_but_not_079(id)
             || self.computer_count() == 0
             || self.hub_ids().into_iter().any(|h| {
-                h != id && self.current_role(h).is_some_and(|r| scp_but_not_079(r.role))
+                h != id && self.scp_but_not_079(h)
             })
         {
             return;

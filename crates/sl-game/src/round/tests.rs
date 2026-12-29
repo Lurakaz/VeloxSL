@@ -56,7 +56,7 @@ fn show_round_summary_payload() {
 
 #[test]
 fn round_restart_message_encoding() {
-    let id = message_id("RoundRestarting.RoundRestartMessage").to_le_bytes();
+    let id = const { message_id("RoundRestarting.RoundRestartMessage") }.to_le_bytes();
     let cases = [
         (RoundRestartMessage::regular(), vec![0]),
         (RoundRestartMessage::reboot(24.2), vec![1, 25]),
@@ -121,7 +121,7 @@ fn census_splits_zombies_and_flamingos() {
         Role::Spectator,
         Role::FacilityGuard,
     ] {
-        l.count(role);
+        l.count(role, role.team());
     }
     assert_eq!(
         l,

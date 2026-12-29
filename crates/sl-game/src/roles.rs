@@ -38,6 +38,16 @@ impl SpawnPoint {
             }
         }
     }
+    pub(crate) fn read_position(r: &mut sl_mirror::NetworkReader<'_>) -> sl_mirror::Result<Self> {
+        let waypoint = r.read_u8()?;
+        let mut relative = [0.; 3];
+        if waypoint != 0 {
+            for axis in &mut relative {
+                *axis = f32::from(r.read_i16()?) / 256.;
+            }
+        }
+        Ok(Self { waypoint, relative, yaw: 0. })
+    }
     pub(crate) fn horizontal(&self) -> u16 {
         (self.yaw.rem_euclid(360.) / 360. * 65535.).round_ties_even() as u16
     }
@@ -93,6 +103,11 @@ impl PlayerRoleManager {
             self.role
         }
     }
+    /// `HumanRole.UsesUnitNames`.
+    fn uses_units(&self) -> bool {
+        use Role::*;
+        matches!(self.role, NtfSpecialist | NtfSergeant | NtfCaptain | NtfPrivate | FacilityGuard)
+    }
     pub(crate) fn write_spawn_data(&self, w: &mut NetworkWriter, owner: bool, extra: &[u8]) {
         use Role::*;
         if owner {
@@ -107,9 +122,7 @@ impl PlayerRoleManager {
                 } // SpectatorSpawnReason.None
                 return;
             }
-            NtfSpecialist | NtfSergeant | NtfCaptain | NtfPrivate | FacilityGuard => {
-                w.write_u8(self.unit)
-            }
+            _ if self.uses_units() => w.write_u8(self.unit),
             Scp0492 => {
                 w.write_u16(self.zombie_health);
                 w.write_bool(self.confirm_revive);
@@ -148,13 +161,24 @@ impl World {
         let player = Player(id);
         if self.sessions.contains_key(&id) {
             let flags = SpawnFlags(role.flags & SpawnFlags::ALL.0);
+            let jobs = self.plugin_jobs();
+            // Who hears of the last shot or of the body has to see who that was.
+            self.tell_lab_first(srv);
             let event = ask!(self, srv, PlayerChangingRole { player, old, role: role.role, reason: role.reason, flags });
             let Some(asked) = event else { return };
+            self.plugins_first(srv, jobs);
+            if self.current_role(id).is_none() {
+                return;
+            }
             (role.role, role.reason) = (asked.role, asked.reason);
             role.flags = role.flags & !SpawnFlags::ALL.0 | asked.flags.0;
         }
         if role.role == Role::CustomRole {
             role.role = Role::None;
+        }
+        // HumanRole.Init: everybody belongs to the last unit. A wave gives them its own.
+        if role.uses_units() && !matches!(role.reason, RoleChangeReason::Respawn | RoleChangeReason::RespawnMiniwave) {
+            role.unit = self.waves.units().len().saturating_sub(1).min(255) as u8;
         }
         // PlayerRoleManager.OnServerRoleSet, before InitializeNewRole.
         self.round_on_role_set(id, role.role, role.reason);
@@ -197,6 +221,8 @@ impl World {
             .filter(|_| !(role.reason == RoleChangeReason::Revived && crate::movement::visibility::flamingo(role.role)));
         let spawn = spawn.and_then(|(position, point)| {
             let yaw = self.layout.world_yaw(point.waypoint, point.yaw);
+            // LabAPI's plugins see the role as if the player had it already.
+            self.lab_extra(&(role.reason as u8, role.flags));
             let asked = ask!(self, srv, PlayerSpawning { player, role: role.role, position: position.into(), yaw })?;
             if asked.position == position.into() && asked.yaw == yaw {
                 return Some((position, point));
@@ -264,7 +290,7 @@ impl World {
     pub(crate) fn role_pack(&mut self, srv: &Server, receiver: u32) -> NetworkWriter {
         let ids = self.hub_ids();
         let mut w = NetworkWriter::new();
-        w.write_u16(message_id("PlayerRoles.RoleSyncInfoPack"));
+        w.write_u16(const { message_id("PlayerRoles.RoleSyncInfoPack") });
         w.write_u16(ids.len() as u16);
         let gameplay = self.sessions[&receiver].permissions & 0x800 != 0;
         for id in ids {
@@ -308,7 +334,7 @@ impl World {
         count: usize,
         rng: &mut UnityRandom<impl crate::unity_random::Source>,
     ) -> Vec<u32> {
-        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let now = crate::chance::utc().unix_timestamp();
         // Hold a stable sidecar lock across the ticket file replacement.
         let locked = self
             .ticket_path
@@ -377,18 +403,41 @@ impl World {
         self.assignment.as_ref().map_or(0., |a| a.start.elapsed().as_secs_f64())
     }
 
+    /// `RoleAssigner.CheckPlayer` for everybody.
+    fn unassigned(&self) -> Vec<u32> {
+        let waits = |id| self.current_role(id).is_some_and(|r| matches!(r.role, Role::None | Role::Spectator));
+        let mut players: Vec<_> = self.sessions.iter().filter(|(id, s)| s.user.is_some() && waits(**id)).map(|(id, _)| *id).collect();
+        players.sort_unstable();
+        players
+    }
+    /// Lets the game's own code give out the roles, if plugins patched a part of it. False if that did not work.
+    pub(crate) fn lab_assigns_roles(&mut self, srv: &mut Server) -> bool {
+        use crate::plugins::Point;
+        if !self.patched(Point::Roles) {
+            return false;
+        }
+        let players = self.unassigned();
+        self.set_overwatches(srv, &players);
+        let done = self.ask_patches::<bool>(srv, Point::Roles, &()) == Some(true);
+        self.settle(srv);
+        if done {
+            // Whoever joins later takes the place that comes next.
+            let mut assignment = Assignment::new(&self.auth.config, players.len()).0;
+            for id in players {
+                let role = self.current_role(id).map_or(Role::None, |r| r.role);
+                let Some(user) = self.sessions.get(&id).and_then(|s| s.user.clone()).filter(|_| role != Role::None) else { continue };
+                assignment.spawned.insert(user);
+                if !matches!(role.team(), Team::Scps | Team::Dead) {
+                    assignment.next_human();
+                }
+            }
+            self.assignment = Some(assignment);
+        }
+        done
+    }
     pub(crate) fn assign_roles(&mut self, srv: &mut Server) {
         let mut rng = crate::unity_random::stream();
-        let mut players: Vec<_> = self
-            .sessions
-            .iter()
-            .filter_map(|(&id, s)| {
-                (s.user.is_some()
-                    && matches!(self.current_role(id)?.role, Role::None | Role::Spectator))
-                .then_some(id)
-            })
-            .collect();
-        players.sort_unstable();
+        let mut players = self.unassigned();
         let (mut assignment, count, overflow) = Assignment::new(&self.auth.config, players.len());
         self.scp_overflow = overflow;
         // PersistentOverwatchTracker.SetOverwatches; CheckPlayer then skips them.
@@ -422,7 +471,7 @@ impl World {
         }
         let mut queue: Vec<_> = (0..humans.len()).map(|_| assignment.next_human()).collect();
         // CollectionExtensions.ShuffleList uses its own System.Random.
-        queue.shuffle(&mut rand::thread_rng());
+        queue.shuffle(&mut crate::chance::Chance);
         for role in queue {
             let score = |id: &u32| {
                 let user = self.sessions[id].user.as_ref().unwrap();

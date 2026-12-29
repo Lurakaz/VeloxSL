@@ -2,7 +2,7 @@
 //! reloaders, aiming, inspector, audio) and AutomaticActionModule.
 use super::{
     animator::{Animator, Call, Fired},
-    autosync, canonical, disruptor, extras, pump, revolver, Ctx, Definition, Gun, World, AUTO, CYLINDER,
+    autosync, canonical, disruptor, extras, pump, revolver, Ctx, Definition, Gun, Tuned, World, AUTO, CYLINDER,
     DISRUPTOR, DOUBLE, EQUIP, MAG, MODE, PUMP, TIERS,
 };
 use crate::{
@@ -30,8 +30,8 @@ pub(super) const NO_DUCKING: u8 = 4;
 /// AudioModule.NearRange and AudioModule.MidRange.
 const QUIET: f32 = 5.;
 const NORMAL: f32 = 12.;
-pub(super) const COCKED: u8 = 16;
-pub(super) const LOCKED: u8 = 32;
+pub(crate) const COCKED: u8 = 16;
+pub(crate) const LOCKED: u8 = 32;
 /// FullAutoShotsQueue.NetworkShootRequestTimeout.
 pub(super) const REQUEST_TIMEOUT: f64 = 0.22f32 as f64;
 /// The animator and the modules step at the server tick rate.
@@ -39,8 +39,8 @@ const STEPS: f32 = 60.;
 
 #[derive(Deserialize)]
 pub(super) struct Automatic {
-    rate: f32,
-    chamber: u8,
+    pub rate: f32,
+    pub chamber: u8,
     locks: bool,
     open: bool,
     /// BoltTravelTime.
@@ -149,8 +149,8 @@ pub(super) struct Equipped {
     cancel: f32,
     /// LinearAdsModule._userInput, AdsTarget and AdsAmount.
     aim: bool,
-    target: bool,
-    ads: f32,
+    pub(super) target: bool,
+    pub(super) ads: f32,
     /// DisruptorAdsModule._preventAds.
     prevent_ads: bool,
     shots: Counter,
@@ -163,7 +163,7 @@ pub(super) struct Equipped {
 
 impl Definition {
     /// LinearAdsModule: hip and aiming inaccuracy, then the transition time.
-    fn ads(&self) -> [f32; 3] {
+    pub(super) fn ads(&self) -> [f32; 3] {
         let [hip, ads, time] = match self.category {
             1 => [1.7, 0.25, 0.2],
             2 => [1.1, 0.11, 0.2],
@@ -186,7 +186,7 @@ impl Ctx<'_> {
         self.private(AUTO, &[2, request.version, u8::from(gun.flags & COCKED != 0), lo, hi]);
     }
     /// AutomaticActionModule.ServerResync.
-    fn resync_action(&mut self) {
+    pub(super) fn resync_action(&mut self) {
         let flags = self.gun().flags;
         self.send(AUTO, &[1, flags]);
     }
@@ -200,7 +200,8 @@ impl Ctx<'_> {
         } else {
             let gun = self.gun();
             let chambered = gun.flags & 15;
-            let take = i32::from(action.chamber - chambered.min(action.chamber)).min(gun.stored());
+            let size = self.chamber();
+            let take = i32::from(size - chambered.min(size)).min(gun.stored());
             let chambered = chambered + take as u8;
             self.modify_mag(-take);
             let locked = chambered == 0 && action.locks && self.gun().mag > 0;
@@ -213,7 +214,7 @@ impl Ctx<'_> {
     pub(super) fn rate(&self) -> f32 {
         let rate = self.param(4);
         if let Some(action) = &self.def.action {
-            self.scp127_rate().unwrap_or(action.rate) * rate
+            self.tuned(Tuned::Rate, self.scp127_rate().unwrap_or(action.rate)) * rate
         } else if let Some(double) = &self.def.double {
             1. / (double.time / self.param(23) + double.cooldown / rate)
         } else {
@@ -232,7 +233,7 @@ impl Ctx<'_> {
     /// HitscanHitregModuleBase.BasePenetration.
     pub(super) fn base_penetration(&self) -> Option<f32> {
         let (hit, _) = self.hitscan()?;
-        Some(self.scp127_stats().map_or(hit.penetration, |s| s[1]))
+        Some(self.tuned(Tuned::Penetration, self.scp127_stats().map_or(hit.penetration, |s| s[1])))
     }
     /// The bullet of HitscanHitregModuleBase.Fire.
     pub(super) fn bullet(&self, state: &Equipped, count: u8) -> Option<Bullet<'static>> {
@@ -255,11 +256,11 @@ impl Ctx<'_> {
             reason: def.scp127.is_some().then_some(super::scp127::TRANSLATION),
             weapon: gun.kind as i8,
             ammo: def.ammo() as i8,
-            damage: damage * self.param(2),
+            damage: self.tuned(Tuned::Damage, damage) * self.param(2),
             penetration: self.base_penetration()? * self.param(3),
-            full: h.full,
-            falloff: h.falloff,
-            inaccuracy: inaccuracy * self.param(7) + self.inaccuracy(state),
+            full: self.tuned(Tuned::Full, h.full),
+            falloff: self.tuned(Tuned::Falloff, h.falloff),
+            inaccuracy: self.tuned(Tuned::Inaccuracy, inaccuracy) * self.param(7) + self.inaccuracy(state),
             running: self.running(),
             count,
             barrels: &h.barrels,
@@ -268,7 +269,7 @@ impl Ctx<'_> {
     /// LinearAdsModule.Inaccuracy and SubsequentShotsInaccuracyModule.Inaccuracy.
     pub(super) fn inaccuracy(&self, state: &Equipped) -> f32 {
         let [hip, ads, _] = self.def.ads();
-        let (hip, ads) = (hip * self.param(8), ads * self.param(9));
+        let (hip, ads) = (self.tuned(Tuned::Hip, hip * self.param(8)), self.tuned(Tuned::Ads, ads * self.param(9)));
         let aim = hip + (ads - hip) * state.ads + (1. - (2. * state.ads - 1.).powi(4)) * 3.;
         let Some(modifier) = self.def.subsequent else {
             return aim;
@@ -435,6 +436,10 @@ impl Equipped {
             _ => false,
         }
     }
+    /// IsBusy of the module that shoots, as a plugin sees it.
+    pub(super) fn acting(&self) -> bool {
+        !self.limiter.ready() || !self.pending.is_empty() || !self.pump.idle() || self.double.cocking || self.double.pull.is_some()
+    }
     /// ModulesUtils.AnyModuleBusy: SyncId of the first busy module.
     pub(super) fn busy(&self, c: &Ctx, except: &str) -> Option<u8> {
         let mut modules = c.def.modules.iter().map(|m| canonical(m));
@@ -466,7 +471,7 @@ impl Equipped {
                     self.reload_command(c, module, header);
                 }
             }
-            ROULETTE => self.spin(c),
+            ROULETTE => drop(self.spin(c)),
             INSPECTOR => {
                 if self.can_inspect(c) && c.world.may_inspect(c.srv, c.id, c.serial) {
                     self.set_inspecting(c, true);
@@ -483,6 +488,8 @@ impl Equipped {
                 if let Some(single) = first {
                     c.edit().single_shot = single != 0;
                     c.others(MODE, &[u8::from(single != 0)]);
+                    let (player, item, _) = c.handles();
+                    lab_tell!(c.world, c.srv, DisruptorModeChanged { player, item, single: single != 0 });
                 }
             }
             _ => {}
@@ -545,6 +552,20 @@ impl Equipped {
             }
             return;
         }
+        self.begin_reload(c, module, unload);
+    }
+    /// AnimatorReloaderModuleBase.ServerTryReload and ServerTryUnload, which plugins call.
+    pub(super) fn try_reload(&mut self, c: &mut Ctx, unload: bool) -> bool {
+        let mut modules = c.def.modules.iter();
+        let Some(module) = modules.find(|m| matches!(m.as_str(), RELOAD | RELOAD_TOGGLE | RELOAD_CLIP)) else { return false };
+        if !self.validate(c, unload) {
+            return false;
+        }
+        self.begin_reload(c, module, unload);
+        true
+    }
+    fn begin_reload(&mut self, c: &mut Ctx, module: &'static str, unload: bool) {
+        let header = u8::from(unload);
         if c.def.reload_random {
             let random = crate::unity_random::stream().int(0, 256) as u8;
             c.send(module, &[header, random]);
@@ -817,7 +838,11 @@ impl Equipped {
                 c.rotate_cylinder(crate::unity_random::stream().int(0, max));
                 self.double.dirty = true;
             }
-            Call::EndSpin => self.double.spinning = false,
+            Call::EndSpin => {
+                self.double.spinning = false;
+                let (player, item, _) = c.handles();
+                lab_tell!(c.world, c.srv, RevolverSpun { player, item });
+            }
             Call::SkipFrames => self.anim.update(fired.frame * fired.arg as f32),
             Call::ServerDropClutter => c.drop_clutter(fired.arg as usize, self.ready),
             Call::PlayNormal => c.play_normal(fired.arg as u8, fired.param_speed),
@@ -871,12 +896,7 @@ impl Equipped {
                 c.private(AUTO, &[6, reason, code]);
                 return;
             }
-            let action = c.def.action.as_ref().unwrap();
-            let count = if action.open {
-                gun.stored().min(action.chamber.into()) as u8
-            } else {
-                gun.flags & 15
-            };
+            let count = self.rounds(c).unwrap();
             if count > 0 {
                 if !c.may_shoot() {
                     return;
@@ -885,6 +905,7 @@ impl Equipped {
                     self.shoot(c, &request.shot, count);
                 }
                 c.tell_shot();
+                c.trigger_shot(0..count, 0);
             } else {
                 if !c.may_dry_fire() {
                     return;
@@ -902,8 +923,13 @@ impl Equipped {
             return;
         }
     }
+    /// The rounds it would fire now: those in its chamber, or for one that fires from the magazine as many as it takes at once.
+    pub(super) fn rounds(&self, c: &Ctx) -> Option<u8> {
+        let (action, gun) = (c.def.action.as_ref()?, c.gun());
+        Some(if action.open { gun.stored().min(c.chamber().into()) as u8 } else { gun.flags & 15 })
+    }
     /// AutomaticActionModule.ServerShoot.
-    fn shoot(&mut self, c: &mut Ctx, shot: &Shot, count: u8) {
+    pub(super) fn shoot(&mut self, c: &mut Ctx, shot: &Shot, count: u8) {
         if c.consumes() {
             if c.def.action.as_ref().unwrap().open {
                 c.modify_mag(-i32::from(count));

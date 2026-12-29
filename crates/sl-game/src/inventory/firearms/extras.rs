@@ -23,7 +23,7 @@ const RESERVE_AMMO: &str = "InventorySystem.Items.Firearms.Ammo.ReserveAmmoSync+
 /// ReserveAmmoSync.ReserveAmmoMessage.
 fn reserve_message(owner: i32, ammo: ItemType, amount: u16) -> NetworkWriter {
     let mut w = NetworkWriter::new();
-    w.write_u16(message_id(RESERVE_AMMO));
+    w.write_u16(const { message_id(RESERVE_AMMO) });
     w.write_i8(ammo as i8);
     w.write_u8(amount.min(255) as u8);
     crate::state::PlayerId(owner).write_to(&mut w).unwrap();
@@ -214,21 +214,21 @@ impl Ctx<'_> {
         let Some([max, per_shot, offset, radius]) = self.def.burn else {
             return;
         };
-        let (Some(position), Some((_, rotation)), Some(role)) = (
+        let (Some(position), Some((_, rotation)), Some(team)) = (
             self.srv.identity(self.id).map(|i| Vector::from(i.position)),
             self.world.camera_pose(self.srv, self.id),
-            self.world.current_role(self.id).map(|r| r.role),
+            self.world.team_of(self.id),
         ) else {
             return;
         };
         let center = position + rotation * Vector::z() * offset;
         for hub in self.world.hub_ids() {
             let near = self.srv.identity(hub).is_some_and(|i| (center - Vector::from(i.position)).norm_squared() <= radius * radius);
-            let target = self.world.current_role(hub).map(|r| r.role);
             if hub == self.id
                 || !near
                 || !self.world.movement.active(hub)
-                || !target.is_some_and(|t| self.world.role_damageable(role, t))
+                || self.world.current_role(hub).is_none()
+                || !self.world.may_hurt(team, hub)
             {
                 continue;
             }

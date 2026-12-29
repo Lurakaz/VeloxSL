@@ -42,6 +42,7 @@ impl World {
         let mut configs = self.permissions.configs.clone();
         change(&mut configs[0]).map_err(|e| e.to_string())?;
         self.permissions = permissions::Permissions::from_configs(configs);
+        self.plugins.files_changed();
         Ok(())
     }
 

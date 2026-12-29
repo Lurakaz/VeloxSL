@@ -178,9 +178,11 @@ impl World {
             return;
         }
         let player = Player(id);
+        self.lab_extra(&(reason, subject as i8));
         let Some(asked) = ask!(self, srv, Scp079GainingExperience { player, amount: amount.into() }) else {
             return;
         };
+        let (reason, subject): (u8, i8) = self.lab_answer().unwrap_or((reason, subject as i8));
         let amount = u16::try_from(asked.amount).unwrap_or(u16::MAX);
         let total = self.computers[&id].xp.saturating_add(amount.into());
         self.set_exp(srv, id, total, |world, srv, total| {
@@ -188,9 +190,10 @@ impl World {
                 w.write_u16(total);
                 w.write_u16(amount);
                 w.write_u8(reason);
-                w.write_i8(subject as i8)
+                w.write_i8(subject)
             });
         });
+        self.lab_extra(&(reason, subject));
         tell!(self, srv, Scp079GainedExperience { player, amount: amount.into() });
     }
 
@@ -205,7 +208,7 @@ impl World {
         };
         // EvaluateGainReason: a non-SCP attacker other than the victim is Zoom.
         if handler.kind.has_attacker()
-            && handler.attacker.role.team() != Team::Scps
+            && handler.attacker.team() != Team::Scps
             && handler.attacker.hub != Some(id)
         {
             return;

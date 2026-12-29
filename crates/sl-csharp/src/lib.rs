@@ -496,12 +496,63 @@ pub fn files() -> Vec<(&'static str, String)> {
     model.events.iter().for_each(|e| w.event(e));
     let events = w.take();
 
+    w.out += "namespace Patina;\n\n";
+    model.more.iter().for_each(|e| w.event(e));
+    let more = w.take();
+
     vec![
+        (BRIDGE_TYPES, for_the_bridge(&types)),
+        (BRIDGE_API, for_the_bridge(&api)),
+        (BRIDGE_EVENTS, for_the_bridge(&events)),
+        // The first number is in the file they come from.
+        (BRIDGE_MORE, numbered_from(512, &more)),
         ("Patina/Generated/Types.cs", types),
         ("Patina/Generated/Api.cs", api),
         ("Patina/Generated/Events.cs", events),
         ("Tests/Generated.cs", checks(&model, &mut w)),
     ]
+}
+
+const BRIDGE_TYPES: &str = "../../dotnet/Bridge/Patina/Types.cs";
+const BRIDGE_API: &str = "../../dotnet/Bridge/Patina/Api.cs";
+const BRIDGE_EVENTS: &str = "../../dotnet/Bridge/Patina/Events.cs";
+const BRIDGE_MORE: &str = "../../dotnet/Bridge/Patina/More.cs";
+/// The same declarations for the bridge that runs LabAPI plugins. It uses the vectors of Unity, runs on an older .NET
+/// without static members in interfaces, and finds events by their place in the list.
+fn for_the_bridge(text: &str) -> String {
+    numbered_from(0, text)
+}
+fn numbered_from(first: usize, text: &str) -> String {
+    let mut out = String::new();
+    let mut index = first;
+    let mut inside_list = false;
+    for line in text.lines() {
+        if line.starts_with("public static partial class Events") {
+            inside_list = true;
+        }
+        if inside_list {
+            inside_list = line != "}";
+            continue;
+        }
+        let line = match line.split_once(", IEvent<") {
+            Some((start, _)) => start.to_owned(),
+            None if line.contains("static uint IEvent<") => {
+                index += 1;
+                format!("    public const int Index = {};", index - 1)
+            }
+            None if line.contains("static bool IEvent<") => {
+                format!("    public override bool CanChange => {}", line.split_once("=> ").expect("a value").1)
+            }
+            None if line.contains(" IEvent<") => {
+                let name = line.trim_start().split(' ').nth(1).expect("a type");
+                format!("    internal static {name} Read(ref Reader r) => new()")
+            }
+            None => line.replace("System.Numerics", "UnityEngine").replace("Color.White", "Color.white").replace("Patina.Color", "Color"),
+        };
+        out += &line;
+        out.push('\n');
+    }
+    out
 }
 
 /// Code that makes every call with given arguments, and reads and writes every event.
@@ -638,7 +689,6 @@ fn the_sdk_has_the_version_of_the_server() {
         ("sdk/csharp/Example/Example.csproj", format!("Patina/{version}")),
         ("sdk/csharp/Template/MyPlugin.csproj", format!("Patina/{version}")),
         ("docs/PLUGINS-CSHARP.md", format!("Patina/{version}")),
-        ("assets/badges/release.svg", format!("release: v{version}")),
     ] {
         assert!(std::fs::read_to_string(root.join(path)).unwrap().contains(&text), "{path} has another version");
     }

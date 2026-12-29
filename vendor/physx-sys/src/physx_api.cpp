@@ -2,6 +2,30 @@
 #include <cstdint>
 #include "physx_generated.hpp"
 
+// veloxsl: a build for newer processors says what is wrong on an older one, instead of ending with an illegal instruction.
+#if defined(__clang__) && defined(__x86_64__) && defined(__AVX2__)
+#include <cpuid.h>
+#include <cstdio>
+#include <cstdlib>
+__attribute__((constructor(101), target("arch=x86-64"))) static void checkProcessor()
+{
+    unsigned a, b, c, d, low = 0, high;
+    const unsigned first = bit_FMA | bit_MOVBE | bit_OSXSAVE | bit_AVX | bit_F16C;
+    const unsigned second = bit_AVX2 | bit_BMI | bit_BMI2;
+    bool fits = __get_cpuid(1, &a, &b, &c, &d) && (c & first) == first;
+    if (fits)
+        __asm__("xgetbv" : "=a"(low), "=d"(high) : "c"(0));
+    fits = (low & 6) == 6 && __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & second) == second
+        && __get_cpuid(0x80000001, &a, &b, &c, &d) && (c & bit_LZCNT);
+    if (!fits)
+    {
+        fputs("This build is for processors with AVX2 (Intel since 2013, AMD since 2015), and this one does not have it. "
+              "Use the build for every 64-bit processor.\n", stderr);
+        _Exit(1);
+    }
+}
+#endif
+
 PxDefaultAllocator gAllocator;
 PxDefaultErrorCallback gErrorCallback;
 

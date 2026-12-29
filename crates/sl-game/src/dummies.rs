@@ -30,6 +30,9 @@ pub(crate) struct Dummies {
     input: HashMap<u32, actions::Input>,
     /// Dummies whose subroutines were reset since their last update.
     reset: HashSet<u32>,
+    /// Whose keys are read right now, and what plugins press meanwhile.
+    busy: Option<u32>,
+    late: Vec<actions::Act>,
 }
 
 impl World {

@@ -54,6 +54,7 @@ namespace Cct
 	{
 		PX_NOCOPY(Controller)
 	public:
+					void								dropActor();	// veloxsl
 														Controller(const PxControllerDesc& desc, PxScene* scene);
 		virtual											~Controller();
 

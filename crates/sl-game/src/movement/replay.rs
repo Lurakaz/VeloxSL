@@ -10,7 +10,7 @@ pub(crate) fn client_message(point: SpawnPoint, state: u8, jump: bool) -> Vec<u8
     let relative = point.relative.map(|v| (v * 256.) as i16);
     let sample = Sample { waypoint: point.waypoint, relative, look: [point.horizontal(), 32768] };
     // The client always writes both fields relative to a default sample.
-    sample.write(&mut w, Sample::default(), state, jump);
+    sample.write(&mut w, ([0; 8], 0), Sample::default(), state, jump);
     w.into_vec()
 }
 
@@ -96,9 +96,9 @@ impl Replay {
             relative: relative.map(|x| (x * 256.) as i16),
             look: [0, 32768],
         }
-        .write(&mut sample, Sample::default(), state, jump);
+        .write(&mut sample, ([0; 8], 0), Sample::default(), state, jump);
         let input =
-            message_id("PlayerRoles.FirstPersonControl.NetworkMessages.FpcFromClientMessage");
+            const { message_id("PlayerRoles.FirstPersonControl.NetworkMessages.FpcFromClientMessage") };
         self.world
             .on_message(
                 &mut self.server,
@@ -219,7 +219,7 @@ async fn implausible_reports_send_the_resolved_pose() {
                 continue;
             }
             let mut expected = NetworkWriter::new();
-            expected.write_u16(message_id(OVERRIDE));
+            expected.write_u16(const { message_id(OVERRIDE) });
             r.world
                 .layout
                 .relative(r.server.identity(r.player).unwrap().position, 0.)
@@ -254,7 +254,7 @@ async fn live_effects_charge_and_shared_damage() {
         .set_movement_effect(id, MovementEffect::Lightweight, 0);
     r.spawn(Role::Scp096, 0.075);
     let command = |r: &mut Replay, index| {
-        let msg = message_id("PlayerRoles.Subroutines.SubroutineMessage");
+        let msg = const { message_id("PlayerRoles.Subroutines.SubroutineMessage") };
         r.world
             .on_message(
                 &mut r.server,
@@ -456,7 +456,7 @@ async fn correction_uses_the_pose_before_gravity_moves_the_controller() {
     let before = r.pos();
     let packets = r.tick(1. / 60., [0., 0., 8.], 2, false);
     let mut expected = NetworkWriter::new();
-    expected.write_u16(message_id(OVERRIDE));
+    expected.write_u16(const { message_id(OVERRIDE) });
     point.write_position(&mut expected);
     assert_eq!(packets, [expected.into_vec()]);
     assert!(r.pos()[1] > before[1]);
@@ -625,7 +625,7 @@ async fn walk_the_facility(doors: impl Iterator<Item = usize>, seed: u32, stall:
         let Some(room) = l.world.layout.room_at([at[0], at[1] + 1., at[2]]) else { continue };
         l.world.door_set_target(start, true);
         for _ in 0..120 {
-            l.world.update_doors(DT);
+            l.world.update_doors(&mut l.server, DT);
         }
         let doors = l.world.doors_in_room(room);
         // The middle of some doors is inside a wall, which would push the two ends apart.
@@ -654,11 +654,11 @@ async fn walk_the_facility(doors: impl Iterator<Item = usize>, seed: u32, stall:
             for &d in &doors {
                 let p = l.world.door_position(d);
                 let away = (p[0] - before[0]).hypot(p[2] - before[2]);
-                if away < 3. || away > 5. {
+                if !(3. ..=5.).contains(&away) {
                     l.world.door_set_target(d, away < 3.);
                 }
             }
-            l.world.update_doors(DT);
+            l.world.update_doors(&mut l.server, DT);
             let dir = if detour > 0 {
                 detour -= 1;
                 turn

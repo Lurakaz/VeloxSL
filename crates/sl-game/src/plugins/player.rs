@@ -41,8 +41,9 @@ fn owned(text: Option<&str>) -> Text {
 pub(crate) fn finite(value: f32) -> f32 {
     if value.is_finite() { value } else { 0. }
 }
+/// A place or a way. Nothing is that far off, and the squares of larger numbers are none.
 pub(crate) fn point(v: Vec3) -> [f32; 3] {
-    <[f32; 3]>::from(v).map(finite)
+    <[f32; 3]>::from(v).map(|v| finite(v).clamp(-1e6, 1e6))
 }
 
 impl Access<'_> {
@@ -95,9 +96,7 @@ impl Access<'_> {
 impl World {
     /// The name of the group a player has in the Remote Admin config.
     pub(crate) fn group_name(&self, id: u32) -> Option<String> {
-        let session = self.sessions.get(&id)?;
-        let user = session.user.as_deref().unwrap_or_default();
-        self.permissions.group_name(user, session.group_override.as_deref()).map(Into::into)
+        self.sessions.get(&id)?.group.as_ref().map(|(name, _)| name.clone())
     }
 }
 
@@ -214,7 +213,7 @@ impl PlayerHost for Access<'_> {
         }
     }
     fn max_hume_shield(&mut self, p: Player) -> f32 {
-        if self.here(p) { self.world.hume_provider(self.srv, p.0).0.max(0.) } else { 0. }
+        if self.here(p) { self.world.most_hume(self.srv, p.0).max(0.) } else { 0. }
     }
     fn stamina(&mut self, p: Player) -> f32 {
         self.stat(p, StatId::Stamina)

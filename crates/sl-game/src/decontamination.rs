@@ -78,7 +78,7 @@ impl Controller {
     }
     pub(crate) fn elapsed_message(&self) -> NetworkWriter {
         let mut w = NetworkWriter::new();
-        w.write_u16(message_id(ELAPSED));
+        w.write_u16(const { message_id(ELAPSED) });
         w.write_f32(self.elapsed);
         w
     }
@@ -95,12 +95,17 @@ impl World {
             .map_or(DISABLED, |d| d.status)
     }
 
+    /// DecontaminationController.IsDecontaminating.
+    pub(crate) fn decontaminating(&self) -> bool {
+        self.decon_status() == ACTIVE
+    }
+
     fn announce_decon(&mut self, srv: &mut Server) {
         let i = self.decon.phase;
         tell!(self, srv, DecontaminationAnnounced { phase: i as u32 });
         let last = i == PHASES.len() - 1;
         let mut w = NetworkWriter::new();
-        w.write_u16(message_id(ANNOUNCEMENT));
+        w.write_u16(const { message_id(ANNOUNCEMENT) });
         w.write_i32(i as i32);
         self.send_authenticated(srv, &w);
         if let Some((kind, arg)) = PHASES[i].subtitle {
@@ -128,6 +133,12 @@ impl World {
     }
 
     /// Returns whether it was running.
+    /// The text plugins put on the displays of the lifts.
+    pub(crate) fn set_decon_text(&mut self, text: Option<String>) {
+        if let Some((n, c)) = self.decon_id {
+            self.edit::<Decontamination>(n, c, 1).text = crate::state::Text(text);
+        }
+    }
     pub(crate) fn disable_decon(&mut self, srv: &mut Server) -> bool {
         let running = self.decon_status() != DISABLED;
         if running {

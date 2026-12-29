@@ -187,6 +187,9 @@ struct Pot {
     last_update: f64,
     decay: f32,
     health: f32,
+    /// MaxDiameter and _activationDot, which plugins may change.
+    diameter: f32,
+    dot: f32,
 }
 
 /// Hypothermia with the state of its sub effects.
@@ -219,6 +222,13 @@ pub(crate) struct Scp244 {
     pots: HashMap<u32, Pot>,
     cold: HashMap<u32, Cold>,
 }
+impl Scp244 {
+    pub(super) fn renumber(&mut self, old: u32, new: u32) {
+        if let Some(pot) = self.pots.remove(&old) {
+            self.pots.insert(new, pot);
+        }
+    }
+}
 
 impl World {
     fn scp244_state(&self, net: u32) -> Option<u8> {
@@ -227,7 +237,11 @@ impl World {
             _ => None,
         }
     }
-    fn set_scp244_state(&mut self, net: u32, state: u8) {
+    /// Scp244DeployablePickup.CurrentSizePercent.
+    pub(super) fn scp244_size(&self, net: u32) -> Option<f32> {
+        self.inventory.scp244.pots.get(&net).map(|p| p.size)
+    }
+    pub(super) fn set_scp244_state(&mut self, net: u32, state: u8) {
         if let Some(Extra::Scp244(size, _)) = self.pickup(net).map(|p| p.extra) {
             self.set_pickup_extra(net, Extra::Scp244(size, state));
         }
@@ -283,8 +297,23 @@ impl World {
             last_update: 0.,
             decay: TIME_TO_DECAY,
             health: HEALTH,
+            diameter: MAX_DIAMETER,
+            dot: ACTIVATION_DOT,
         };
         self.inventory.scp244.pots.insert(net, pot);
+    }
+
+    /// _health, MaxDiameter and _activationDot of a vase.
+    pub(super) fn scp244_numbers(&self, net: u32) -> Option<[f32; 3]> {
+        self.inventory.scp244.pots.get(&net).map(|p| [p.health, p.diameter, p.dot])
+    }
+    pub(super) fn set_scp244_number(&mut self, net: u32, which: usize, value: f32) {
+        let Some(pot) = self.inventory.scp244.pots.get_mut(&net) else { return };
+        match which {
+            0 => pot.health = value,
+            1 => pot.diameter = value.clamp(0., 1e3),
+            _ => pot.dot = value,
+        }
     }
 
     pub(super) fn scp244_pickup_destroyed(&mut self, net: u32) {
@@ -359,9 +388,9 @@ impl World {
     }
 
     /// Scp244TransferCondition.GenerateTransferConditions.
-    fn scp244_conditions(&self, position: [f32; 3]) -> Vec<Condition> {
+    fn scp244_conditions(&self, position: [f32; 3], diameter: f32) -> Vec<Condition> {
         let Some(room) = self.layout.room_at(position) else {
-            let bounds = Bounds { center: position, extents: [MAX_DIAMETER; 3] };
+            let bounds = Bounds { center: position, extents: [diameter; 3] };
             return vec![Condition { bounds, doors: Vec::new() }];
         };
         // GetBoundsOfEntireRoom.
@@ -409,7 +438,7 @@ impl World {
                     }
                 }
             }
-            if bounds.distance(position) < MAX_DIAMETER {
+            if bounds.distance(position) < diameter {
                 result.push(Condition { bounds, doors });
             }
         }
@@ -431,7 +460,7 @@ impl World {
         };
         let moved = (Vector::from(at) - Vector::from(pot.previous)).norm_squared();
         if moved >= 1. && pot.last_update + UPDATE_COOLDOWN <= now {
-            pot.conditions = Some(self.scp244_conditions(at));
+            pot.conditions = Some(self.scp244_conditions(at, pot.diameter));
             pot.previous = at;
             pot.last_update = now;
         }
@@ -448,7 +477,7 @@ impl World {
             }
             let current = current.unwrap_or_default();
             if state == ACTIVE {
-                pot.last_active_size = pot.size * MAX_DIAMETER;
+                pot.last_active_size = pot.size * pot.diameter;
             }
             let cube = Bounds { center: at, extents: [pot.last_active_size * 0.5; 3] };
             let (a, b, c, d) = (cube.min(), current.min(), cube.max(), current.max());
@@ -456,7 +485,7 @@ impl World {
             let gap = Vector::from(pot.bounds.center) - Vector::from(target.center);
             if gap.norm_squared() < 100. {
                 let still = |i: usize| pot.bounds.extents[i] == target.extents[i];
-                let mut speed = dt * MAX_DIAMETER * grow_speed((now - pot.life) as f32);
+                let mut speed = dt * pot.diameter * grow_speed((now - pot.life) as f32);
                 speed *= if still(0) || still(2) { 0.5 } else { 2. };
                 // Bounds.size moves by `speed`, so the extents by half of it.
                 pot.bounds.center = move_towards(pot.bounds.center, target.center, speed / 2.);
@@ -474,7 +503,7 @@ impl World {
                 body.kinematic = true;
             }
         }
-        if state == IDLE && up < ACTIVATION_DOT {
+        if state == IDLE && up < pot.dot {
             state = ACTIVE;
             pot.life = now;
         }
@@ -495,7 +524,7 @@ impl World {
     /// Scp244DeployablePickup.CurrentDiameter.
     fn scp244_diameter(state: u8, pot: &Pot) -> f32 {
         if state == ACTIVE {
-            pot.size * MAX_DIAMETER
+            pot.size * pot.diameter
         } else {
             pot.last_active_size
         }
@@ -575,7 +604,7 @@ impl World {
     }
 
     /// RainbowTaste.CurrentMultiplier.
-    fn rainbow_multiplier(&self, id: u32) -> f32 {
+    pub(super) fn rainbow_multiplier(&self, id: u32) -> f32 {
         [1., 0.6, 0.4, 0.35][usize::from(self.effect(id, RAINBOW_TASTE)).min(3)]
     }
 
@@ -624,12 +653,16 @@ impl World {
     }
 
     /// Hypothermia.Update.
-    fn update_hypothermia(&mut self, srv: &mut Server, id: u32, dt: f32) {
+    fn update_hypothermia(&mut self, srv: &mut Server, id: u32, dt: f32, fog: bool) {
         let now = self.inventory.usables.time;
         let intensity = self.effect(id, HYPOTHERMIA);
         let known = self.inventory.scp244.cold.get(&id).copied();
-        if known.is_none() && intensity == 0 && self.inventory.scp244.pots.is_empty() {
-            return;
+        if known.is_none() && intensity == 0 {
+            let timed = |e: &crate::state::PlayerEffectsController| e.time_left(HYPOTHERMIA) > 0.;
+            // Nothing makes anybody cold, and nobody was.
+            if self.inventory.scp244.pots.is_empty() || !fog && !self.get(id, 2).is_some_and(timed) {
+                return;
+            }
         }
         let mut cold = known.unwrap_or_default();
         // CheckForceState.
@@ -684,7 +717,7 @@ impl World {
             }
             if !was_blocked {
                 if let Some(session) = self.sessions.get(&id) {
-                    srv.send_bytes(session.conn, &message_id(HUME_BLOCK).to_le_bytes(), RELIABLE);
+                    srv.send_bytes(session.conn, &const { message_id(HUME_BLOCK) }.to_le_bytes(), RELIABLE);
                 }
             }
         } else {
@@ -719,7 +752,7 @@ impl World {
             return;
         };
         let mut w = NetworkWriter::with_capacity(12);
-        w.write_u16(message_id(FORCED));
+        w.write_u16(const { message_id(FORCED) });
         w.write_bool(forced);
         w.write_f32(exposure);
         crate::state::PlayerId(player).write_to(&mut w).unwrap();
@@ -735,8 +768,9 @@ impl World {
         let mut ids = std::mem::take(&mut self.inventory.scp244_ids);
         self.fill_hub_ids(&mut ids);
         self.inventory.scp244.cold.retain(|id, _| ids.contains(id));
+        let fog = self.inventory.scp244.pots.keys().any(|&net| self.scp244_state(net).is_some_and(|s| s != IDLE));
         for &id in &ids {
-            self.update_hypothermia(srv, id, dt);
+            self.update_hypothermia(srv, id, dt, fog);
         }
         self.inventory.scp244_ids = ids;
     }

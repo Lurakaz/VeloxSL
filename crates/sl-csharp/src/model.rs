@@ -139,6 +139,7 @@ pub struct Model {
     pub handles: Vec<Group>,
     pub modules: Vec<Group>,
     pub events: Vec<Event>,
+    pub more: Vec<Event>,
     pub enums: Vec<Enum>,
     pub flags: Vec<Flags>,
     pub structs: Vec<Struct>,
@@ -321,6 +322,15 @@ impl Model {
                 model.item(item);
             }
         }
+        // The events only the bridge for LabAPI has.
+        let more = syn::parse_file(include_str!("../../sl-game/src/plugins/lab/events.rs")).expect("sl-game compiles");
+        let shown = std::mem::take(&mut model.events);
+        for item in more.items {
+            if matches!(&item, Item::Macro(m) if m.ident.is_none()) {
+                model.item(item);
+            }
+        }
+        model.more = std::mem::replace(&mut model.events, shown);
         model
     }
     fn item(&mut self, item: Item) {

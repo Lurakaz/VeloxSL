@@ -64,11 +64,11 @@ impl World {
         if self.friendly_fire.paused || !handler.kind.has_attacker() || ignored || handler.attacker.role == Role::None {
             return false;
         }
-        let Some(role) = self.current_role(victim).map(|r| r.role) else {
+        let Some(team) = self.team_of(victim) else {
             return false;
         };
         let attacker = &handler.attacker;
-        if role.team().faction() != attacker.role.team().faction() {
+        if team.faction() != attacker.team().faction() {
             return false;
         }
         if let Some(hub) = attacker.hub.filter(|h| self.current_role(*h).is_some()) {
@@ -76,7 +76,7 @@ impl World {
                 return false;
             }
         }
-        !self.auth.config.ff_detector_class_d_can_damage_class_d || role != Role::ClassD || attacker.role != Role::ClassD
+        !self.auth.config.ff_detector_class_d_can_damage_class_d || self.current_role(victim).is_none_or(|r| r.role != Role::ClassD) || attacker.role != Role::ClassD
     }
 
     /// FriendlyFireHandler.OnAnyDamaged (`kill` false) and OnAnyDied.

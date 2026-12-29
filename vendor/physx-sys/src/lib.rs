@@ -215,9 +215,10 @@
 #[cfg(feature = "structgen")]
 include!(concat!(env!("OUT_DIR"), "/structgen_out.rs"));
 
+// veloxsl: MinGW lays everything out like the compilers of Linux.
 #[cfg(all(
     not(feature = "structgen"),
-    target_os = "linux",
+    any(target_os = "linux", all(target_os = "windows", target_env = "gnu")),
     target_arch = "x86_64",
 ))]
 include!("generated/x86_64-unknown-linux/structgen.rs");

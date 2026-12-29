@@ -141,6 +141,8 @@ pub struct PreauthEvent<'a> {
     pub addr: SocketAddr,
     /// Offset into the request data where plugin-readable payload starts.
     pub read_position: usize,
+    /// The whole request.
+    pub data: &'a [u8],
 }
 
 /// External systems the gate consults (bans, whitelist, reserved slots, plugins, idle mode).
@@ -625,6 +627,7 @@ impl Preauthenticator {
             signature: Some(signature),
             addr,
             read_position: position,
+            data: req.data,
         };
         match hooks.on_preauthenticating(&ev) {
             PluginVerdict::Deny { custom_reject: Some(d), force: true } => Ok(Decision::RejectForce(d)),
@@ -685,6 +688,7 @@ impl Preauthenticator {
             signature: None,
             addr: req.addr,
             read_position: position,
+            data: req.data,
         };
         match hooks.on_preauthenticating(&ev) {
             PluginVerdict::Deny { custom_reject: Some(d), force: true } => Decision::RejectForce(d),

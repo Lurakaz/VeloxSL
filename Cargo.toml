@@ -38,5 +38,16 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 
+# For profilers and quick builds: the same optimization with line tables.
+[profile.prof]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+debug = 1
+
+# As above: line tables would turn on the checks of PhysX.
+[profile.prof.package.physx-sys]
+debug = false
+
 [patch.crates-io]
 physx-sys = { path = "vendor/physx-sys" }

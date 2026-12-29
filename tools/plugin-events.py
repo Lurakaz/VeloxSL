@@ -26,9 +26,12 @@ UNASKED = {
 
 
 def events():
-    """The events in order as (kind, name)."""
-    text = open(os.path.join(ROOT, "crates", "sl-plugin", "src", "events.rs"), encoding="utf-8").read()
-    return re.findall(r"^    (cancel|change|after) (\w+) \{", text, re.M)
+    """The events in order as (kind, name), and then those only LabAPI's plugins hear about."""
+    found = []
+    for path in (("sl-plugin", "src", "events.rs"), ("sl-game", "src", "plugins", "lab", "events.rs")):
+        text = open(os.path.join(ROOT, "crates", *path), encoding="utf-8").read()
+        found += re.findall(r"^    (cancel|change|after) (\w+) \{", text, re.M)
+    return found
 
 
 def build():

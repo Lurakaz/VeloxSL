@@ -59,6 +59,15 @@ pub struct State {
     pub kinematic: bool,
     /// RigidbodyConstraints.FreezeRotationX and FreezeRotationZ.
     pub upright: bool,
+    /// Rigidbody.constraints without its lowest bit, which means nothing: moving along X, Y, Z and turning around them.
+    pub locks: u8,
+    /// Not Rigidbody.useGravity.
+    pub weightless: bool,
+}
+impl State {
+    fn locked(&self) -> u8 {
+        self.locks | if self.upright { 0b101000 } else { 0 }
+    }
 }
 /// CharacterJoint. Limits are in radians, a zero swing locks its axis.
 #[derive(Clone, Copy, Debug)]
@@ -262,6 +271,10 @@ impl Simulation {
     pub fn contains(&self, id: u32) -> bool {
         self.bodies.contains_key(&id)
     }
+    /// Whether every body in it still exists.
+    pub fn all(&self, exists: impl Fn(u32) -> bool) -> bool {
+        self.bodies.keys().all(|&id| exists(id))
+    }
     /// Destroys the bodies that no longer exist.
     pub fn retain(&mut self, keep: impl Fn(u32) -> bool) {
         let gone: Vec<u32> = self.bodies.keys().copied().filter(|&id| !keep(id)).collect();
@@ -354,6 +367,8 @@ impl Simulation {
                 sleeping: false,
                 kinematic: false,
                 upright: false,
+                locks: 0,
+                weightless: false,
                 ..state
             };
             self.bodies.insert(id, Dynamic { actor, last });
@@ -374,10 +389,15 @@ impl Simulation {
             if state.kinematic != last.kinematic {
                 PxRigidBody_setRigidBodyFlag_mut(body, PxRigidBodyFlag::eKINEMATIC, state.kinematic);
             }
-            if state.upright != last.upright {
-                for axis in [PxRigidDynamicLockFlag::eLOCK_ANGULAR_X, PxRigidDynamicLockFlag::eLOCK_ANGULAR_Z] {
-                    PxRigidDynamic_setRigidDynamicLockFlag_mut(actor, axis, state.upright);
+            if state.locked() != last.locked() {
+                use PxRigidDynamicLockFlag::*;
+                let axes = [eLOCK_LINEAR_X, eLOCK_LINEAR_Y, eLOCK_LINEAR_Z, eLOCK_ANGULAR_X, eLOCK_ANGULAR_Y, eLOCK_ANGULAR_Z];
+                for (i, axis) in axes.into_iter().enumerate() {
+                    PxRigidDynamic_setRigidDynamicLockFlag_mut(actor, axis, state.locked() & 1 << i != 0);
                 }
+            }
+            if state.weightless != last.weightless {
+                PxActor_setActorFlag_mut(actor.cast(), PxActorFlag::eDISABLE_GRAVITY, state.weightless);
             }
             if state.mass != last.mass {
                 PxRigidBodyExt_setMassAndUpdateInertia_mut_1(body, state.mass, null(), false);
@@ -538,6 +558,8 @@ mod tests {
         sleeping: false,
         kinematic: false,
         upright: false,
+        locks: 0,
+        weightless: false,
     };
 
     #[test]
@@ -592,6 +614,23 @@ mod tests {
         assert!(slide(3.) < distance - 0.05);
     }
 
+    #[test]
+    fn plugins_can_hold_a_body_in_the_air() {
+        let mut sim = Simulation::default();
+        let surface = Surface { layer: 1, collides: 1, material: DEFAULT };
+        let part = Part { local: Isometry::identity(), shape: SharedShape::ball(0.1), surface };
+        sim.add(8, std::slice::from_ref(&part), [0., 0.], State { weightless: true, ..REST }, true);
+        sim.add(9, std::slice::from_ref(&part), [0., 0.], State { position: vector![3., 0., 0.], locks: 0b010, velocity: vector![1., 0., 0.], ..REST }, true);
+        sim.add(10, &[part], [0., 0.], State { position: vector![6., 0., 0.], ..REST }, true);
+        for _ in 0..50 {
+            sim.step(0.02);
+        }
+        let mut at = |id| sim.pull(id).unwrap().position;
+        assert_eq!(at(8), REST.position);
+        let slides = at(9);
+        assert!(slides.y == 0. && slides.x > 3.9, "{slides:?}");
+        assert!(at(10).y < -4.);
+    }
     #[test]
     fn an_upright_body_only_turns_around_the_vertical_axis() {
         for upright in [true, false] {

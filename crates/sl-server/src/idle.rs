@@ -31,6 +31,14 @@ impl IdleMode {
         }
     }
 
+    /// `IdleModeEnabled` setter.
+    pub fn enable(&mut self, enabled: bool) {
+        self.enabled = enabled;
+        if !enabled {
+            self.set(false, true);
+        }
+    }
+
     /// `PauseIdleMode` setter.
     pub fn set_pause(&mut self, v: bool) {
         if self.pause == v {

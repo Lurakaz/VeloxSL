@@ -128,7 +128,10 @@ impl World {
                 self.server_remove_item(srv, id, serial);
                 Some(None)
             }
-            ItemType::SCP244a | ItemType::SCP244b => Some(self.scp244_drop(srv, id, serial, kind, false)),
+            ItemType::SCP244a | ItemType::SCP244b => {
+                let open = self.ask_patches::<bool>(srv, crate::plugins::Point::Primed, &u32::from(serial)).unwrap_or(false);
+                Some(self.scp244_drop(srv, id, serial, kind, open))
+            }
             ItemType::ParticleDisruptor => self.disruptor_drop(srv, id, serial),
             _ => None,
         }

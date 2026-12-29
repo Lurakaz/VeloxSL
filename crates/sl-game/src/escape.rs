@@ -8,8 +8,6 @@ use sl_mirror::{message_id, NetworkWriter};
 use sl_plugin::{api::Player, types::EscapeScenario};
 
 const MESSAGE: &str = "Escape+EscapeMessage";
-/// DefaultEscapeZone: center and half size.
-const ZONE: ([f32; 3], f32) = ([-22.08, 296., -71.8], 12.5);
 /// MinAliveTime.
 const MIN_ALIVE: f32 = 10.;
 
@@ -35,7 +33,7 @@ impl World {
                 continue;
             };
             let disarmed = self.is_disarmed(id);
-            if at.iter().zip(ZONE.0).any(|(a, b)| (a - b).abs() > ZONE.1)
+            if !self.plugins.rules.may_escape(at)
                 || alive < MIN_ALIVE
                 || (disarmed && !self.auth.config.cuffed_escapee_change_team)
             {
@@ -47,12 +45,14 @@ impl World {
             };
             let kind = EscapeScenario::from_index(scenario.into()).unwrap_or_default();
             let player = Player(id);
+            let jobs = self.plugin_jobs();
             let Some(asked) = ask!(self, srv, PlayerEscaping { player, old, role, scenario: kind }) else {
                 continue;
             };
+            self.plugins_first(srv, jobs);
             if let Some(s) = self.sessions.get(&id) {
                 let mut w = NetworkWriter::new();
-                w.write_u16(message_id(MESSAGE));
+                w.write_u16(const { message_id(MESSAGE) });
                 w.write_u8(scenario);
                 w.write_u16(alive.ceil() as i32 as u16);
                 srv.send_bytes(s.conn, w.as_slice(), RELIABLE);

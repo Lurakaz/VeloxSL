@@ -198,6 +198,16 @@ pub(crate) struct Chamber {
     inner: Option<Inner>,
     /// How the sequence animation displaces the waypoint.
     carried: Pose,
+    /// The square of the distance from `pose` up to which it can hold anything.
+    reach: f32,
+}
+impl Prefab {
+    fn reach(&self) -> f32 {
+        // The curve that shrinks the bounds stays below two.
+        let scale = self.stop_scale.unwrap_or([1.; 3]).into_iter().fold(self.length_scale.unwrap_or(1.).abs().max(1.), |a, b| a * b.abs().max(1.));
+        let reach = Vector::from(self.center).norm() + Vector::from(self.half).norm() * scale * 2. + 0.1;
+        reach * reach
+    }
 }
 impl Chamber {
     /// ElevatorAutoReturn sits on the chambers of SCP-914 and the cargo lift.
@@ -206,6 +216,14 @@ impl Chamber {
     }
     pub(crate) fn position(&self) -> Vec3 {
         self.pose.translation.vector.into()
+    }
+    /// Its object and component.
+    pub(crate) fn view(&self) -> (u32, u8) {
+        (self.net, self.component as u8)
+    }
+    /// Where it is on its way.
+    pub(crate) fn pose(&self) -> Pose {
+        self.pose
     }
     /// The level it is at or on its way to.
     pub(crate) fn level(&self) -> usize {
@@ -229,6 +247,10 @@ impl Chamber {
         self.elapsed.is_none() && self.queued.is_none() && self.to == level
     }
     /// ElevatorChamber.CurSequence.
+    /// The stop it left last.
+    pub(crate) fn last_level(&self) -> usize {
+        self.from
+    }
     pub(crate) fn sequence(&self) -> i32 {
         match (self.elapsed, self.phase) {
             (None, _) => 5,
@@ -306,6 +328,9 @@ impl Chamber {
     }
     pub(super) fn relative(&self, pos: Vec3, yaw: f32) -> Option<SpawnPoint> {
         let p = Point::from(pos);
+        if (self.pose.translation.vector - p.coords).norm_squared() > self.reach {
+            return None;
+        }
         let local = self.pose.inverse_transform_point(&p) - Point::from(self.prefab.center);
         let half = self.extents();
         if (0..3).any(|i| local[i].abs() > half[i]) {
@@ -475,6 +500,16 @@ impl Layout {
             None => yaw - self.anchor_yaw(id),
         }
     }
+    /// Which way a waypoint is turned, as x, y, z and w. Those of rooms are not.
+    pub(crate) fn waypoint_rotation(&self, id: u8) -> [f32; 4] {
+        let toy = self.toy_waypoint(id).map(|toy| toy.pose.rotation);
+        let rotation = toy.or_else(|| Some(self.elevator(id)?.anchor().rotation)).unwrap_or_else(Rotation::identity);
+        rotation.coords.into()
+    }
+    /// Some `waypoint_delta` is not nothing.
+    pub(crate) fn any_waypoint_moved(&self) -> bool {
+        self.elevators.iter().any(|e| e.delta.is_some())
+    }
     /// The motion of a movable waypoint in the last frame.
     pub(crate) fn waypoint_delta(&self, id: u8) -> Option<Pose> {
         self.elevator(id)?.delta
@@ -620,6 +655,7 @@ impl World {
                 delta: None,
                 inner,
                 carried: Pose::identity(),
+                reach: p.reach(),
             };
             chamber.set_inner(true);
             self.layout.elevators.push(chamber);
@@ -693,6 +729,34 @@ impl World {
         }
     }
 
+    /// The doors of the lifts, for plugins: lift, stop and component.
+    pub(crate) fn lift_stops(&self) -> impl Iterator<Item = (usize, usize, (u32, u8))> + '_ {
+        let chambers = self.layout.elevators.iter().enumerate();
+        chambers.flat_map(|(i, c)| c.stops.iter().enumerate().map(move |(j, s)| (i, j, (s.net, s.component as u8))))
+    }
+    pub(crate) fn lift_stop_values(&self, index: usize, level: usize) -> [f64; 2] {
+        let stop = &self.layout.elevators[index].stops[level];
+        [f64::from(u8::from(stop.exterior.open)), stop.locks.into()]
+    }
+    pub(crate) fn set_lift_stop_value(&mut self, index: usize, level: usize, field: u8, value: f64) {
+        match field {
+            0 => self.set_stop(index, level, value != 0.),
+            1 => {
+                self.lock_lift_stop(index, level, u16::MAX, false);
+                self.lock_lift_stop(index, level, value as u16, true);
+            }
+            _ => {}
+        }
+    }
+    /// ElevatorChamber.DynamicAdminLock.
+    pub(crate) fn lift_dynamic_lock(&self, index: usize) -> bool {
+        self.layout.elevators[index].dynamic_lock
+    }
+    pub(crate) fn set_lift_dynamic_lock(&mut self, index: usize, active: bool) {
+        self.layout.elevators[index].dynamic_lock = active;
+        self.update_dynamic_lock(index);
+    }
+
     /// The ElevatorDoors whose DoorVariant.Rooms include a zone.
     pub(crate) fn lift_doors_in_zone(&self, zone: u8) -> Vec<(usize, usize)> {
         let chambers = self.layout.elevators.iter().enumerate();
@@ -735,6 +799,15 @@ impl World {
         }
     }
 
+    /// ElevatorChamber.ServerSetDestination.
+    pub(crate) fn set_destination(&mut self, index: usize, destination: usize, wait: bool) {
+        let Some(c) = self.layout.elevators.get(index).filter(|c| destination < c.stops.len()) else { return };
+        if wait && c.elapsed.is_some() {
+            self.layout.elevators[index].queued = Some(destination);
+        } else if c.to != destination {
+            self.move_chamber(index, destination);
+        }
+    }
     pub(crate) fn queue_destination(&mut self, index: usize, destination: usize) {
         let c = &mut self.layout.elevators[index];
         if c.elapsed.is_some() {
@@ -848,12 +921,13 @@ impl World {
         (c.to, c.phase) = (0, Phase::Arriving);
     }
     pub(crate) fn update_elevators(&mut self, srv: &mut Server, dt: f32) {
-        let anchors: Vec<Pose> = self.layout.elevators.iter().map(Chamber::anchor).collect();
+        // One that waits does not move in this frame.
+        let anchors: Vec<_> = self.layout.elevators.iter().map(|c| c.elapsed.map(|_| c.anchor())).collect();
         self.move_elevators(srv, dt);
         self.animate_elevators(dt);
         for (c, before) in self.layout.elevators.iter_mut().zip(anchors) {
             // ElevatorWaypoint.OnMoved.
-            if c.delta.is_some() {
+            if let (Some(_), Some(before)) = (c.delta, before) {
                 c.delta = Some(c.anchor() * before.inverse());
             }
         }

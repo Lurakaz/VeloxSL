@@ -1,10 +1,9 @@
 //! Scp106Attack (server side): Corroding, the pocket dimension capture and the
 //! hit cooldown. Serialized fields from resources.assets 85095/89289.
-use super::{MovementEffect, Role, StatId, World};
+use super::{MovementEffect, Role, World};
 use crate::{
     damage::{translations, DamageHandler, KILL},
     layout::geometry,
-    roles::is_enemy,
     subroutines::Recipients,
     templates::{evaluate, Curve},
 };
@@ -57,9 +56,7 @@ impl World {
         })();
         let Ok([x, y, z, w]) = rotation else { return };
         let Some(claimed_owner) = self.read_position(r) else { return };
-        let enemy = self
-            .current_role(target)
-            .is_some_and(|t| is_enemy(Role::Scp106.team(), t.role.team()));
+        let enemy = self.enemy_of(Role::Scp106.team(), target);
         if !enemy {
             return;
         }
@@ -130,11 +127,8 @@ impl World {
         self.disclose_106(srv, id, "Scp106SinkholeController", Recipients::Ready);
     }
 
-    fn scp106_vigor(&mut self, srv: &Server, id: u32) {
-        let now = srv.local_time();
-        let stats = self.stats_mut(id);
-        let vigor = (stats.cur(StatId::Vigor) + VIGOR_CAPTURE_REWARD).clamp(0., 1.);
-        stats.set(StatId::Vigor, vigor, now);
+    fn scp106_vigor(&mut self, srv: &mut Server, id: u32) {
+        self.add_vigor(srv, id, VIGOR_CAPTURE_REWARD);
     }
 
     /// Scp106Attack.ServerShoot after VerifyShot.
@@ -144,9 +138,11 @@ impl World {
         let corroding = self.effect(target, crate::pocket::CORRODING) != 0;
         let attacker = self.footprint(id);
         let (player, hub) = (Player(id), Player(target));
+        self.lab_extra(&(traumatized, corroding));
         if !allowed!(self, srv, Scp106Attacking { player, target: hub }) {
             return;
         }
+        let (traumatized, corroding) = self.lab_answer().unwrap_or((traumatized, corroding));
         if traumatized {
             let handler = DamageHandler::scp(attacker, KILL, translations::POCKET_DECAY);
             if self.deal_damage(srv, target, handler) {
@@ -154,6 +150,7 @@ impl World {
                 self.scp106_cooldown(srv, id, HIT_COOLDOWN);
                 self.scp106_reduce_sinkhole(srv, id);
                 self.sized_hitmarker(srv, id, 1., true);
+                self.lab_extra(&(true, corroding));
                 tell!(self, srv, Scp106Attacked { player, target: hub });
             }
             return;
@@ -169,6 +166,8 @@ impl World {
             if self.movement.last_human
                 && self.deal_damage(srv, target, DamageHandler::scp(attacker, KILL, translations::POCKET_DECAY))
             {
+                self.lab_extra(&(false, true));
+                tell!(self, srv, Scp106Attacked { player, target: hub });
                 return;
             }
             if allowed!(self, srv, Scp106Teleporting { player, target: hub }) {
@@ -185,12 +184,14 @@ impl World {
         self.scp106_cooldown(srv, id, HIT_COOLDOWN);
         self.scp106_reduce_sinkhole(srv, id);
         self.sized_hitmarker(srv, id, 1., true);
+        self.lab_extra(&(false, corroding));
         tell!(self, srv, Scp106Attacked { player, target: hub });
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::stats::StatId;
     use super::*;
     use crate::test_support::Lobby;
 

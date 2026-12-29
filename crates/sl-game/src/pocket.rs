@@ -36,7 +36,6 @@ pub(crate) const NON_TELEPORT_INTENSITY: u8 = 106;
 const CORRODING_DAMAGE: f32 = 2.1;
 // Scp106PocketItemManager.
 const RECYCLE_CHANCES: [f32; 3] = [0.5, 0.7, 1.];
-const TIMER_RANGE: (f32, f32) = (90., 240.);
 const WARNING_TIME: f64 = 3.;
 const ROOF_RANGE: f32 = 30.;
 const WARNING: &str = "PlayerRoles.PlayableScps.Scp106.Scp106PocketItemManager+WarningMessage";
@@ -78,11 +77,15 @@ pub(crate) struct Pocket {
     attackers: HashMap<u32, Footprint>,
     inside: HashSet<(u32, usize)>,
     items: HashMap<u32, PocketItem>,
+    /// The version of the pickups that were last searched for new ones, and where the pocket was then.
+    searched: Option<(u64, Option<Vec3>)>,
     /// PlayerRoleBase.ActiveTime.
     active: HashMap<u32, f32>,
     /// Scp106PocketItemManager.ValidPositionsNonAlloc keeps stale entries.
     valid: [Vec3; 64],
 }
+/// The pocket is the only room 200 m below the facility floors.
+const POCKET_REACH: f32 = 50.;
 impl Default for Pocket {
     fn default() -> Self {
         Self {
@@ -95,6 +98,7 @@ impl Default for Pocket {
             attackers: HashMap::default(),
             inside: HashSet::default(),
             items: HashMap::default(),
+            searched: None,
             active: HashMap::default(),
             valid: [[0.; 3]; 64],
         }
@@ -160,8 +164,7 @@ impl World {
 
     /// RoomUtils.TryGetRoom(...).Name == RoomName.Pocket.
     pub(crate) fn in_pocket(&self, position: Vec3) -> bool {
-        // The pocket is the only room 200 m below the facility floors.
-        self.pocket_origin().is_some_and(|o| (position[1] - o[1]).abs() < 50.)
+        self.pocket_origin().is_some_and(|o| (position[1] - o[1]).abs() < POCKET_REACH)
     }
 
     fn fpc_position(&self, srv: &Server, id: u32) -> Option<Vec3> {
@@ -286,11 +289,14 @@ impl World {
     fn pocket_triggers(&mut self, srv: &mut Server, id: u32) {
         let alive = self.current_role(id).is_some_and(|r| r.role.is_alive());
         let position = if alive { self.fpc_position(srv, id) } else { None };
+        let at = position.and_then(|p| Some((p, self.hub_body(id)?)));
         for i in 0..self.pocket.teleports.len() {
-            let inside = position.zip(self.hub_body(id))
-                .is_some_and(|(p, body)| touches(self.pocket.teleports[i].position, p, body));
+            let inside = at.is_some_and(|(p, body)| touches(self.pocket.teleports[i].position, p, body));
             let entered = if inside { self.pocket.inside.insert((id, i)) } else {
-                self.pocket.inside.remove(&(id, i));
+                // Nobody is in one of them nearly all the time.
+                if !self.pocket.inside.is_empty() {
+                    self.pocket.inside.remove(&(id, i));
+                }
                 false
             };
             if !entered || self.pocket.active.get(&id).copied().unwrap_or(0.) < MIN_ALIVE_DURATION {
@@ -339,12 +345,30 @@ impl World {
         }
     }
 
+    /// PocketDimensionTeleport.TryExit or TryKill for a player anywhere.
+    pub(crate) fn leave_pocket(&mut self, srv: &mut Server, id: u32, alive: bool) {
+        let Some(asked) = ask!(self, srv, PlayerLeavingPocket { player: Player(id), success: alive }) else { return };
+        if asked.success {
+            self.pocket_exit(srv, id);
+        } else {
+            self.pocket_kill(srv, id);
+        }
+        tell!(self, srv, PlayerLeftPocket { player: Player(id), success: asked.success });
+    }
+
+    /// PocketDimensionTeleport.SetType.
+    pub(crate) fn set_teleport(&mut self, index: usize, exit: bool) {
+        if let Some(teleport) = self.pocket.teleports.get_mut(index) {
+            teleport.exit = exit;
+        }
+    }
+
     /// PocketDimensionGenerator.RandomizeTeleports.
     pub(crate) fn randomize_teleports(&mut self) {
         // Misc.CreateRandom seeds System.Random from a cryptographic source,
         // so the shared Unity stream is left untouched.
         // System.Random takes Math.Abs(seed), with Int32.MinValue as MaxValue.
-        let seed = rand::random::<i32>().checked_abs().unwrap_or(i32::MAX);
+        let seed = crate::chance::random::<i32>().checked_abs().unwrap_or(i32::MAX);
         let mut random = crate::layout::Random::new(seed);
         let count = self.auth.config.pd_exit_count;
         let tps = &mut self.pocket.teleports;
@@ -366,7 +390,7 @@ impl World {
     }
 
     /// Scp106PocketExitFinder.GetBestExitPosition.
-    fn pocket_exit_position(&mut self, srv: &Server, id: u32) -> Vec3 {
+    pub(crate) fn pocket_exit_position(&mut self, srv: &Server, id: u32) -> Vec3 {
         let fallback = srv.identity(id).map_or([0.; 3], |i| i.position);
         let capture = self.pocket.capture.get(&id).copied().unwrap_or(fallback);
         let Some(zone) = self.layout.room_zone(capture) else {
@@ -557,22 +581,28 @@ impl World {
     /// Scp106PocketItemManager.Update with OnAdded for pickups spawned inside.
     fn update_pocket_items(&mut self, srv: &mut Server) {
         let now = srv.local_time();
-        let mut nets: Vec<u32> = self.inventory.pickups.bodies.keys().copied().collect();
-        nets.sort_unstable();
-        for &net in &nets {
-            if self.pocket.items.contains_key(&net) {
+        let bodies = &self.inventory.pickups.bodies;
+        let origin = self.pocket_origin();
+        let state = Some((bodies.version(), origin));
+        // Items only come here when they move or appear.
+        let mut nets: Vec<u32> = Vec::new();
+        if self.pocket.searched != state {
+            let inside = |body: &crate::inventory::pickups::Body| origin.is_some_and(|o| (body.position.y - o[1]).abs() < POCKET_REACH);
+            let new = bodies.iter().filter(|(net, body)| inside(body) && !self.pocket.items.contains_key(net));
+            nets.extend(new.map(|(&net, _)| net));
+            nets.sort_unstable();
+            self.pocket.searched = state;
+        }
+        for net in nets {
+            let Some(template) = self.pickup(net).and_then(|p| crate::inventory::template(p.info.kind)) else {
+                self.pocket.searched = None;
                 continue;
-            }
-            let position = self.inventory.pickups.bodies[&net].position.into();
-            if !self.in_pocket(position) {
-                continue;
-            }
-            let Some(kind) = self.pickup(net).map(|p| p.info.kind) else { continue };
-            let Some(template) = crate::inventory::template(kind) else { continue };
+            };
             let rarity = template.pocket_rarity();
+            let [least, most] = self.plugins.rules.pocket_delay;
             let (remove, timer) = {
                 let mut rng = crate::unity_random::stream();
-                (rng.value() > RECYCLE_CHANCES[rarity], rng.float(TIMER_RANGE.0, TIMER_RANGE.1))
+                (rng.value() > RECYCLE_CHANCES[rarity], rng.float(least, most))
             };
             let drop = self.pocket_drop_position(srv);
             self.pocket.items.insert(net, PocketItem { trigger: now + f64::from(timer), remove, warned: false, drop });
@@ -589,6 +619,7 @@ impl World {
             };
             if !self.in_pocket(body.position.into()) {
                 self.pocket.items.remove(&net);
+                self.pocket.searched = None;
                 continue;
             }
             let item = &self.pocket.items[&net];
@@ -599,7 +630,7 @@ impl World {
             if !item.remove && !item.warned {
                 let drop = item.drop;
                 let mut w = NetworkWriter::new();
-                w.write_u16(message_id(WARNING));
+                w.write_u16(const { message_id(WARNING) });
                 self.write_relative_position(&mut w, drop);
                 self.send_to_ready(srv, w.as_slice());
                 self.pocket.items.get_mut(&net).unwrap().warned = true;
@@ -618,7 +649,8 @@ impl World {
                 body.position = drop.into();
                 body.wake();
             }
-            let timer = crate::unity_random::stream().float(TIMER_RANGE.0, TIMER_RANGE.1);
+            let [least, most] = self.plugins.rules.pocket_delay;
+            let timer = crate::unity_random::stream().float(least, most);
             if let Some(item) = self.pocket.items.get_mut(&net) {
                 item.trigger = now + f64::from(timer);
             }

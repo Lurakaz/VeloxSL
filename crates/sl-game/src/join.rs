@@ -16,6 +16,7 @@ mod password;
 mod reports;
 pub use reports::{Report, ReportReply, ReportRequest};
 pub use password::Login;
+pub(crate) use password::Guesses;
 mod remote_admin;
 pub(crate) use remote_admin::{attachment_name, require, role_name, DrawableLines, Stripdown, BUILD_TIMESTAMP};
 pub use remote_admin::parse_color;
@@ -23,6 +24,8 @@ pub use remote_admin::parse_color;
 pub(crate) struct Session {
     pub(crate) do_not_track: bool,
     pub(crate) group_override: Option<String>,
+    /// `ServerRoles._group` with its name: what he got last, whatever became of the lists since.
+    pub(crate) group: Option<(String, permissions::Group)>,
     claims: Option<permissions::Claims>,
     pub(crate) hidden_spectatable: bool,
     pub(crate) conn: ConnId,
@@ -32,7 +35,7 @@ pub(crate) struct Session {
     exchange: Option<Challenge>,
     password_attempts: u32,
     password_cooldown: f32,
-    identity: Option<reports::Identity>,
+    pub(crate) identity: Option<reports::Identity>,
     /// `CheaterReport._commandRateLimit` and `_reportedPlayers`.
     reports: std::collections::VecDeque<f64>,
     reported: crate::HashSet<u32>,
@@ -49,10 +52,10 @@ pub(crate) struct Session {
     commands_synced: bool,
     real_ids: bool,
     global_text: Option<String>,
-    hidden: Option<(bool, String)>,
+    pub(crate) hidden: Option<(bool, String)>,
     preference: i32,
     local_visibility: i32,
-    badge: Option<Signed>,
+    pub(crate) badge: Option<Signed>,
     pub(crate) channel: Channel,
     /// `ReferenceHub.IsDummy` (`ClientInstanceMode.Dummy`).
     pub(crate) dummy: bool,
@@ -68,6 +71,7 @@ impl Session {
         Self {
             do_not_track: false,
             group_override: None,
+            group: None,
             claims: None,
             hidden_spectatable: false,
             conn,
@@ -388,11 +392,41 @@ impl World {
         roles.badge = Text(visible.then_some(badge.token));
         roles.signature = Text(Some(badge.signature));
     }
-    fn local_group(&mut self, srv: &mut Server, n: u32, refresh: bool) -> Option<bool> {
+    /// `ServerRoles.RefreshPermissions`, or `SetGroup` after a command that asked the plugins already. False if a plugin refused, and
+    /// whether the badge covers the global one if he belongs to a group.
+    fn local_group(&mut self, srv: &mut Server, n: u32, refresh: bool, asked: bool) -> (bool, Option<bool>) {
+        let mut allowed = true;
+        let cover = self.give_group(srv, n, refresh, asked, &mut allowed);
+        (allowed, cover)
+    }
+    fn give_group(&mut self, srv: &mut Server, n: u32, refresh: bool, asked: bool, allowed: &mut bool) -> Option<bool> {
         let verified = self.auth.verified();
+        let named = |world: &World| {
+            let session = world.sessions.get(&n)?;
+            let name = world.permissions.group_name(session.user.as_deref()?, session.group_override.as_deref())?;
+            Some((name.to_owned(), world.permissions.named(name)?.clone()))
+        };
+        let mut group = named(self);
+        if let Some((name, _)) = group.as_ref().filter(|_| !asked) {
+            let event = ask!(self, srv, PlayerChangingGroup { player: Player(n), group: Some(name.clone()) });
+            match event {
+                // A plugin gives him another one.
+                Some(event) if event.group.as_ref() != Some(name) => {
+                    self.sessions.get_mut(&n)?.group_override = Some(event.group.unwrap_or_else(|| "-1".into()));
+                    group = named(self);
+                }
+                Some(_) => {}
+                // He keeps what he has.
+                None => {
+                    *allowed = false;
+                    return None;
+                }
+            }
+        }
         let session = self.sessions.get_mut(&n)?;
         session.permissions = session.claims.as_ref().map_or(0, |claims| self.permissions.global(claims, verified));
-        let g = self.permissions.effective_group(session.user.as_deref()?, session.group_override.as_deref())?.clone();
+        session.group = group;
+        let g = session.group.as_ref()?.1.clone();
         session.permissions |= g.bits;
         let source = if session.group_override.is_some() { "set by server administrator" } else { "local permissions" };
         session.channel.console(srv, session.conn, &format!("cyan#Updating your group on server ({source})..."));
@@ -426,6 +460,10 @@ impl World {
         Some(cover)
     }
     pub(crate) fn refresh_local(&mut self, srv: &mut Server, n: u32, hide: bool) {
+        self.renew_group(srv, n, hide, false);
+    }
+    /// `asked`: the plugins had their say about the group.
+    pub(crate) fn renew_group(&mut self, srv: &mut Server, n: u32, hide: bool, asked: bool) {
         let roles = self.edit::<ServerRoles>(n, 0, 15);
         roles.text = Text(None);
         roles.color = Text(None);
@@ -433,8 +471,13 @@ impl World {
         roles.signature = Text(None);
         self.sessions.get_mut(&n).unwrap().hidden = None;
         srv.send_rpc(n, 0, function_hash(wire::RESET), &[], RELIABLE, true);
-        self.local_group(srv, n, true);
-        self.finalize_group(srv, n);
+        let (allowed, cover) = self.local_group(srv, n, true, asked);
+        if allowed {
+            self.finalize_group(srv, n);
+            if asked || cover.is_some() {
+                self.tell_group(srv, n);
+            }
+        }
         if hide {
             if let Some(text) = self.get::<ServerRoles>(n, 0).unwrap().text.0.clone() {
                 let roles = self.edit::<ServerRoles>(n, 0, 3);
@@ -452,7 +495,7 @@ impl World {
         session.admin_chat = bits & (1 << 23) != 0;
         target(srv, n, 0, wire::ADMIN, &[u8::from(ra)]);
         if ra && !std::mem::replace(&mut session.commands_synced, true) {
-            target(srv, n, 9, wire::COMMAND_LIST, &permissions::commands(self.plugin_commands()));
+            target(srv, n, 9, wire::COMMAND_LIST, &permissions::commands(&self.plugin_commands(false)));
         }
         let session = self.sessions.get_mut(&n).unwrap();
         target(srv, n, 9, wire::GAMEPLAY, &[u8::from(gameplay)]);
@@ -484,15 +527,15 @@ impl World {
             (true, true) => "local and global",
             (true, false) => "local only",
             (false, true) => "global only",
-            _ => return,
+            _ => "",
         };
-        self.sessions.get_mut(&n).unwrap().channel.console(
-            srv,
-            receiver,
-            &format!(
-                "gray#Hidden badges ({scope}) have been displayed for you (if there are any)."
-            ),
-        );
+        if !scope.is_empty() {
+            let text = format!("gray#Hidden badges ({scope}) have been displayed for you (if there are any).");
+            self.sessions.get_mut(&n).unwrap().channel.console(srv, receiver, &text);
+        }
+    }
+    fn tell_group(&mut self, srv: &mut Server, n: u32) {
+        tell!(self, srv, PlayerChangedGroup { player: Player(n), group: self.group_name(n) });
     }
     fn authenticate(&mut self, srv: &mut Server, n: u32, response: auth::Response) {
         let session = self.sessions.get_mut(&n).unwrap();
@@ -571,9 +614,10 @@ impl World {
         self.refresh_real_id(srv, n);
         self.settings_joined(srv, n);
         self.late_join(srv, n);
-        let cover = self.local_group(srv, n, false);
+        let (_, cover) = self.local_group(srv, n, false, false);
         if cover.is_some() {
             self.finalize_group(srv, n);
+            self.tell_group(srv, n);
         }
         let verified = self.auth.verified();
         let session = self.sessions.get_mut(&n).unwrap();
@@ -601,6 +645,7 @@ impl World {
                     }
                 }
                 self.finalize_group(srv, n);
+                self.tell_group(srv, n);
             }
             Err(reason) => session.channel.console(
                 srv,
@@ -867,6 +912,8 @@ impl World {
             return Ok(());
         }
         let (player, issuer, reason) = (Player(target), sender.map(Player), reason.to_owned());
+        let known = self.lab_knows();
+        self.lab_extra(&known);
         let (seconds, reason) = if seconds > 0 {
             match ask!(self, srv, PlayerBanning { player, issuer, seconds: seconds as u64, reason }) {
                 Some(e) => (e.seconds.clamp(1, u32::MAX.into()) as i64, e.reason),
@@ -935,15 +982,12 @@ impl World {
         if s.global_kick {
             return u8::MAX;
         }
-        let user = s.user.as_deref().unwrap_or_default();
-        self.permissions.effective_group(user, s.group_override.as_deref()).map_or(0, |g| g.kick_power)
+        s.group.as_ref().map_or(0, |(_, g)| g.kick_power)
     }
 
     /// ServerRoles.Group.RequiredKickPower.
     pub(crate) fn required_kick_power(&self, id: u32) -> u8 {
-        let s = &self.sessions[&id];
-        let user = s.user.as_deref().unwrap_or_default();
-        self.permissions.effective_group(user, s.group_override.as_deref()).map_or(0, |g| g.required_kick_power)
+        self.sessions[&id].group.as_ref().map_or(0, |(_, g)| g.required_kick_power)
     }
 
     /// A player may kick others whose required kick power is not above theirs.
@@ -1012,7 +1056,7 @@ impl Game for World {
         if !self.auth.config.online_mode {
             let user = format!(
                 "ID_Offline_{n}_{}",
-                time::OffsetDateTime::now_utc().unix_timestamp()
+                crate::chance::utc().unix_timestamp()
             );
             self.publish_id(n, auth::hash_id(&user));
             session.user = Some(user);
@@ -1038,7 +1082,6 @@ impl Game for World {
         if !self.auth.config.online_mode {
             self.settings_joined(srv, n);
             self.late_join(srv, n);
-            tell!(self, srv, PlayerJoined { player: Player(n) });
         }
     }
     fn on_leaving(&mut self, srv: &mut Server, c: &sl_core::Connection, disconnect_drop: bool) {
@@ -1062,6 +1105,18 @@ impl Game for World {
         }
         self.pending_settings.remove(&c.id);
     }
+    fn on_authenticated(&mut self, srv: &mut Server, conn: ConnId) -> bool {
+        self.lab_admits(srv, conn)
+    }
+    fn take_admitted(&mut self) -> Vec<ConnId> {
+        self.lab_admitted()
+    }
+    fn examines(&self, id: u16) -> bool {
+        self.lab_examines(id)
+    }
+    fn examine(&mut self, srv: &mut Server, conn: ConnId, time: f64, message: &[u8]) -> sl_core::Examined {
+        self.lab_examine(srv, conn, time, message)
+    }
     fn on_message(
         &mut self,
         srv: &mut Server,
@@ -1069,11 +1124,23 @@ impl Game for World {
         id: u16,
         r: &mut NetworkReader<'_>,
     ) -> Result<()> {
-        let msg = incoming::read(id, r)?;
+        #[cfg(test)]
+        if let Some(result) = self.lab_sees_first(srv, c, id, r.clone().read_bytes(r.remaining())?) {
+            r.read_bytes(r.remaining())?;
+            return result;
+        }
         let hub = srv
             .connection(c)
             .and_then(|v| v.identity)
             .filter(|n| self.sessions.contains_key(n));
+        self.lab_stirred(Some(id));
+        let start = *r;
+        let msg = incoming::read(id, r)?;
+        #[cfg(test)]
+        sl_mirror::record::incoming(id, { start }.read_bytes(start.remaining() - r.remaining())?);
+        if let (Some(n), Incoming::Response { .. } | Incoming::Setting(incoming::Setting::SettingsStatus(..))) = (hub, &msg) {
+            self.pass_to_lab(srv, n, id, start);
+        }
         match (hub, msg) {
             (Some(n), Incoming::Auth(response)) if self.auth.config.online_mode => {
                 self.authenticate(srv, n, response)
@@ -1116,6 +1183,7 @@ impl Game for World {
                 self.sessions.get_mut(&n).unwrap().settings.apply(incoming::Setting::Spectate(target));
                 self.spectate(n, target);
             }
+            (Some(n), Incoming::Setting(incoming::Setting::Setup(weapon, code))) => self.want_attachments(srv, n, weapon, code),
             (Some(n), Incoming::Setting(s)) => self.sessions.get_mut(&n).unwrap().settings.apply(s),
             (None, Incoming::Setting(s)) => self.pending_settings.entry(c).or_default().apply(s),
             // The rest needs a hub.
@@ -1135,6 +1203,16 @@ impl Game for World {
         if !self.sessions.get(&n).is_some_and(|s| s.conn == c) {
             return;
         }
+        #[cfg(test)]
+        {
+            use sl_mirror::{messages::CommandMessage, NetworkMessage};
+            let mut w = sl_mirror::NetworkWriter::new();
+            CommandMessage { net_id: n, component_index: index, function_hash: hash, payload: Some(payload) }.write(&mut w).unwrap();
+            if self.lab_sees_first(srv, c, CommandMessage::id(), w.as_slice()).is_some() {
+                return;
+            }
+        }
+        self.lab_stirred(None);
         let Ok(b) = self.component(n, index as usize) else {
             return;
         };
@@ -1145,24 +1223,11 @@ impl Game for World {
             srv.disconnect(c);
             return;
         };
+        #[cfg(test)]
+        sl_mirror::record::incoming(65534, &[&hash.to_le_bytes(), payload].concat());
         let session = self.sessions.get_mut(&n).unwrap();
         match action {
-            Action::Interact(target, panel) => {
-                if !self.interact_warhead(srv, n, target, panel)
-                    && !self.interact_toy(srv, n, target, panel)
-                    && !self.interact_generator(srv, n, target, panel)
-                    && !self.interact_station(srv, n, target, panel)
-                    && !self.interact_phone(srv, n, target, panel)
-                    && !self.interact_audio_log(srv, n, target, panel)
-                    && !self.interact_snowpile(srv, n, target, panel)
-                    && !self.interact_cake(srv, n, target, panel)
-                    && !self.interact_tree(srv, n, target, panel)
-                    && !self.try_interact_scp330(srv, n, target, panel)
-                    && !self.interact_scp914(srv, n, target, panel)
-                {
-                    self.interact(srv, n, target, panel);
-                }
-            }
+            Action::Interact(target, panel) => self.use_object(srv, n, target, panel),
             Action::SelectItem(serial) => self.cmd_select_item(srv, n, serial),
             Action::ConfirmAcquisition(serials) => self.cmd_confirm_acquisition(srv, n, &serials),
             Action::DropItem(serial, throw) => self.cmd_drop_item(srv, n, serial, throw),
@@ -1184,6 +1249,10 @@ impl Game for World {
                 self.update_nickname(srv, n, nick);
                 if joined && self.auth.config.enable_sync_command_binding {
                     self.sync_bindings(srv, n);
+                }
+                // Without online mode somebody has joined as soon as he said his name.
+                if joined {
+                    tell!(self, srv, PlayerJoined { player: Player(n) });
                 }
             }
             Action::Preferences {
@@ -1251,7 +1320,7 @@ impl Game for World {
         self.update_cake(srv, dt);
         self.update_pinata(srv, dt);
         self.update_tree(srv, dt);
-        self.update_doors(dt);
+        self.update_doors(srv, dt);
         self.update_chaos_cars(srv.local_time(), dt);
         self.update_blast_doors(dt);
         self.update_followers(srv, dt);
@@ -1266,6 +1335,19 @@ impl Game for World {
             self.update_teslas(srv, FIXED_STEP);
         }
         self.update_plugins(srv, dt);
+    }
+}
+
+impl World {
+    /// AttachmentsServerHandler.ServerReceivePreference.
+    fn want_attachments(&mut self, srv: &mut Server, n: u32, weapon: u8, code: u32) {
+        let mut code = code;
+        let kind = crate::inventory::ItemType::from_i32(i32::from(weapon as i8)).unwrap_or(crate::inventory::ItemType::None);
+        let old = self.sessions[&n].settings.attachments.get(&weapon).copied().unwrap_or(0);
+        let Some(asked) = lab_ask!(self, srv, AttachmentsWanting { player: Player(n), kind, old, code }) else { return };
+        code = asked.code;
+        self.sessions.get_mut(&n).unwrap().settings.apply(incoming::Setting::Setup(weapon, code));
+        lab_tell!(self, srv, AttachmentsWanted { player: Player(n), kind, old, code });
     }
 }
 
@@ -1441,7 +1523,7 @@ mod tests {
         let mut w=World::new(sl_config::GameConfig{online_mode:false,..Default::default()},Default::default(),Default::default())
             .with_roles(&sl_config::YamlConfig::from_text("Roles: [mod]\nmod_color: red\nmod_badge: Moderator\nmod_kick_power: 4\nmod_required_kick_power: 5\nMembers:\n - a: mod\nPermissions:\n - GameplayData: [mod]\n - AdminChat: [mod]"));
         srv.on_transport_connected(0, "127.0.0.1:2222".parse().unwrap(), &mut w);
-        let response = sl_mirror::message_id("UserSettings.ServerSpecific.SSSClientResponse");
+        let response = const { sl_mirror::message_id("UserSettings.ServerSpecific.SSSClientResponse") };
         let send = |w: &mut World, s: &mut Server, bytes: &[u8]| {
             Game::on_message(w, s, 1, response, &mut NetworkReader::new(bytes))
         };
@@ -1536,7 +1618,7 @@ mod tests {
         let n = srv.connection(1).unwrap().identity.unwrap();
         assert!(srv.identity(host).unwrap().is_observed_by(1));
         assert!(w.has_changes(n, 7));
-        let privacy = sl_mirror::message_id("VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage");
+        let privacy = const { sl_mirror::message_id("VoiceChat.VoiceChatPrivacySettings+VcPrivacyMessage") };
         Game::on_message(&mut w, &mut srv, 1, privacy, &mut NetworkReader::new(&[7])).unwrap();
         assert_eq!(w.sessions[&n].settings.privacy, Some(7));
         assert!(

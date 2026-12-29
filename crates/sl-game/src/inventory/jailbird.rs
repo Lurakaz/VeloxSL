@@ -2,7 +2,7 @@
 //! and the explosion of a broken charge.
 use crate::HashMap;
 use crate::movement::bodies::Cue;
-use super::{firearms::autosync, melee::HitResult, pickups::Extra, ItemType, World};
+use super::{firearms::autosync, melee::{HitResult, Strike}, pickups::Extra, ItemType, World};
 use crate::{
     blockers::blocked::{ITEM_PRIMARY_ACTION, ITEM_USAGE},
     damage::{DamageHandler, Kind},
@@ -11,6 +11,7 @@ use crate::{
 use rapier3d::prelude::Vector;
 use sl_core::Server;
 use sl_mirror::NetworkReader;
+use sl_plugin::api::{self, Player};
 
 /// JailbirdMessageType.
 pub(crate) mod msg {
@@ -26,16 +27,13 @@ pub(crate) mod msg {
 }
 
 /// JailbirdItem prefab values.
-const MELEE_DAMAGE: f32 = 50.;
-const CHARGE_DAMAGE: f32 = 200.;
+const STRIKE: Strike = Strike::new(50., [200., 3., 1.]);
 pub(super) const MELEE_COOLDOWN: f64 = 0.7;
 const CHARGE_DURATION: f64 = 1.2;
 pub(super) const CHARGE_AUTOENGAGE: f64 = 5.;
 /// _chargeReadyTime.
 pub(super) const CHARGE_READY: f64 = 2.3f32 as f64;
 const BROKEN_REMOVE_TIME: f32 = 4.;
-const CONCUSSION: f32 = 3.;
-const FLASHED: f32 = 1.;
 pub(super) const CHARGE_SPEED: f32 = 100.;
 pub(super) const CHARGE_LIMIT: f32 = 17.;
 /// JailbirdItem.ServerChargeTolerance.
@@ -102,6 +100,9 @@ impl World {
 
     /// JailbirdDeteriorationTracker.RecheckUsage.
     fn jailbird_recheck(&mut self, srv: &mut Server, serial: u16) {
+        self.between_patches(srv, crate::plugins::Point::Wear, &u32::from(serial), move |world, srv| world.jailbird_wears(srv, serial));
+    }
+    fn jailbird_wears(&mut self, srv: &mut Server, serial: u16) {
         let Some(j) = self.inventory.jailbirds.get_mut(&serial) else {
             return;
         };
@@ -180,6 +181,25 @@ impl World {
         }
     }
 
+    /// Charges, melee damage and wear of a Jailbird.
+    /// The charges made, the damage done, the wear, and whether somebody charges with it.
+    pub(super) fn jailbird_values(&self, serial: u16) -> (i32, f32, u8, bool) {
+        self.inventory.jailbirds.get(&serial).map_or((0, 0., 0, false), |j| (j.charges, j.damage, j.wear, j.charging))
+    }
+    pub(super) fn set_jailbird_value(&mut self, _srv: &mut Server, serial: u16, charges: bool, value: f32) {
+        let j = self.inventory.jailbirds.entry(serial).or_default();
+        if charges {
+            j.charges = value.clamp(0., 1e6) as i32;
+        } else {
+            j.damage = crate::plugins::finite(value).max(0.);
+        }
+        j.wear = j.state();
+    }
+    /// How worn it is, whatever was done with it.
+    pub(super) fn set_jailbird_wear(&mut self, serial: u16, wear: u8) {
+        self.inventory.jailbirds.entry(serial).or_default().wear = wear.min(BROKEN);
+    }
+
     /// JailbirdPickup.ServerOnUpgraded. Inventory upgrades also go through a pickup.
     pub(crate) fn jailbird_upgraded(&mut self, net: u32, coarse: bool) {
         let Some(serial) = self.pickup(net).map(|p| p.info.serial) else {
@@ -193,23 +213,35 @@ impl World {
 
     /// JailbirdItem.ServerProcessCmd.
     pub(super) fn jailbird_command(&mut self, srv: &mut Server, id: u32, serial: u16, payload: &[u8]) {
-        let now = srv.local_time();
         let mut reader = NetworkReader::new(payload);
         let Ok(header) = reader.read_u8() else {
             return;
         };
-        // allowInspect gates every message.
-        if self.held_serial(id) != serial || self.has_block(id, ITEM_USAGE) {
+        if self.held_serial(id) != serial {
             return;
         }
+        // allowInspect gates every message.
+        let allow_inspect = !self.has_block(id, ITEM_USAGE);
         let allow_attack = !self.has_block(id, ITEM_PRIMARY_ACTION);
-        let Some(j) = self.inventory.jailbirds.get_mut(&serial).filter(|j| j.wear != BROKEN) else {
+        if self.inventory.jailbirds.get(&serial).is_none_or(|j| j.wear == BROKEN) {
             return;
+        }
+        let (player, item) = (Player(id), api::Item(serial.into()));
+        let Some(asked) = lab_ask!(self, srv, BladeUsing { player, item, message: header, attack: allow_attack, inspect: allow_inspect }) else { return };
+        if asked.inspect && self.jailbird_message(srv, id, serial, asked.message, asked.attack, &mut reader) {
+            lab_tell!(self, srv, BladeUsed { player, item, message: asked.message });
+        }
+    }
+    /// What the message does. False if nothing came of it.
+    fn jailbird_message(&mut self, srv: &mut Server, id: u32, serial: u16, header: u8, allow_attack: bool, reader: &mut NetworkReader<'_>) -> bool {
+        let now = srv.local_time();
+        let Some(j) = self.inventory.jailbirds.get_mut(&serial).filter(|j| j.wear != BROKEN) else {
+            return false;
         };
         match header {
             msg::ATTACK_TRIGGERED => {
                 if !allow_attack || j.triggered || j.load.is_some() || !j.cooldown.tolerant_is_ready(now) {
-                    return;
+                    return false;
                 }
                 j.triggered = true;
                 j.cooldown.trigger(now, MELEE_COOLDOWN);
@@ -217,14 +249,15 @@ impl World {
             }
             msg::ATTACK_PERFORMED if allow_attack => {
                 if !j.charging && !std::mem::take(&mut j.triggered) {
-                    return;
+                    return false;
                 }
-                self.jailbird_attack(srv, id, serial, Some(&mut reader));
+                self.jailbird_attack(srv, id, serial, Some(reader));
             }
             msg::INSPECT => {
-                if self.may_inspect(srv, id, serial) {
-                    self.jailbird_rpc(srv, serial, header, &[]);
+                if !self.may_inspect(srv, id, serial) {
+                    return false;
                 }
+                self.jailbird_rpc(srv, serial, header, &[]);
             }
             msg::CHARGE_FAILED => {
                 j.load = None;
@@ -232,7 +265,7 @@ impl World {
             }
             msg::CHARGE_LOAD_TRIGGERED => {
                 if !allow_attack || j.charging || j.load.is_some() {
-                    return;
+                    return false;
                 }
                 j.load = Some(now);
                 self.jailbird_rpc(srv, serial, header, &[]);
@@ -241,10 +274,10 @@ impl World {
                 let loaded = j.load.map_or(0., |t| now - t);
                 if !allow_attack || loaded - TOLERANCE > CHARGE_AUTOENGAGE || loaded + TOLERANCE < CHARGE_DURATION {
                     self.jailbird_rpc(srv, serial, msg::CHARGE_FAILED, &[]);
-                    return;
+                    return false;
                 }
                 if j.charging {
-                    return;
+                    return false;
                 }
                 j.load = None;
                 j.charging = true;
@@ -255,20 +288,23 @@ impl World {
             }
             _ => {}
         }
+        true
     }
 
     /// JailbirdItem.JailbirdServerAttack and ApplyDamage.
     fn jailbird_attack(&mut self, srv: &mut Server, id: u32, serial: u16, reader: Option<&mut NetworkReader<'_>>) {
         let charging = self.jailbird_charging(serial);
-        let damage = if charging { CHARGE_DAMAGE } else { MELEE_DAMAGE };
+        let strike = self.strike(srv, serial, STRIKE);
+        let [charge, concussed, flashed] = strike.other;
+        let damage = if charging { charge } else { strike.damage };
         let attacker = self.footprint(id);
-        let swing = self.melee_attack(srv, id, reader, |direction, _| {
+        let swing = self.melee_attack(srv, id, &strike, reader, |direction, _| {
             DamageHandler::new(Kind::Jailbird { direction }, damage, attacker.clone())
         });
         if charging {
             for &target in &swing.damaged {
-                self.add_effect_duration(target, super::effects::index::FLASHED, 1, FLASHED);
-                self.add_effect_duration(target, super::effects::index::CONCUSSED, 1, CONCUSSION);
+                self.add_effect_duration(target, super::effects::index::FLASHED, 1, flashed);
+                self.add_effect_duration(target, super::effects::index::CONCUSSED, 1, concussed);
             }
         }
         let any = swing.result == HitResult::HitPlayer;
@@ -357,7 +393,7 @@ pub(super) mod tests {
         l.drain();
         l.world.jailbird_attack(&mut l.server, a, serial, None);
         assert!(l.world.window_health(window) <= 0.);
-        assert_eq!(l.world.inventory.jailbirds[&serial].damage % MELEE_DAMAGE, 0.);
+        assert_eq!(l.world.inventory.jailbirds[&serial].damage % STRIKE.damage, 0.);
         assert!(l.world.inventory.jailbirds[&serial].damage > 0.);
         assert!(!l.outgoing(a, "Hitmarker+HitmarkerMessage").is_empty());
     }

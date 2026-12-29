@@ -5,7 +5,7 @@ pub mod paths;
 pub mod settings;
 pub mod yaml;
 
-pub use paths::{strip_path, ConfigPaths};
+pub use paths::{lab_api_folder, strip_path, ConfigPaths};
 pub use settings::{
     relative_time_to_seconds, FriendlyFireAction, FriendlyFireDetector, GameConfig, GeoblockingMode,
 };

@@ -18,6 +18,18 @@ pub(crate) enum Key {
     Scp953DisguiseMenu,
 }
 
+impl Key {
+    /// By its name in the game.
+    pub fn named(name: &str) -> Option<Self> {
+        use Key::*;
+        let all = [
+            Shoot, Zoom, Reload, ToggleFlashlight, Interact, Run, Sneak, Inventory, InspectItem, WeaponAlt, Scp079Blackout,
+            Scp079Lockdown, Scp953DisguiseMenu,
+        ];
+        all.into_iter().find(|k| format!("{k:?}") == name)
+    }
+}
+
 /// The dummy actions of one listener.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Press {
