@@ -385,7 +385,7 @@ def throwable(dump, resources, fields, by_behaviour, a):
     record = dict(weak=settings(a["WeakThrowSettings"]), full=settings(a["FullThrowSettings"]),
                   anim=a["ThrowingAnimTime"], cancel=a["CancelAnimTime"], pin=a["_pinPullTime"],
                   post=a["_postThrownAnimationTime"], repickupable=bool(a["_repickupable"]),
-                  inspect=bool(a["_inspectOnEquip"]))
+                  inspect=bool(a.get("_inspectOnEquip")))
     if "_cookedSettings" in a:
         record["cooked"] = settings(a["_cookedSettings"])
     ptr = a["Projectile"]
@@ -464,8 +464,13 @@ def extract(dump, world_models=None):
             cls = dump.script(obj)[1].split(".")[-1]
             record = dict(cls=cls, category=a["Category"], order=order)
             # ItemBase.Rarity and ItemFlags (Scp106PocketItemManager.GetRarity).
-            record["rarity"] = a["Rarity"]
-            record["flags"] = a["_itemFlags"]["NumericalValue"]
+            if "TierFlags" in a:
+                # ItemTierFlags of 14.2.9: MilitaryGrade, Rare and ExtraRare.
+                record["rarity"] = 2 if a["TierFlags"] & 4 else a["TierFlags"] >> 1
+                record["flags"] = (a["TierFlags"] & 1) << 2
+            else:
+                record["rarity"] = a["Rarity"]
+                record["flags"] = a["_itemFlags"]["NumericalValue"]
             torque = a["ThrowSettings"]
             record["torque"] = [[torque[k][axis] for axis in "xyz"] for k in ("RandomTorqueA", "RandomTorqueB")]
             drop = a["PickupDropModel"]["m_PathID"]

@@ -14,7 +14,7 @@ from zlib import crc32
 from animation import Clip, TRANSFORM, euler
 from dump import Dump, OUTPUT, PPtr
 from geometry import BASIS, IDENTITY, add, apply, compose, mul, rotate, xyz
-from hitboxes import MUSCLES, quat, transform, vec
+from hitboxes import MUSCLES, avatar_root, quat, transform, vec
 
 ANIMATOR = 95
 ROOT, MUSCLE = 7, 42
@@ -257,7 +257,7 @@ def rig(dump, script):
     fields = script.read_typetree(nodes=dump.tree(*dump.script(script)))
     hardpoints = {h["m_PathID"]: i for i, h in enumerate(fields.get("Hardpoints", ()))}
     nodes, order, boxes, originals = {}, [], {}, {}
-    animator = None
+    animator = source = base = None
     settings = dict(damp=r5(fields["_thirdpersonDampTime"]), walk=curve(fields["_walkVelocityScale"])) if hardpoints else dict(damp=0, walk=[])
     attach = fields.get("<HandIKPose>k__BackingField", {}).get("m_PathID")
     for name in ("_focusOverrideAnim", "_focusParamsCorrectionCurve", "_tiltOverTime"):
@@ -268,16 +268,15 @@ def rig(dump, script):
     head = fields.get("<Head>k__BackingField")
 
     def walk(t, parent, path, matrix):
-        nonlocal animator, attach
+        nonlocal animator, source, base, attach
         go = t.m_GameObject.read()
         here = t.object_reader.path_id
         components = [c.component.deref() for c in go.m_Component]
         rot = *xyz(t.m_LocalRotation), t.m_LocalRotation.w
         matrix = tuple(apply(matrix, rotate(rot, mul(axis, xyz(t.m_LocalScale)))) for axis in BASIS)
         for x in components:
-            if x.type.name == "Animator" and animator is None:
-                animator = here, x
-                path = ""
+            if x.type.name == "Animator" and source is None:
+                source, base = x, avatar_root(t, x.read()).object_reader.path_id
             elif x.type.name == "MonoBehaviour":
                 name = dump.script(x)[1]
                 if name.endswith("SecondaryRigsSubcontroller"):
@@ -294,6 +293,8 @@ def rig(dump, script):
                 elif name == "HitboxIdentity" and x.path_id in hardpoints:
                     boxes[hardpoints[x.path_id]] = x.read_typetree(nodes=dump.tree(*dump.script(x)))["_dmgMultiplier"], here, \
                         [c.read() for c in components if c.type.name.endswith("Collider")]
+        if here == base:
+            animator, path = (here, source), ""
         nodes[here] = parent, crc32(path.encode()) if path else 0, xyz(t.m_LocalPosition), rot, tuple(hypot(*v) for v in matrix)
         for child in t.m_Children:
             c = child.read()
@@ -452,9 +453,9 @@ if __name__ == "__main__":
         found = rig(dump, obj)
         if found:
             rigs[name], animators[name] = found
-    simulator, = (o for o in resources.objects.values() if o.type.name == "MonoBehaviour"
-                  and dump.script(o)[1].endswith("Scp953GrapplePhysicsSimulator"))
-    rigs["GrapplePhysicsSimulator"], animators["GrapplePhysicsSimulator"] = rig(dump, simulator)
+    for simulator in (o for o in resources.objects.values() if o.type.name == "MonoBehaviour"
+                      and dump.script(o)[1].endswith("Scp953GrapplePhysicsSimulator")):
+        rigs["GrapplePhysicsSimulator"], animators["GrapplePhysicsSimulator"] = rig(dump, simulator)
     keep = {n[1] for r in rigs.values() for n in r["nodes"] if n[1]}
     clips = Clips(keep)
     controllers, avatars = {}, {}

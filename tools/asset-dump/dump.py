@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import re
 from functools import cache
 from pathlib import Path
@@ -15,7 +16,8 @@ from UnityPy.helpers.TypeTreeNode import TypeTreeNode
 
 
 FACILITY = "Assets/_Scenes/Facility.unity"
-OUTPUT = Path(__file__).resolve().parents[2] / "data"
+# data/14.2.9 is made with this set to it.
+OUTPUT = Path(os.environ.get("OUT") or Path(__file__).resolve().parents[2] / "data")
 
 
 def reference(obj):
@@ -193,6 +195,9 @@ class Dump:
                 record = self.identity(obj)
                 if file.name in self.scenes:
                     scene = self.scenes[file.name]
+                    # 14.2.9 has some in the menu, which a server never loads.
+                    if scene.endswith("MainMenu.unity"):
+                        continue
                     if scene != FACILITY:
                         raise ValueError(f"Unexpected scene identity in {scene}")
                     scene_objects.append({"scene": scene, **record})

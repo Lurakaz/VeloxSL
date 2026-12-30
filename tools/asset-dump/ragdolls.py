@@ -50,7 +50,7 @@ def body(go, pos, rot, matrix):
         "position": pos,
         "rotation": rot,
         "mass": rb["m_Mass"],
-        "damping": [rb["m_LinearDamping"], rb["m_AngularDamping"]],
+        "damping": [rb.get("m_LinearDamping", rb.get("m_Drag")), rb.get("m_AngularDamping", rb.get("m_AngularDrag"))],
         "colliders": list(colliders(go, matrix=basis, nested=False)),
     }
 

@@ -7,6 +7,9 @@ terms of the game apply to these files, not the license of rust-sl. See
 Snapshot of the SCP: Secret Laboratory 15.0.0 dedicated server (Unity 6000.4.11f1).
 These are serialized values before server configuration and runtime registration.
 
+`14.2.9` has the same files from the dedicated server of that version (Unity 6000.0.43f1).
+The numbers below are those of 15.0.
+
 - `network_manager.json` contains Loader's CustomNetworkManager and its referenced
   transport. BuildSettings maps Loader to `level1` and Facility to `level2`.
   The serialized `spawnPrefabs` list is empty. Transport channels use LiteNetLib
@@ -142,6 +145,9 @@ for script in dump layout bounds roles reflection hitboxes animators items scp91
   tools/asset-dump/.venv/bin/python "tools/asset-dump/$script.py" "$DATA"
 done
 ```
+
+`data/14.2.9` was made the same way, from an installation of 14.2.9 and with `OUT=data/14.2.9` in front of
+`python`. `commands.py` reads the decompiled sources of the version, and `ra_commands.py` what it wrote.
 
 To rebuild only the embedded collision library, append `--colliders-only`
 to the layout command above. Run it after the prefab dump. The game server

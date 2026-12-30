@@ -47,18 +47,21 @@ def meshes(dump):
             mesh = MeshHandler(PPtr(assetsfile=file, **pair["Mesh"]).deref().read())
             mesh.process()
             result[pair["Type"]] = [mesh.m_Vertices, [f for g in mesh.get_triangles() for f in g]]
+    if not result:
+        # 14.2.9 has the six that come with Unity. They are the first ones of 15.0.
+        newer = json.loads((Path(__file__).resolve().parents[2] / "data" / "toys.json").read_text())["meshes"]
+        result = {k: v for k, v in newer.items() if int(k) < 6}
     return result
 
 
 if __name__ == "__main__":
     dump = Dump(Path(sys.argv[1]).resolve())
-    objects = dump.files["resources.assets"].objects
     toys = {}
     for p in json.loads((OUTPUT / "prefabs.json").read_text(encoding="utf8")):
         name = next((b["class"] for b in p["behaviours"] if b["class"].startswith("AdminToys.")), "")
-        if p["file"] != "resources.assets" or not name or name.endswith("SpawnableCullingParent"):
+        if not name or name.endswith("SpawnableCullingParent"):
             continue
-        go = objects[p["pathId"]].read()
+        go = dump.files[p["file"]].objects[p["pathId"]].read()
         toy = {"class": name.split(".")[-1], "name": go.m_Name, "colliders": list(colliders(go))}
         # Where StandardDistanceVerification measures each InteractableCollider.
         toy["buttons"] = {}

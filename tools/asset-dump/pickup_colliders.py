@@ -77,5 +77,5 @@ if __name__ == "__main__":
         for entry in objects[p["pathId"]].read().m_Component:
             if entry.component.type.name == "Rigidbody":
                 rb = entry.component.deref().read_typetree()
-                rigidbodies[p["assetId"]] = [rb["m_Mass"], rb["m_LinearDamping"], rb["m_AngularDamping"]]
+                rigidbodies[p["assetId"]] = [rb["m_Mass"], rb.get("m_LinearDamping", rb.get("m_Drag")), rb.get("m_AngularDamping", rb.get("m_AngularDrag"))]
     (OUTPUT / "pickup_bodies.json").write_text(json.dumps(rigidbodies, sort_keys=True) + "\n", newline="\n")

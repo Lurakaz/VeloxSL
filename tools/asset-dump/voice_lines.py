@@ -86,8 +86,11 @@ def extract(dump):
     # SCP-953. A line is its VoiceLineBase.Index in the FastResourcesDatabase.
     db, = (o for o in resources.objects.values() if o.type.name == "MonoBehaviour"
            and dump.script(o)[1] == "FastResources.FastResourcesDatabase")
-    pair, = (p for p in fields(db)["_resources"]
-             if p["TypeName"].startswith("PlayerRoles.Subroutines.VoiceLines.VoiceLineBase,"))
+    pairs = [p for p in fields(db)["_resources"]
+             if p["TypeName"].startswith("PlayerRoles.Subroutines.VoiceLines.VoiceLineBase,")]
+    if not pairs:  # 14.2.9
+        return dict(scp127=scp127)
+    pair, = pairs
     index = {path(p): i for i, p in enumerate(pair["Resources"])}
 
     def takes(ptr):
@@ -133,6 +136,6 @@ def extract(dump):
 
 if __name__ == "__main__":
     data = extract(Dump(Path(sys.argv[1]).resolve()))
-    print(len(data["scp127"]["collections"]), "collections", len(data["scp953"]["lines"]), "lines")
+    print(len(data["scp127"]["collections"]), "collections", len(data.get("scp953", dict(lines=[]))["lines"]), "lines")
     text = json.dumps(data, separators=(",", ":"), allow_nan=False)
     (OUTPUT / "voice_lines.json").write_text(text + "\n", encoding="utf8", newline="\n")

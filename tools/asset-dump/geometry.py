@@ -71,7 +71,8 @@ def export_physics(dump, settings):
                           m["m_FrictionCombine"], m["m_BounceCombine"]]
                 assert found.setdefault(m["m_Name"], values) == values, m["m_Name"]
     assert not settings["PhysicsManager"]["m_DefaultMaterial"]["m_PathID"]
-    result = {"materials": [[0.6, 0.6, 0.0, 0, 0], *(found[n] for n in MATERIALS[1:])],
+    # 14.2.9 has no material for magazines.
+    result = {"materials": [found.get(n, [0.6, 0.6, 0.0, 0, 0]) for n in MATERIALS],
               "collisions": settings["PhysicsManager"]["m_LayerCollisionMatrix"]}
     (OUTPUT / "physics.json").write_text(json.dumps(result) + "\n", newline="\n")
 
@@ -100,7 +101,7 @@ def unspawned_clutter(dump, file):
     return removed - {0}
 
 
-def export(dump, roots, walls, door_leaves, interactables, variants, rigs):
+def export(dump, roots, walls, door_leaves, interactables, variants, rigs, scales):
     managers = dump.files["globalgamemanagers"].objects.values()
     settings = {o.type.name: o.read_typetree() for o in managers
                 if o.type.name in ("TagManager", "PhysicsManager")}
@@ -129,7 +130,7 @@ def export(dump, roots, walls, door_leaves, interactables, variants, rigs):
                 blobs.extend(struct.pack("<3I", *f))
         return meshes[ident]
 
-    batches = [(f, m, {}, None) for f, m in roots.items()]
+    batches = [(f, m, scales.get(f, {}), None) for f, m in roots.items()]
     batches += [(f, m, o, next(iter(m.values()))) for f, m, o in variants]
     for file, mapping, overrides, context in batches:
         for root, key in mapping.items():
@@ -139,7 +140,7 @@ def export(dump, roots, walls, door_leaves, interactables, variants, rigs):
         def pose(go_id):
             go = file.objects[go_id].read()
             if go_id in mapping:
-                scale = xyz(go.m_Component[0].component.read().m_LocalScale)
+                scale = overrides.get(go_id) or xyz(go.m_Component[0].component.read().m_LocalScale)
                 root = (0,0,0), IDENTITY, scale
                 return mapping[go_id], (0,0,0), IDENTITY, tuple(mul(v, scale) for v in BASIS), 0, (root,)
             if go_id in clutter or not go.m_IsActive and (file.name != "resources.assets" or go_id not in walls):

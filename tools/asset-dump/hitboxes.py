@@ -176,12 +176,42 @@ def transform(go):
                 if c.component.type.name in ("Transform", "RectTransform"))
 
 
+def avatar_root(top, animator):
+    """Animator.avatarRoot: what holds the skeleton of the avatar. In 14.2.9 it often lies below the Animator."""
+    if not animator.m_Avatar:
+        return top
+    paths = [v.split("/") for _, v in animator.m_Avatar.deref().read_typetree()["m_TOS"] if v]
+    children = lambda t: {c.m_GameObject.read().m_Name: c for c in (c.read() for c in reversed(t.m_Children))}
+    below, best = [top], (0, top)
+    known = {}
+
+    def there(t, path):
+        for name in path:
+            i = t.object_reader.path_id
+            if i not in known:
+                known[i] = children(t)
+            t = known[i].get(name)
+            if t is None:
+                return False
+        return True
+    for t in below:
+        found = sum(there(t, p) for p in paths)
+        if found == len(paths):
+            return t
+        if found > best[0]:
+            best = found, t
+        below.extend(c.read() for c in t.m_Children)
+    return best[1]
+
+
 def model(dump, obj, stance=None, clip=None):
     template = obj.parse_monobehaviour_head().m_GameObject.read()
     fields = obj.read_typetree(nodes=dump.tree(*dump.script(obj)), check_read=False)
     hardpoints = {h["m_PathID"]: i for i, h in enumerate(fields["Hardpoints"])}
     boxes, frames, secondary = {}, {}, []
     report = ""
+    # The poses of the skeletons that begin below their Animator.
+    waiting = {}
 
     def walk(t, pos, rot, matrix, anim):
         nonlocal report
@@ -224,7 +254,10 @@ def model(dump, obj, stance=None, clip=None):
                     bones, error = humanoid(a.m_Avatar.deref().read_typetree()["m_Avatar"], curves)
                     report += " root error %.4f m %.5f" % error
                 report += " " + pick.read().m_Name
-                anim = "", curves, bones, (pos, rot, matrix)
+                top = avatar_root(t, a)
+                if top.object_reader.path_id != t.object_reader.path_id:
+                    report += " below " + top.m_GameObject.read().m_Name
+                waiting[top.object_reader.path_id] = curves, bones
             elif x.type.name == "MonoBehaviour" and dump.script(x)[1].endswith("SecondaryRigsSubcontroller"):
                 secondary.extend(x.read_typetree(nodes=dump.tree(*dump.script(x)))["_secondaryBones"])
             elif x.type.name == "MonoBehaviour" and dump.script(x)[1] == "HitboxIdentity" \
@@ -232,6 +265,8 @@ def model(dump, obj, stance=None, clip=None):
                 kind = x.read_typetree(nodes=dump.tree(*dump.script(x)))["_dmgMultiplier"]
                 boxes[hardpoints[x.path_id]] = kind, t.object_reader.path_id, [
                     c.read() for c in components if c.type.name.endswith("Collider")]
+        if t.object_reader.path_id in waiting:
+            anim = "", *waiting[t.object_reader.path_id], (pos, rot, matrix)
         for child in t.m_Children:
             c = child.read()
             if c.m_GameObject.read().m_IsActive:

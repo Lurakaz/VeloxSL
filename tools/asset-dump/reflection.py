@@ -132,7 +132,9 @@ class Assembly:
 def main():
     directory = Path(sys.argv[1]).resolve()
     managed = directory / "Managed"
-    game = Assembly(managed / "Northwood.SCPSL.dll")
+    library = managed / "Northwood.SCPSL.dll"
+    # 14.2.9 calls it like Unity does.
+    game = Assembly(library if library.is_file() else managed / "Assembly-CSharp.dll")
     others = [Assembly(managed / f) for f in ("Mirror.dll", "UnityEngine.CoreModule.dll")]
     found = {}
     for assembly in reversed([game, *others]):

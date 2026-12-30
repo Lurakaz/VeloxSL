@@ -1,0 +1,313 @@
+[
+  {
+    "scene": "Assets/_Scenes/Facility.unity",
+    "name": "StartRound",
+    "file": "level2",
+    "pathId": 3418,
+    "rootGameObjectPathId": 3395,
+    "identityPathId": 15091,
+    "assetId": 2276867293,
+    "sceneId": 3656837585546479635,
+    "serverOnly": false,
+    "visible": 0,
+    "transform": {
+      "localPosition": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "localRotation": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0,
+        "w": 1.0
+      },
+      "localScale": {
+        "x": 1.0,
+        "y": 1.0,
+        "z": 1.0
+      }
+    },
+    "behaviours": [
+      {
+        "class": "GameCore.RoundStart",
+        "pathId": 18361,
+        "gameObjectPathId": 3418,
+        "syncDirection": 0,
+        "syncMode": 0,
+        "syncInterval": 0.10000000149011612
+      }
+    ]
+  },
+  {
+    "scene": "Assets/_Scenes/Facility.unity",
+    "name": "Tesla Gate Controller",
+    "file": "level2",
+    "pathId": 3328,
+    "rootGameObjectPathId": 104,
+    "identityPathId": 15092,
+    "assetId": 180257209,
+    "sceneId": 3656837582856477417,
+    "serverOnly": false,
+    "visible": 0,
+    "transform": {
+      "localPosition": {
+        "x": -0.6309720277786255,
+        "y": -0.2611801028251648,
+        "z": 0.7187297344207764
+      },
+      "localRotation": {
+        "x": -0.0,
+        "y": -0.0,
+        "z": -0.0,
+        "w": 1.0
+      },
+      "localScale": {
+        "x": 1.0,
+        "y": 1.0,
+        "z": 1.0
+      }
+    },
+    "behaviours": [
+      {
+        "class": "TeslaGateController",
+        "pathId": 19561,
+        "gameObjectPathId": 3328,
+        "syncDirection": 0,
+        "syncMode": 0,
+        "syncInterval": 0.10000000149011612
+      }
+    ]
+  },
+  {
+    "scene": "Assets/_Scenes/Facility.unity",
+    "name": "Warhead Controller",
+    "file": "level2",
+    "pathId": 3606,
+    "rootGameObjectPathId": 104,
+    "identityPathId": 15093,
+    "assetId": 180257209,
+    "sceneId": 3656837582862294845,
+    "serverOnly": false,
+    "visible": 0,
+    "transform": {
+      "localPosition": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "localRotation": {
+        "x": -0.0,
+        "y": -0.0,
+        "z": -0.0,
+        "w": 1.0
+      },
+      "localScale": {
+        "x": 1.0,
+        "y": 1.0,
+        "z": 1.0
+      }
+    },
+    "behaviours": [
+      {
+        "class": "AlphaWarheadController",
+        "pathId": 17723,
+        "gameObjectPathId": 3606,
+        "syncDirection": 0,
+        "syncMode": 0,
+        "syncInterval": 0.10000000149011612
+      }
+    ]
+  },
+  {
+    "scene": "Assets/_Scenes/Facility.unity",
+    "name": "Summary",
+    "file": "level2",
+    "pathId": 3406,
+    "rootGameObjectPathId": 3395,
+    "identityPathId": 15094,
+    "assetId": 2276867293,
+    "sceneId": 3656837585203691429,
+    "serverOnly": false,
+    "visible": 0,
+    "transform": {
+      "localPosition": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "localRotation": {
+        "x": -0.0,
+        "y": -0.0,
+        "z": -0.0,
+        "w": 1.0
+      },
+      "localScale": {
+        "x": 1.0,
+        "y": 1.0,
+        "z": 1.0
+      }
+    },
+    "behaviours": [
+      {
+        "class": "RoundSummary",
+        "pathId": 18336,
+        "gameObjectPathId": 3406,
+        "syncDirection": 0,
+        "syncMode": 0,
+        "syncInterval": 0.10000000149011612
+      }
+    ]
+  },
+  {
+    "scene": "Assets/_Scenes/Facility.unity",
+    "name": "RespawnManager",
+    "file": "level2",
+    "pathId": 4896,
+    "rootGameObjectPathId": 104,
+    "identityPathId": 15095,
+    "assetId": 180257209,
+    "sceneId": 3656837585036799549,
+    "serverOnly": false,
+    "visible": 0,
+    "transform": {
+      "localPosition": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "localRotation": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0,
+        "w": 1.0
+      },
+      "localScale": {
+        "x": 1.0,
+        "y": 1.0,
+        "z": 1.0
+      }
+    },
+    "behaviours": []
+  },
+  {
+    "scene": "Assets/_Scenes/Facility.unity",
+    "name": "DecontaminationManager",
+    "file": "level2",
+    "pathId": 2742,
+    "rootGameObjectPathId": 104,
+    "identityPathId": 15096,
+    "assetId": 180257209,
+    "sceneId": 3656837584228160779,
+    "serverOnly": false,
+    "visible": 0,
+    "transform": {
+      "localPosition": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "localRotation": {
+        "x": -0.0,
+        "y": -0.0,
+        "z": -0.0,
+        "w": 1.0
+      },
+      "localScale": {
+        "x": 1.0,
+        "y": 1.0,
+        "z": 1.0
+      }
+    },
+    "behaviours": [
+      {
+        "class": "LightContainmentZoneDecontamination.DecontaminationController",
+        "pathId": 17947,
+        "gameObjectPathId": 2742,
+        "syncDirection": 0,
+        "syncMode": 0,
+        "syncInterval": 0.10000000149011612
+      }
+    ]
+  },
+  {
+    "scene": "Assets/_Scenes/Facility.unity",
+    "name": "Config Synchronizer",
+    "file": "level2",
+    "pathId": 4652,
+    "rootGameObjectPathId": 104,
+    "identityPathId": 15097,
+    "assetId": 180257209,
+    "sceneId": 3656837585730004444,
+    "serverOnly": false,
+    "visible": 0,
+    "transform": {
+      "localPosition": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "localRotation": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0,
+        "w": 1.0
+      },
+      "localScale": {
+        "x": 1.0,
+        "y": 1.0,
+        "z": 1.0
+      }
+    },
+    "behaviours": [
+      {
+        "class": "ServerConfigSynchronizer",
+        "pathId": 16465,
+        "gameObjectPathId": 4652,
+        "syncDirection": 0,
+        "syncMode": 0,
+        "syncInterval": 0.10000000149011612
+      }
+    ]
+  },
+  {
+    "scene": "Assets/_Scenes/Facility.unity",
+    "name": "Last Human Tracker",
+    "file": "level2",
+    "pathId": 1437,
+    "rootGameObjectPathId": 104,
+    "identityPathId": 15098,
+    "assetId": 180257209,
+    "sceneId": 3656837584072672767,
+    "serverOnly": false,
+    "visible": 0,
+    "transform": {
+      "localPosition": {
+        "x": 0.0,
+        "y": 0.0,
+        "z": 0.0
+      },
+      "localRotation": {
+        "x": -0.0,
+        "y": -0.0,
+        "z": -0.0,
+        "w": 1.0
+      },
+      "localScale": {
+        "x": 1.0,
+        "y": 1.0,
+        "z": 1.0
+      }
+    },
+    "behaviours": [
+      {
+        "class": "PlayerRoles.PlayableScps.HumanTracker.LastHumanTracker",
+        "pathId": 16114,
+        "gameObjectPathId": 1437,
+        "syncDirection": 0,
+        "syncMode": 0,
+        "syncInterval": 0.0
+      }
+    ]
+  }
+]

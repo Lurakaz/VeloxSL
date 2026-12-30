@@ -1,6 +1,7 @@
 """Extract compact map generation tables, room anchors and spawn bounds."""
 import json
 import animation
+import arrivals
 import geometry
 import sys
 import struct
@@ -79,6 +80,8 @@ def extract(dump, camera_only=False):
     shared = dump.files["sharedassets2.assets"]
     resources = dump.files["resources.assets"]
     roots = {shared: {}, resources: {}}
+    # Of roots below something that is scaled itself.
+    scales = {}
     rigs = animation.Rigs(dump)
     walls = {}
     door_leaves = {}
@@ -269,6 +272,9 @@ def extract(dump, camera_only=False):
         return next(c.component.deref() for c in go.m_Component if c.component.type.name == "Animator")
 
     def door_animation(file, data):
+        if "MainAnimator" in data:
+            # 14.2.9 has no drivers yet.
+            return dict(rig=rigs.animator(ref(data["MainAnimator"], file), ("isOpen", "PryGate"), data))
         driver = ref(data["_mainDriver"], file)
         kind = dump.script(driver)[1].split(".")[-1]
         if kind == "RollerDoorDriver":
@@ -335,8 +341,10 @@ def extract(dump, camera_only=False):
             cfg.update(subs=[door_key(file, s["m_PathID"]) for s in data["<SubDoors>k__BackingField"]],
                        sequence=[seq["<OpenLoopTime>k__BackingField"], seq["<WarningTime>k__BackingField"]])
         elif name == "PryableDoor":
-            cfg.update(pry=[data["_pryAnimDuration"], data["_openOnPrying"], data["_blockPryingMask"],
-                            data["_preventedRoles"]])
+            if "TimeMark" in data:
+                cfg["timed"] = [data["TimeMark"], bool(data["SmartOpen"])]
+            cfg.update(pry=[data["_pryAnimDuration"], data.get("_openOnPrying", 0), data["_blockPryingMask"],
+                            data.get("_preventedRoles", [])])
         elif name == "BasicNonInteractableDoor":
             cfg.update(inert=[data["_ignoreLockdowns"], data["_ignoreRemoteAdmin"]])
         elif name == "DummyDoor":
@@ -382,6 +390,9 @@ def extract(dump, camera_only=False):
     def component(b, file):
         name = b["class"].split(".")[-1]
         data = fields(file.objects[b["pathId"]])
+        # Two of 14.2.9: its windows, and the gate of SCP-173 that opens some time after the round starts.
+        old = name == "BreakableWindow"
+        name = dict(BreakableWindow="BreakableGlass", Timed173PryableDoor="PryableDoor").get(name, name)
         part = dict(kind=name, interval=b["syncInterval"])
         if name == "BreakableGlass":
             def panes(go):
@@ -395,7 +406,7 @@ def extract(dump, camera_only=False):
                 for child in transform.read().m_Children:
                     yield from panes(child.read().m_GameObject.read())
             root = file.objects[data["m_GameObject"]["m_PathID"]].read()
-            part["glass"] = [data["<Health>k__BackingField"], bool(data["_preventScpDamage"]),
+            part["glass"] = [data["Health" if old else "<Health>k__BackingField"], bool(data["_preventScpDamage"]),
                              list(panes(root)), (file, b["pathId"]) in activators]
             assert part["glass"][2], root.m_Name
         if name == "Scp914Controller":
@@ -426,7 +437,7 @@ def extract(dump, camera_only=False):
             part["colliders"] = interactables[file.name, b["pathId"]]
             part["locker"] = locker(data, file)
         assert not b["syncDirection"] and not b["syncMode"]
-        if name == "PedestalScpLocker":
+        if "_drawerInteractionCooldown" in data:
             part["locker"]["drawer"] = data["_drawerInteractionCooldown"]
         if name in ("Scp079Generator", "EmergencyGenerator"):
             part["generator"] = [data[f] for f in ("_requiredPermission", "_deniedCooldownTime",
@@ -440,7 +451,7 @@ def extract(dump, camera_only=False):
             _, _, pos, rot, _ = relative(file.objects[b["pathId"]])
             part["pose"] = [pos, rot]
         if name == "RoomLightController":
-            part["prevent_blackouts"] = bool(data["<PreventBlackouts>k__BackingField"])
+            part["prevent_blackouts"] = bool(data.get("<PreventBlackouts>k__BackingField"))
         if name == "WorkstationController":
             part["activate"] = fields(ref(data["ActivateCollider"], file))["ColliderId"]
         if name == "WallableSmallNodeRoomConnector":
@@ -493,7 +504,13 @@ def extract(dump, camera_only=False):
             part["release"] = [door_key(file, data["_controlledDoor"]["m_PathID"]), data["_initialTimer"]]
             part["colliders"] = interactables[file.name, b["pathId"]]
         elif name == "RoomLightController":
-            raw = struct.pack("<B5f", 1, *data["OverrideColor"].values(), data["EnabledIntensityMultiplier"])
+            raw = struct.pack("<B4f", 1, *data["OverrideColor"].values())
+            if "EnabledIntensityMultiplier" in data:
+                raw += struct.pack("<f", data["EnabledIntensityMultiplier"])
+        elif name == "StructurePositionSync":
+            _, _, pos, rot, _ = relative(file.objects[b["pathId"]])
+            part["pose"] = [pos, rot]
+            raw = bytes(13)
         elif name == "LandlinePhone":
             part["phone"] = data["<PhoneName>k__BackingField"]
             part["colliders"] = interactables[file.name, b["pathId"]]
@@ -502,7 +519,7 @@ def extract(dump, camera_only=False):
             raw = struct.pack("<i", data["<CurState>k__BackingField"])
         elif name in LOCKERS:
             raw = struct.pack("<H", data["OpenedChambers"])
-            if name == "PedestalScpLocker":
+            if "_drawerInteractionCooldown" in data:
                 raw += bytes(1)  # _drawerOpen is a non-serialized bool.
         elif name == "Snowpile":
             raw = bytes(28) + struct.pack("<i", data["_remainingUses"])
@@ -547,7 +564,7 @@ def extract(dump, camera_only=False):
             curve = [[k[f] if abs(k[f]) != float("inf") else None for f in ("time", "value", "inSlope", "outSlope")]
                      for k in data["MinMaxProbability"]["m_Curve"]]
             transform = obj.parse_monobehaviour_head().m_GameObject.read().m_Component[0].component.read()
-            roots[resources][data["m_GameObject"]["m_PathID"]] = net["assetId"]
+            roots[obj.assets_file][data["m_GameObject"]["m_PathID"]] = net["assetId"]
             templates.append(dict(asset=net["assetId"], kind=data["StructureType"], curve=curve,
                                   template=identity(obj.assets_file.objects[net["identityPathId"]])))
         return dict(delay=preset["SpawnerDelay"], unfreeze=preset["UnfreezeDelay"], templates=templates)
@@ -670,6 +687,25 @@ def extract(dump, camera_only=False):
                                frames=[b["<ChaosCarOpenFrame>k__BackingField"], b["<ChaosCarCloseFrame>k__BackingField"]])
                           for i, b in enumerate(data["_barriers"])])
 
+    def vehicles(rooms):
+        """The trips of 14.2.9's helicopter and van, and which rooms they belong to."""
+        trips, placed = {}, {}
+        for wave, name in enumerate(arrivals.WAVES):
+            for script in [o for n, o in scripts(shared) if n == name and roots[shared][relative(o)[0]] in rooms]:
+                animator = ref(fields(script)["<AnimatorTrigger>k__BackingField"], shared)
+                if animator.path_id not in trips:
+                    moved, own, outer, trip = arrivals.trip(animator.read())
+                    place = moved.m_GameObject.path_id
+                    roots[shared][place] = key = 0x32000000 + len(trips)
+                    scales[place] = (own * outer,) * 3
+                    rest = [*(v * outer for v in vector(moved.m_LocalPosition)), *vector(moved.m_LocalRotation, "xyzw")]
+                    trips[animator.path_id] = dict(waves=[], key=key, parent=list(relative(moved.m_Father.deref())[2:4]),
+                                                   rest=[round(v, 4) for v in rest], **trip)
+                    placed[animator.path_id] = roots[shared][relative(script)[0]]
+                trips[animator.path_id]["waves"].append(wave)
+        assert len(set(placed.values())) == 1
+        return dict(room=placed.popitem()[1], trips=list(trips.values()))
+
     connectors = []
     settings, = (fields(o) for n,o in scripts(resources) if n == "RoomConnectorDistributorSettings")
     for ptr in settings["SpawnableConnectors"]:
@@ -687,22 +723,23 @@ def extract(dump, camera_only=False):
     manager = managers["ElevatorManager"]
     for group, ptr in [(-1, manager["_defaultChamber"])] + [(p["Group"], p["Prefab"]) for p in manager["_customChambers"]]:
         obj = ref(ptr)
+        home = obj.assets_file
         a = fields(obj)
         root = a["m_GameObject"]["m_PathID"]
-        prefab, = (p for p in prefabs.values() if p["file"] == resources.name and p["pathId"] == root)
+        prefab, = (p for p in prefabs.values() if p["file"] == home.name and p["pathId"] == root)
         asset = prefab["assetId"]
-        roots[resources][root] = asset
+        roots[home][root] = asset
         if "_bounds" in a:
             center = list(a["_bounds"]["m_Center"].values())
             half = list(a["_bounds"]["m_Extent"].values())
         else:
             center = list(a["_boundsCenter"].values())
             half = [a["_boundsSize"]/2, a["_boundsHeight"]/2, a["_boundsSize"]/2]
-        _, _, offset, rotation, _ = relative(ref(a["_waypoint"], resources))
+        _, _, offset, rotation, _ = relative(ref(a["_waypoint"], home))
         extra = {}
         if "_resizer" in a:
-            resizer = ref(a["_resizer"], resources).read()
-            handler = fields(ref(a["_spawnHandler"],resources))
+            resizer = ref(a["_resizer"], home).read()
+            handler = fields(ref(a["_spawnHandler"], home))
             extra = dict(arrival_level=handler["<SpawnpointDestinationLevel>k__BackingField"],
                          reset_level=handler["<ResetDestinationLevel>k__BackingField"],
                          padding=handler["<SpawnpointPadding>k__BackingField"],
@@ -710,11 +747,11 @@ def extract(dump, camera_only=False):
                          length_scale=a["_boundsLengthScale"], geometry_key=0x30000000+group)
             resizers[group] = (root,resizer.m_GameObject.path_id)
         if "_doorAnimator" in a:
-            extra["rig"] = rigs.animator(ref(a["_doorAnimator"], resources), ("isOpen",))
+            extra["rig"] = rigs.animator(ref(a["_doorAnimator"], home), ("isOpen",))
         if "_sequenceAnimator" in a:
-            waypoint = resources.name, ref(a["_waypoint"], resources).parse_monobehaviour_head().m_GameObject.path_id
+            waypoint = home.name, ref(a["_waypoint"], home).parse_monobehaviour_head().m_GameObject.path_id
             rigs.wanted = {waypoint}
-            extra["rig"] = rigs.animator(ref(a["_sequenceAnimator"], resources), ("CurDestination", "CurSequence"))
+            extra["rig"] = rigs.animator(ref(a["_sequenceAnimator"], home), ("CurDestination", "CurSequence"))
             rigs.wanted = ()
             keys = a["_boundsScaleOverTravel"]["m_Curve"]
             extra.update(carrier=rigs.bones[(None, *waypoint)][1], ticks=a["_animatorTicksWhileActive"],
@@ -723,7 +760,14 @@ def extract(dump, camera_only=False):
         def curve(name):
             return [[k[f] for f in ("time","value","inSlope","outSlope")]
                     for k in a.get("_"+name, {}).get("m_Curve", [])]
-        chambers[group] = dict(**extra, asset=asset, panels=panels[resources.name,root], open=a["_doorOpenTime"], center=center, half=half, offset=offset, rotation=rotation,
+        if "_animationTime" in a:
+            # 14.2.9 takes that long for each half of the way, always starts at a random level and
+            # lets ElevatorAutoReturn send a chamber to its first one.
+            siblings = [dump.script(c.component.deref())[1] for c in obj.parse_monobehaviour_head().m_GameObject.read().m_Component
+                        if c.component.type.name == "MonoBehaviour"]
+            a.update(_travelTime=2 * a["_animationTime"], _teleportRelativeTime=.5, _rotationTime=a["_rotationTime"] / 2,
+                     _randomInitialDestination=not any(n.endswith("ElevatorAutoReturn") for n in siblings))
+        chambers[group] = dict(**extra, asset=asset, panels=panels[home.name,root], open=a["_doorOpenTime"], center=center, half=half, offset=offset, rotation=rotation,
             random=bool(a["_randomInitialDestination"]), close=a["_doorCloseTime"], travel=a["_travelTime"],
             teleport=a["_teleportRelativeTime"], lag=a["_serverLagCompensation"], turn=a.get("_rotationTime",0),
             translation=curve("translationCurve"), rotation_curve=curve("rotationCurve"),
@@ -739,6 +783,14 @@ def extract(dump, camera_only=False):
     conditional = {}
     handlers = {"StandardSpawnpointHandler", "ConditionalSpawnpointHandler",
                 "RoundConsistentSpawnpointHandler", "ScpStandardSpawnpoint", "Scp953SpawnpointHandler"}
+
+    def bounds(b):
+        return dict(name=b["_fName"], zone=b["_fZone"], shape=b["_fShape"],
+                    point=list(b["_localPoint"].values()), yaw=b["_lookAngle"],
+                    variance=b["_angleVar"], size=[b["_width"], b["_length"]],
+                    grid=[b["_wNum"], b["_lNum"]], near=b["_requireDistanceFrom"],
+                    distance=b["_distanceRequiredMeters"])
+
     for name, obj in scripts(resources):
         if name == "Scp096ChargeAbility":
             a = fields(obj)
@@ -774,7 +826,8 @@ def extract(dump, camera_only=False):
                         extra = dict(jump_rage=a["_jumpSpeedRage"])
                     preset = fields(ref(a["CharacterControllerSettings"], resources))
                     motors[key] = dict(**extra,preset=a["CharacterControllerSettings"]["m_PathID"],
-                        camera_offset=preset["CameraOffset"],
+                        # FpcStateProcessor.EyeHeight in 14.2.9.
+                        camera_offset=preset.get("CameraOffset", preset["Radius"] - .088),
                         health=role.get("_maxHealth"), crouch=a["CrouchHeightRatio"],
                         fall={k: fall[k] for k in ("Enabled", "MinVelocity", "Power", "Multiplier", "Absolute",
                                                   "ImmunityTime", "MaxDamage")},
@@ -798,12 +851,7 @@ def extract(dump, camera_only=False):
                     bulkheads=[v["_fDoorName"] for v in entry["BulkheadSpawnpoints"]],
                     helicopter=bool(entry["HelicopterSpawnpoints"]))
                 for entry in data["_conditionalSpawnpoints"]}
-        bounds = data["Spawnpoints"] if "Spawnpoints" in data else [data["_roomSpawnpoint"]]
-        spawns[key] = [dict(name=b["_fName"], zone=b["_fZone"], shape=b["_fShape"],
-                            point=list(b["_localPoint"].values()), yaw=b["_lookAngle"],
-                            variance=b["_angleVar"], size=[b["_width"], b["_length"]],
-                            grid=[b["_wNum"], b["_lNum"]], near=b["_requireDistanceFrom"],
-                            distance=b["_distanceRequiredMeters"]) for b in bounds]
+        spawns[key] = [bounds(b) for b in (data["Spawnpoints"] if "Spawnpoints" in data else [data["_roomSpawnpoint"]])]
     zones = []
     for ptr in managers["SeedSynchronizer"]["_zoneGenerators"]:
         zone = fields(ref(ptr))
@@ -824,11 +872,15 @@ def extract(dump, camera_only=False):
                    and fields(o)["m_GameObject"]["m_PathID"] == root)
         chamber["rig"] = rigs.animator(ref(fields(obj)["_doorAnimator"], resources), ("isOpen",), None, key, {child: scale})
     distributor = structure_settings()
-    car = chaos_car()
+    # Neither exists in 14.2.9. Its own are parts of the Surface.
+    new = any(n == "ChaosCarAnimPlayer" for n, _ in scripts(shared))
+    car = chaos_car() if new else None
+    # Without a holiday: at Christmas the van is a train.
+    come = None if new else vehicles({v[0] for z in zones for v in z["rooms"]})
     geometry.export(dump, roots, walls, door_leaves,
-                    INTERACTABLE_COLLIDERS, variants, rigs)
+                    INTERACTABLE_COLLIDERS, variants, rigs, {shared: scales})
     rigs.write()
-    return dict(distributor=distributor, helicopter=helicopter(), chaos_car=car, charge=charge,audio=audio,hearing=hearing,motors=motors, chambers=chambers, controllers=controllers, rooms=rooms, scenarios=sorted(scenarios.values(), key=lambda s: s["id"]), connectors=connectors, spawns=spawns, conditional=conditional, glyphs=[dict(shape=p["RoomShape"], rooms=p["SpecificRooms"],
+    return dict(distributor=distributor, **(dict(helicopter=helicopter(), chaos_car=car) if new else dict(arrivals=come)), charge=charge,audio=audio,hearing=hearing,motors=motors, chambers=chambers, controllers=controllers, rooms=rooms, scenarios=sorted(scenarios.values(), key=lambda s: s["id"]), connectors=connectors, spawns=spawns, conditional=conditional, glyphs=[dict(shape=p["RoomShape"], rooms=p["SpecificRooms"],
                              angles=p["RoomRotations"]) for p in pairs], zones=zones)
 
 

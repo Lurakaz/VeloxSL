@@ -1,0 +1,766 @@
+{
+  "unityVersion": "6000.0.43f1",
+  "scene": "Assets/_Scenes/Loader.unity",
+  "class": "CustomNetworkManager",
+  "file": "level1",
+  "pathId": 590,
+  "gameObjectPathId": 12,
+  "enabled": true,
+  "dontDestroyOnLoad": true,
+  "runInBackground": true,
+  "autoStartServerBuild": false,
+  "autoConnectClientBuild": false,
+  "sendRate": 60,
+  "offlineScene": "Assets/_Scenes/MainMenuRemastered.unity",
+  "onlineScene": "Assets/_Scenes/Facility.unity",
+  "transport": {
+    "class": "CustomLiteNetLib4MirrorTransport",
+    "file": "level1",
+    "pathId": 812,
+    "gameObjectPathId": 12,
+    "enabled": true,
+    "clientAddress": "127.0.0.1",
+    "serverIPv4BindAddress": "0.0.0.0",
+    "serverIPv6BindAddress": "::",
+    "port": 7777,
+    "useUpnP": true,
+    "maxConnections": 20,
+    "ipv6Enabled": true,
+    "channels": [
+      2,
+      4,
+      1,
+      3,
+      0,
+      2
+    ],
+    "authCode": "",
+    "updateTime": 5,
+    "pingInterval": 1000,
+    "disconnectTimeout": 5000,
+    "reconnectDelay": 1200,
+    "maxConnectAttempts": 22,
+    "useNativeSockets": false,
+    "simulatePacketLoss": false,
+    "simulationPacketLossChance": 10,
+    "simulateLatency": false,
+    "simulationMinLatency": 30,
+    "simulationMaxLatency": 100,
+    "onClientSocketError": {
+      "m_PersistentCalls": {
+        "m_Calls": []
+      }
+    },
+    "onServerSocketError": {
+      "m_PersistentCalls": {
+        "m_Calls": []
+      }
+    }
+  },
+  "networkAddress": "localhost",
+  "maxConnections": 20,
+  "disconnectInactiveConnections": false,
+  "disconnectInactiveTimeout": 60.0,
+  "authenticator": {
+    "m_FileID": 0,
+    "m_PathID": 0
+  },
+  "playerPrefab": {
+    "file": "sharedassets1.assets",
+    "pathId": 226,
+    "name": "Player",
+    "assetId": 3816198336
+  },
+  "autoCreatePlayer": true,
+  "playerSpawnMethod": 1,
+  "spawnPrefabs": [
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 348,
+      "name": "sportTargetPrefab",
+      "assetId": 1704345398
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 349,
+      "name": "dboyTargetPrefab",
+      "assetId": 858699872
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 350,
+      "name": "binaryTargetPrefab",
+      "assetId": 3613149668
+    },
+    {
+      "file": "resources.assets",
+      "pathId": 11960,
+      "name": "TantrumObj",
+      "assetId": 1306864341
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 245,
+      "name": "PrimitiveObjectToy",
+      "assetId": 1321952889
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 244,
+      "name": "LightSourceToy",
+      "assetId": 3956448839
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 471,
+      "name": "SpeakerToy",
+      "assetId": 712426663
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 318,
+      "name": "Sinkhole",
+      "assetId": 3539746802
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 421,
+      "name": "CapybaraToy",
+      "assetId": 3087007600
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 315,
+      "name": "InvisibleInteractableToy",
+      "assetId": 359728307
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 252,
+      "name": "EzArmCameraToy",
+      "assetId": 1824808402
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 465,
+      "name": "EzCameraToy",
+      "assetId": 3375932423
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 236,
+      "name": "HczCameraToy",
+      "assetId": 144958943
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 467,
+      "name": "LczCameraToy",
+      "assetId": 2026969629
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 293,
+      "name": "SzCameraToy",
+      "assetId": 1734743361
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 344,
+      "name": "TextToy",
+      "assetId": 162530276
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 368,
+      "name": "Spawnable Unsecured Pryable GateDoor",
+      "assetId": 4046276968
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 246,
+      "name": "CullableParentToy",
+      "assetId": 2332883846
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 233,
+      "name": "WaypointToy",
+      "assetId": 3938583646
+    },
+    {
+      "file": "sharedassets1.assets",
+      "pathId": 319,
+      "name": "PrismaticCloud",
+      "assetId": 1891631329
+    },
+    {
+      "file": "resources.assets",
+      "pathId": 20475,
+      "name": "SnowPoop - TantrumObj",
+      "assetId": 6069361
+    }
+  ],
+  "snapshotSettings": {
+    "bufferTimeMultiplier": 2.0,
+    "bufferLimit": 32,
+    "catchupNegativeThreshold": -1.0,
+    "catchupPositiveThreshold": 1.0,
+    "catchupSpeed": 0.019999999552965164,
+    "slowdownSpeed": 0.03999999910593033,
+    "driftEmaDuration": 1,
+    "dynamicAdjustment": true,
+    "dynamicAdjustmentTolerance": 1.0,
+    "deliveryTimeEmaDuration": 2
+  },
+  "connectionQualityInterval": 3.0,
+  "timeInterpolationGui": false,
+  "popup": {
+    "m_FileID": 0,
+    "m_PathID": 24
+  },
+  "createPopForce": {
+    "m_FileID": 0,
+    "m_PathID": 39
+  },
+  "loadingpop": {
+    "m_FileID": 0,
+    "m_PathID": 34
+  },
+  "createpop": {
+    "m_FileID": 0,
+    "m_PathID": 27
+  },
+  "contSize": {
+    "m_FileID": 0,
+    "m_PathID": 399
+  },
+  "logs": [
+    {
+      "msg_en": "<size=80>YOU HAVE BEEN KICKED</size>\nThe server forced to stop the connection.\n<size=26>\nYou've probably been temporarily banned by the administrator\nor you don't meet the requirements of the server (e.g. connection to Steam).\nFor possible time bans - the game author is <u>not</u> responsible.\n</size>",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 0
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nThe specified host not available.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 0
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nThe specified connectionId doesn't exist.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 0
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nThe specified channel doesn't exist.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 0
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nServer is full.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 0
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nReceived wrong packet.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 0
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nConnection lost (timed out).",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 0
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nConnection lost (timed out).",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 0
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nOperation is not supported.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 0
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nWrong server config (versions not compatible).",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 0
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nWrong server config.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 0
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nThe address supplied to connect to was invalid or could not be resolved.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 0
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nAn unexpected problem has been detected!",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 0
+    },
+    {
+      "msg_en": "<size=80>PLEASE WAIT</size>\n<size=35>Establishing connection...</size>",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>ROUND RESTART</size>\n<size=35>The server is restarting level...</size>",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>PLEASE WAIT</size>\n<size=35>Loading tutorial...</size>",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>VERSION INCOMPATIBILITY</size>\nYour game version is different than the server\n(Your - [your]; Server - [server])",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>CONNECTED</size>\n<size=35>Loading the level...</size>",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>CONNECTED</size>\n<size=35>Loading the facility...</size>",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nUnspecified error occurred on the server.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nThis server requires authentication by central servers.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nYou are not whitelisted on this server.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nYou are globally banned.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nYou are globally banned: {0}.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nYou are banned from this server.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nYou are banned from this server.\nBan expires: {0} {1}",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nYour authentication token has expired.\\nServer might have invalid time or timezone set.\nPlease contact server administrator.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nYou are being rate limited. Try again in a few seconds.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nServer is not accepting connections from your geographic location.\\nServer name or info may contain more details.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nYou have been kicked by a server modification.\\n\\nReason: {0}\\nThis is a server modification, not a game feature.\nContact server administrator for more information.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\nYour authentication token has been rejected by the server.\\nPlease restart the game and again or contact our technical support.\n",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\\nYou have been banned from this server.\\nReason: [reason]",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\\nYou have been banned from this server.\\nBan expires: [date] [time]\\nReason: [reason]",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>Please wait</size>\\nProcessing server security verification...",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\\nFailed to process server security verification.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    },
+    {
+      "msg_en": "<size=80>DISCONNECTED</size>\\Processing of server security verification was too slow for the server.\\nPlease try again or contact server administrator.",
+      "button": {
+        "actions": [
+          {
+            "m_FileID": 0,
+            "m_PathID": 589
+          },
+          {
+            "m_FileID": 0,
+            "m_PathID": 588
+          }
+        ]
+      },
+      "autoHideOnSceneLoad": 1
+    }
+  ],
+  "disconnectMessage": "",
+  "GameFilesVersion": 4
+}
