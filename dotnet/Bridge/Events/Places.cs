@@ -12,7 +12,6 @@ using MapGeneration.Distributors;
 using Scp914;
 using VeloxSL.Bridge.Game;
 using UnityEngine;
-using ItemType = InventorySystem.Items.ItemType;
 using P = Patina;
 
 namespace VeloxSL.Bridge.Events
@@ -74,15 +73,31 @@ namespace VeloxSL.Bridge.Events
             After(PlayerEvents.TriggeredTesla, (P.TeslaTriggered e) => new(Of.Hub(e.Player), Of.Tesla(e.Tesla)));
             Before(PlayerEvents.InteractingWarheadLever, (P.PlayerUsingWarheadLever e) => new(Of.Hub(e.Player), e.Enabled), (a, e) => e.Enabled = a.Enabled);
             After(PlayerEvents.InteractedWarheadLever, (P.PlayerUsedWarheadLever e) => new(Of.Hub(e.Player), e.Enabled));
+#if !V14
             Before(PlayerEvents.UnlockingWarheadButton, (P.PlayerUnlockingWarhead e) => new(Of.Hub(e.Player), e.CanOpen), (a, e) => e.CanOpen = a.CanOpen);
+#else
+            Before(PlayerEvents.UnlockingWarheadButton, (P.PlayerUnlockingWarhead e) => new(Of.Hub(e.Player)));
+#endif
             After(PlayerEvents.UnlockedWarheadButton, (P.PlayerUnlockedWarhead e) => new(Of.Hub(e.Player)));
 
+#if !V14
             Before(PlayerEvents.DoorDamaging, (P.DoorDamaging e) => new(Of.Door(e.Door), e.Amount, Force(Extra, out var hub), hub), (a, e) =>
             {
                 e.Amount = a.Damage;
                 if (a.DamageType != Force(Extra, out _)) Give(w => w.Byte((byte)a.DamageType));
             });
+#else
+            Before(ServerEvents.DoorDamaging, (P.DoorDamaging e) => new(Of.Door(e.Door), e.Amount, Force(Extra, out _)), (a, e) =>
+            {
+                e.Amount = a.Damage;
+                if (a.DamageType != Force(Extra, out _)) Give(w => w.Byte((byte)a.DamageType));
+            });
+#endif
+#if !V14
             After(PlayerEvents.DoorDamaged, (P.DoorDamaged e) => new(Of.Door(e.Door), e.Amount, Force(Extra, out var hub), hub));
+#else
+            After(ServerEvents.DoorDamaged, (P.DoorDamaged e) => new(Of.Door(e.Door), e.Amount, Force(Extra, out _)));
+#endif
             Before(ServerEvents.DoorRepairing, (P.DoorRepairing e) => new(Of.Door(e.Door), (Of.Door(e.Door) as BreakableDoor)?.MaxHealth ?? 0), (a, e) =>
             {
                 if (a.RemainingHealth != ((Of.Door(e.Door) as BreakableDoor)?.MaxHealth ?? 0)) Give(w => w.Float(a.RemainingHealth));

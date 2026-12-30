@@ -103,7 +103,7 @@ struct Processor {
 
 fn processor(kind: ItemType) -> Option<&'static Processor> {
     static DATA: OnceLock<HashMap<i32, Processor>> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("../../../data/scp914.json")).unwrap())
+    DATA.get_or_init(|| serde_json::from_str(crate::data!("scp914.json")).unwrap())
         .get(&(kind as i32))
 }
 

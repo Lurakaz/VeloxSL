@@ -10,7 +10,9 @@ using Mirror;
 using PlayerRoles;
 using PlayerRoles.FirstPersonControl;
 using PlayerRoles.PlayableScps.Scp106;
+#if !V14
 using PlayerRoles.PlayableScps.Scp953;
+#endif
 using PlayerRoles.Spectating;
 using PlayerStatsSystem;
 using RelativePositioning;
@@ -38,7 +40,9 @@ namespace VeloxSL.Bridge.Acts
                 case HumeShieldStat _: return player.HumeShield;
                 case StaminaStat _: return player.Stamina;
                 case VigorStat _: return (float)Shared.Ask(Shared.Person, player.Id, Vigor);
+#if !V14
                 case EssenceStat _: return (float)Shared.Ask(Shared.Person, player.Id, Essence);
+#endif
                 case AdminFlagsStat _: return (player.IsNoclipping ? 1 : 0) | (player.GodMode ? 2 : 0) | (player.BypassMode ? 4 : 0);
                 default: return stat._lastValue;
             }
@@ -54,7 +58,9 @@ namespace VeloxSL.Bridge.Acts
                 case HumeShieldStat _: player.HumeShield = value; break;
                 case StaminaStat _: player.Stamina = value; break;
                 case VigorStat _: Shared.Tell(Shared.Person, player.Id, Vigor, value); break;
+#if !V14
                 case EssenceStat _: Shared.Tell(Shared.Person, player.Id, Essence, value); break;
+#endif
                 case AdminFlagsStat _:
                     var (now, before) = (Mathf.RoundToInt(value), Mathf.RoundToInt(Get(stat)));
                     if (((now ^ before) & 1) != 0) Act.Do(Act.Noclip, w => { w.UInt(player.Id); w.Bool((now & 1) != 0); });
@@ -88,12 +94,14 @@ namespace VeloxSL.Bridge.Acts
         [Replace] static void set_MaxValue(HumeShieldStat self, float value) { if (Of.To(self.Hub) is P.Player player) Act.Do(Act.HumeMax, w => { w.UInt(player.Id); w.Float(value); }); }
         [Replace] static void ClassChanged(HumeShieldStat self) { }
     }
+#if !V14
     [On(typeof(PlayerRoles.PlayableScps.Scp953.EssenceStat))]
     internal static class EssencePatches
     {
         [Replace] static float get_MaxValue(PlayerRoles.PlayableScps.Scp953.EssenceStat self) => Of.To(self.Hub) is P.Player player ? (float)Shared.Ask(Shared.Person, player.Id, Stats.MostEssence) : 0;
         [Replace] static void set_MaxValue(PlayerRoles.PlayableScps.Scp953.EssenceStat self, float value) { if (Of.To(self.Hub) is P.Player player) Shared.Tell(Shared.Person, player.Id, Stats.MostEssence, value); }
     }
+#endif
     [On(typeof(AhpStat))]
     internal static class AhpPatches
     {

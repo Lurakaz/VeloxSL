@@ -1,5 +1,5 @@
-//! SCP: Secret Laboratory dedicated server (15.0.0 public beta), wire compatible with the
-//! unmodified client. Startup follows `ServerStatic.Awake` -> `ServerInitializer.StartServer`
+//! SCP: Secret Laboratory dedicated server (15.0.0 public beta, or 14.2.9 with the feature `v14`),
+//! wire compatible with the unmodified client. Startup follows `ServerStatic.Awake` -> `ServerInitializer.StartServer`
 //! -> `CreateLobby`; the main loop plays the role of the Unity player loop.
 mod app;
 mod args;
@@ -114,6 +114,9 @@ async fn run() {
 
     info!("Game version: {VERSION_STRING}");
     info!("VeloxSL {VELOXSL}, built on rust-sl {}", env!("CARGO_PKG_VERSION"));
+    if let Some(other) = sl_dotnet::Options::find_install().and_then(|install| sl_dotnet::other_version(&install)) {
+        warn!("Players may not be able to join: {other}.");
+    }
     info!("Loading configs...");
     let mut cfg = settings::Settings::load(&args, port);
     info!("Config files loaded from {}", cfg.config_dir.display());

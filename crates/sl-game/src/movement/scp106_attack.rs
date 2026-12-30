@@ -162,16 +162,25 @@ impl World {
             }
             self.enable_corroding(target, attacker, CORRODING_TIME);
         } else {
-            // ReferenceHub.IsLastScpTarget.
-            if self.movement.last_human
+            // ReferenceHub.IsLastScpTarget. 14.2.9 takes him with it, as if he were not dead.
+            let last = self.movement.last_human;
+            if crate::V14 {
+                let kill = DamageHandler::scp(attacker.clone(), KILL, translations::POCKET_DECAY);
+                if !allowed!(self, srv, Scp106Teleporting { player, target: hub }) || last && !self.deal_damage(srv, target, kill) {
+                    return;
+                }
+            }
+            if !crate::V14 && last
                 && self.deal_damage(srv, target, DamageHandler::scp(attacker, KILL, translations::POCKET_DECAY))
             {
                 self.lab_extra(&(false, true));
                 tell!(self, srv, Scp106Attacked { player, target: hub });
                 return;
             }
-            if allowed!(self, srv, Scp106Teleporting { player, target: hub }) {
-                self.enable_pocket_corroding(target);
+            if crate::V14 || allowed!(self, srv, Scp106Teleporting { player, target: hub }) {
+                if !(crate::V14 && last) {
+                    self.enable_pocket_corroding(target);
+                }
                 tell!(self, srv, Scp106Teleported { player, target: hub });
             }
             // Scp106Attack.OnPlayerTeleported: TerminationRewards treats the

@@ -138,7 +138,7 @@ async fn ordinary_traces_keep_swept_pose_without_false_overrides() {
     };
     for path in ["jump", "fall", "sprint", "upstairs", "downstairs"] {
         if path == "upstairs" {
-            r.world.layout.scene = crate::layout::geometry::Scene::room(401866, r.start);
+            r.world.layout.scene = crate::layout::geometry::Scene::room(crate::by_version(300350, 401866), r.start);
         }
         let sample = |t: f32| match path {
             "upstairs" => stairs(-1.4 + (speeds[2] * t).min(3.5)),
@@ -356,7 +356,7 @@ async fn resolved_fall_hits_once_even_if_the_client_stays_aloft() {
 async fn valid_targets_are_speed_limited_and_rejections_use_the_override_cooldown() {
     let mut r = Replay::new().await;
     let dt = 0.05;
-    for (state, speed) in [(1, 2.3), (2, 3.9), (3, 5.4)] {
+    for (state, speed) in [(1, crate::by_version(1.6, 2.3)), (2, 3.9), (3, 5.4)] {
         r.spawn(Role::ClassD, 0.);
         for _ in 0..10 {
             assert!(r.tick(dt, [0.; 3], state, false).is_empty());
@@ -702,7 +702,7 @@ async fn walk_the_facility(doors: impl Iterator<Item = usize>, seed: u32, stall:
 
 #[tokio::test]
 async fn walking_through_doors_and_stairs_is_never_corrected() {
-    walk_the_facility((0..).step_by(4), 7, 0.1, 0).await;
+    walk_the_facility((0..).step_by(crate::by_version(2, 4)), 7, 0.1, 0).await;
 }
 
 /// The original sends players back here, because it goes straight to them around corners and
@@ -730,7 +730,7 @@ async fn riding_every_lift_is_never_corrected() {
     let id = l.players[0];
     let (mut failures, mut travelled) = (Vec::new(), 0);
     let lifts = (1..32).filter(|&w| l.world.layout.elevator(w).is_some()).collect::<Vec<u8>>();
-    assert_eq!(lifts.len(), 20);
+    assert_eq!(lifts.len(), crate::by_version(11, 20));
     for lift in lifts {
         let point = SpawnPoint { waypoint: lift, relative: [0.23, 1., -0.25], yaw: 0. };
         let at = l.world.layout.absolute(lift, point.relative).unwrap();
@@ -751,7 +751,7 @@ async fn riding_every_lift_is_never_corrected() {
         let end = l.world.layout.absolute(lift, point.relative).unwrap();
         travelled += u32::from((end[1] - at[1]).abs() > 2.);
     }
-    assert!(travelled >= 16, "{travelled} lifts changed floor");
+    assert!(travelled >= crate::by_version(10, 16), "{travelled} lifts changed floor");
     assert!(failures.is_empty(), "{} corrected:\n{}", failures.len(), failures.join("\n"));
 }
 
@@ -797,6 +797,7 @@ async fn every_tunnel_of_the_pocket_dimension_ends_in_a_way_out() {
 /// Most are where a different PhysX setup slides, climbs or sticks: edges of crates, railings, gates
 /// and slopes. Ten floats each: center, motion, step offset, center after the move.
 #[tokio::test]
+#[cfg_attr(feature = "v14", ignore = "recorded on the map of 15.0")]
 async fn moves_end_where_the_original_ends_them() {
     use crate::unity_random::{UnityRandom, ROUND_STREAM};
     use rapier3d::prelude::*;

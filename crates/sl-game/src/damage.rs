@@ -6,7 +6,7 @@ use crate::{
     state::PlayerId,
     stats::{admin, StatId},
     templates::{template, DamageSettings},
-    World,
+    World, V14,
 };
 use sl_core::Server;
 use sl_mirror::{NetworkReader, NetworkWriter, WireWrite};
@@ -372,7 +372,9 @@ impl World {
                 Footprint::default(),
             );
         }
-        let vest = self.armor_protection(victim).map_or(0, |[_, vest]| vest);
+        // In 14.2.9 the armor of whoever caused it counts.
+        let wearer = if V14 { attacker.hub } else { Some(victim) };
+        let vest = wearer.and_then(|id| self.armor_protection(id)).map_or(0, |[_, vest]| vest);
         DamageHandler::new(
             Kind::Explosion { kind, force },
             armored_damage(vest, damage, penetration),
@@ -385,12 +387,16 @@ impl DamageHandler {
     pub fn translation(&self) -> Option<DeathTranslation> {
         match &self.kind {
             Kind::Universal(t) | Kind::Scp(t) => Some(*t),
+            Kind::Tesla { .. } if V14 => Some(translations::TESLA),
             _ => None,
         }
     }
 
-    /// IDeathRagdollModifier.PreventRagdollSpawn.
+    /// IDeathRagdollModifier.PreventRagdollSpawn. An overcharged Micro H.I.D. leaves something in 14.2.9.
     pub fn prevents_ragdoll(&self) -> bool {
+        if V14 {
+            return matches!(self.kind, Kind::Silent);
+        }
         matches!(
             self.kind,
             Kind::Silent
@@ -485,7 +491,8 @@ impl DamageHandler {
     /// DamageHandlerReaderWriter.WriteDamageHandler. `player_id` resolves a
     /// net id to the PlayerId of a hub that still exists.
     pub fn write(&self, w: &mut NetworkWriter, player_id: &dyn Fn(u32) -> Option<i32>) {
-        w.write_u8(self.kind.id());
+        // 14.2.9 has no handler of its own for the gates.
+        w.write_u8(if V14 && matches!(self.kind, Kind::Tesla { .. }) { 3 } else { self.kind.id() });
         self.write_additional(w, player_id);
     }
     fn write_standard(&self, w: &mut NetworkWriter, velocity: [f32; 3]) {
@@ -530,7 +537,7 @@ impl DamageHandler {
             }
             Kind::Tesla { reason } => {
                 self.write_standard(w, v);
-                w.write_u8(*reason);
+                w.write_u8(if V14 { translations::TESLA.id } else { *reason });
             }
             // Scp956DamageHandler assigns StartVelocity right before the base write.
             Kind::Scp956 { velocity } => self.write_standard(w, *velocity),
@@ -567,7 +574,7 @@ impl DamageHandler {
                     } => {
                         w.write_u8(*kind);
                         match kind {
-                            15 => w.write_u8(*rotation),
+                            15 if !V14 => w.write_u8(*rotation),
                             16 => hit.write_position(w),
                             _ => {}
                         }
@@ -615,7 +622,10 @@ impl DamageHandler {
             0 => Kind::Recontainment,
             1 => Kind::Firearm(firearm(r)?.0),
             2 => Kind::Warhead,
-            3 => Kind::Universal(translation(r.read_u8()?)),
+            3 => match translation(r.read_u8()?) {
+                translations::TESLA if V14 => Kind::Tesla { reason: 0 },
+                other => Kind::Universal(other),
+            },
             4 => Kind::Scp(translation(r.read_u8()?)),
             5 => Kind::Scp096(match what {
                 0 => Scp096Attack::GateKill,
@@ -868,7 +878,9 @@ impl World {
             }
             // MarshmallowEffect, the only IFriendlyFireModifier: an evil one is
             // everybody's enemy.
-            h.force_full_friendly_fire |= self.effect(id, effects::MARSHMALLOW) != 0 && self.evil_marshmallow(id);
+            h.force_full_friendly_fire |= self.effect(id, effects::MARSHMALLOW) != 0
+                && (self.evil_marshmallow(id)
+                    || crate::V14 && attacker.is_some_and(|attacker| self.effect(attacker, effects::MARSHMALLOW) != 0));
             if id == h.attacker.net_id || h.force_full_friendly_fire {
                 if !h.kind.allow_self_damage() && !h.force_full_friendly_fire {
                     h.damage = 0.;
@@ -1399,7 +1411,7 @@ mod tests {
             1.,
             attacker(),
         );
-        assert_eq!(bytes(&h)[9..], [15, 9]);
+        assert_eq!(bytes(&h)[9..], crate::by_version(vec![15], vec![15, 9]));
 
         for starting_ragdoll in [false, true] {
             let flag = u8::from(starting_ragdoll);
@@ -1419,18 +1431,21 @@ mod tests {
             assert_eq!(encode(steal)[9..], [2, flag, 2, 0, 0, 0, 0, 0, 0]);
         }
 
-        let h = DamageHandler::new(
-            Kind::Scp953 {
-                kind: 2,
-                rotation: 77,
-            },
-            1.,
-            attacker(),
-        );
-        assert_eq!(bytes(&h)[9..], [2, 77]);
+        if !V14 {
+            let h = DamageHandler::new(
+                Kind::Scp953 {
+                    kind: 2,
+                    rotation: 77,
+                },
+                1.,
+                attacker(),
+            );
+            assert_eq!(bytes(&h)[9..], [2, 77]);
+        }
 
+        // To the clients of 14.2.9 it is the universal one with its translation.
         let h = DamageHandler::new(Kind::Tesla { reason: 3 }, 1., Footprint::default());
-        assert_eq!(bytes(&h), [24, 0, 0, 0, 0, 0, 0, 3]);
+        assert_eq!(bytes(&h), crate::by_version([3, 0, 0, 0, 0, 0, 0, 13], [24, 0, 0, 0, 0, 0, 0, 3]));
 
         let h = DamageHandler::new(
             Kind::Scp956 {
@@ -1528,7 +1543,8 @@ mod tests {
         let h = l
             .world
             .explosion_damage(b, attacker.clone(), [0.; 3], 40., 75, 1);
-        assert_eq!(h.damage, 34.);
+        // Whoever threw it wears no armor.
+        assert_eq!(h.damage, crate::by_version(40., 34.));
         l.set_role(b, Role::Scp173);
         l.world.set_hume(&mut l.server, b, 20.);
         let mut h = DamageHandler::new(
@@ -1554,9 +1570,11 @@ mod tests {
         h.hitbox = Hitbox::Headshot;
         let processed = l.world.role_process_handler(id, h.clone());
         assert_eq!((processed.hitbox, processed.damage), (Hitbox::Body, 80.));
-        l.set_role(id, Role::Scp953);
-        let processed = l.world.role_process_handler(id, h);
-        assert_eq!((processed.hitbox, processed.damage), (Hitbox::Body, 50.));
+        if !V14 {
+            l.set_role(id, Role::Scp953);
+            let processed = l.world.role_process_handler(id, h);
+            assert_eq!((processed.hitbox, processed.damage), (Hitbox::Body, 50.));
+        }
         assert_eq!(
             l.world
                 .role_process_handler(id, DamageHandler::warhead())

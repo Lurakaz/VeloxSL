@@ -33,7 +33,7 @@ impl Layout {
         type Anchors = HashMap<u32, Vec<(Kind, Vec3, String)>>;
         static DATA: OnceLock<Anchors> = OnceLock::new();
         let anchors = DATA.get_or_init(|| {
-            serde_json::from_str(include_str!("../../../../data/cameras.json")).unwrap()
+            serde_json::from_str(crate::data!("cameras.json")).unwrap()
         });
         for (index, room) in self.rooms.iter().enumerate() {
             for (kind, local, label) in anchors.get(&room.key).into_iter().flatten() {

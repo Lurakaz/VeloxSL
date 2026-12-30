@@ -45,6 +45,8 @@ pub struct Connection {
     pub(crate) reloaded: Option<Batcher>,
     /// Disconnect was requested; waiting for the transport event.
     pub(crate) disconnecting: bool,
+    /// 14.2.9: the client was told to go, and when it is cut off if it does not.
+    pub(crate) leaving: Option<f64>,
     pub(crate) allowance: Allowance,
 }
 
@@ -97,6 +99,7 @@ impl Connection {
             batches: Default::default(),
             reloaded: None,
             disconnecting: false,
+            leaving: None,
             allowance: Allowance::new(now),
         }
     }
@@ -104,6 +107,11 @@ impl Connection {
     /// `address` (`IpOverride ?? OriginalIpAddress`).
     pub fn address(&self) -> String {
         self.ip_override.clone().unwrap_or_else(|| self.addr.ip().to_string())
+    }
+
+    /// Whether it is on its way out: 14.2.9 lets a client say goodbye first.
+    pub fn is_leaving(&self) -> bool {
+        !self.is_ready || self.leaving.is_some()
     }
 
     /// `IsAlive(timeout)`.

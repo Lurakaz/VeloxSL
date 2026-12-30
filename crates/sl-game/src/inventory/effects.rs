@@ -4,6 +4,7 @@
 //! Enabled/Disabled hooks run when the next update sees the intensity change.
 use crate::HashMap;
 use super::World;
+use crate::V14;
 use crate::{
     damage::{translations, DamageHandler, Kind},
     roles::{RoleTypeId as Role, Team},
@@ -97,7 +98,7 @@ const AMNESIA_BLOCK_DELAY: f64 = 3.;
 /// ExplosionType.Cola.
 const COLA: u8 = 3;
 /// CokeBase.ConflictExplosionDelay.
-const EXPLOSION_DELAY: f32 = 0.3;
+const EXPLOSION_DELAY: f32 = if V14 { 1.05 } else { 0.3 };
 /// TickingEffectBase.TimeBetweenTicks from the player prefab.
 const TICKING: [(usize, f32); 15] = [
     (SCP1853, 1.),
@@ -320,7 +321,7 @@ impl World {
         if scp1853 != 0 && matches!(kind, SCP018 | SCP500 | SCP330 | GrenadeFlash | GrenadeHE | Medkit | Painkillers | Adrenaline) {
             m *= scp1853_usage_multiplier(scp1853);
         }
-        if self.effect(id, ANTI_SCP207) != 0 && matches!(kind, SCP500 | SCP330 | Medkit | Painkillers | Adrenaline) {
+        if !V14 && self.effect(id, ANTI_SCP207) != 0 && matches!(kind, SCP500 | SCP330 | Medkit | Painkillers | Adrenaline) {
             m *= 0.75;
         }
         if self.effect(id, METAL) != 0 && super::template(kind).is_some_and(|t| t.category == super::CATEGORY_MEDICAL) {
@@ -390,7 +391,7 @@ impl World {
             sum += 1.;
         }
         // AntiScp207._weaponStatsDictionarized.
-        if self.effect(id, ANTI_SCP207) != 0 {
+        if !V14 && self.effect(id, ANTI_SCP207) != 0 {
             sum += match param {
                 16 | 10 => -0.2,
                 20 => -0.3,
@@ -411,7 +412,7 @@ impl World {
 
     /// Scp1509Resurrected.OnEffectUpdate: RevivedPlayerMaxHP and RevivedPlayerMaxAHP.
     fn resurrected_limits(&mut self, id: u32, now: f64) {
-        for (stat, max) in [(StatId::Health, 100.), (StatId::Ahp, 25.)] {
+        for (stat, max) in [(StatId::Health, if V14 { 75. } else { 100. }), (StatId::Ahp, 25.)] {
             if self.stats(id).is_some_and(|s| s.max(stat) != max) {
                 self.stats_mut(id).set_max(stat, max, now);
             }
@@ -463,7 +464,7 @@ impl World {
                     self.server_set_effect(id, TRAUMATIZED, 0);
                 }
             }
-            SEVERED_HANDS => {
+            SEVERED_HANDS if !V14 => {
                 let cur = self.held_serial(id);
                 if cur != 0 {
                     self.server_drop_item(srv, id, cur);
@@ -570,7 +571,9 @@ impl World {
                 break;
             }
             let armed = self.inventory(hub).is_some_and(|inv| {
-                inv.items.iter().any(|(_, i)| super::template(i.kind).is_some_and(|t| t.flags & ITEM_LETHAL != 0))
+                inv.items.iter().filter_map(|(_, i)| super::template(i.kind)).any(|t| {
+                    if V14 { matches!(t.cls.as_str(), "Firearm" | "ParticleDisruptor" | "JailbirdItem") } else { t.flags & ITEM_LETHAL != 0 }
+                })
             });
             if armed && self.in_view(srv, id, hub) {
                 seen.push((2, hub));
@@ -651,7 +654,9 @@ use crate::damage::Kind;
                     let code = match code.filter(|&c| self.stats(id).is_some_and(|s| s.has_ahp_process(c))) {
                         Some(c) => c,
                         None => {
-                            let c = self.stats_mut(id).add_ahp_process(0., 50., -heal, 0.7, 0., true);
+                            let stats = self.stats_mut(id);
+                            let limit = if V14 { stats.max(StatId::Ahp) } else { 50. };
+                            let c = stats.add_ahp_process(0., limit, -heal, 0.7, 0., true);
                             self.inventory.effects.players.entry(id).or_default().anti_ahp = Some(c);
                             c
                         }
@@ -960,9 +965,11 @@ mod tests {
         assert_eq!(lost(&mut l, 1.), 2.);
         l.world.server_set_effect(a, HEMORRHAGE, 0);
 
-        l.world.server_set_effect(a, BARBED_WIRE, 1);
-        assert_eq!(lost(&mut l, 2.1), 20.);
-        l.world.server_set_effect(a, BARBED_WIRE, 0);
+        if !V14 {
+            l.world.server_set_effect(a, BARBED_WIRE, 1);
+            assert_eq!(lost(&mut l, 2.1), 20.);
+            l.world.server_set_effect(a, BARBED_WIRE, 0);
+        }
 
         l.world.stats_mut(a).heal(100.);
         l.world.server_set_effect(a, DECONTAMINATING, 1);
@@ -988,7 +995,7 @@ mod tests {
         run(&mut l, 0.1);
         assert_eq!(l.world.effect(a, ANTI_SCP207), 0);
         assert!(l.world.inventory.effects.players[&a].explode.contains_key(&SCP207));
-        run(&mut l, 0.5);
+        run(&mut l, EXPLOSION_DELAY + 0.2);
         assert!(!l.world.inventory.effects.players.get(&a).is_some_and(|s| s.explode.contains_key(&SCP207)));
     }
 

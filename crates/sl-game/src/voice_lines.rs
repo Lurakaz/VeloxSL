@@ -127,11 +127,17 @@ impl Scp953 {
 #[derive(Deserialize)]
 pub(crate) struct Assets {
     pub scp127: Scp127,
-    pub scp953: Scp953,
+    /// Only in 15.0.
+    #[serde(default)]
+    scp953: Option<Scp953>,
 }
 pub(crate) fn assets() -> &'static Assets {
     static DATA: OnceLock<Assets> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("../../../data/voice_lines.json")).unwrap())
+    DATA.get_or_init(|| serde_json::from_str(crate::data!("voice_lines.json")).unwrap())
+}
+
+pub(crate) fn fox() -> &'static Scp953 {
+    assets().scp953.as_ref().expect("voice lines of SCP-953")
 }
 
 /// RepeatPreventer over a list of distinct items.
@@ -174,7 +180,7 @@ pub(crate) struct Preventers {
 }
 impl Preventers {
     pub fn take(&mut self, line: u16) -> u8 {
-        let (count, takes) = &assets().scp953.lines[usize::from(line)];
+        let (count, takes) = &fox().lines[usize::from(line)];
         self.takes.entry(line).or_default().next(takes.len(), *count) as u8
     }
     pub fn line(&mut self, lines: &[u16]) -> u16 {

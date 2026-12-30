@@ -361,6 +361,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn a_call_connects_users_and_hangs_up_when_they_leave() {
         let mut l = Lobby::new(2, Default::default()).await;
         l.world.generate_layout(&mut l.server, 1);
@@ -410,6 +411,7 @@ mod tests {
     /// The whole flow as two clients drive it, from every phone of the map:
     /// CmdServerInteract on both handsets, SelfReportMessage, then speech.
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn every_phone_places_a_call_and_carries_voice() {
         const REPORT: &str = "PlayerRoles.Voice.LandlinePhones.LandlineCallManager+SelfReportMessage";
         const PROXIMITY: u8 = 1;
@@ -477,6 +479,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn nested_identities_share_one_phone() {
         let mut l = Lobby::new(1, Default::default()).await;
         l.world.generate_layout(&mut l.server, 1);

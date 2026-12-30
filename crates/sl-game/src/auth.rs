@@ -492,9 +492,10 @@ impl Auth {
                 .map(str::parse::<u32>)
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|_| "invalid version")?;
-            if !(2..=4).contains(&parts.len()) || parts.as_slice() < &[15, 0, 0][..] {
+            let sl_auth::preauth::GameVersion { major, minor, revision } = sl_auth::preauth::VERSION;
+            if !(2..=4).contains(&parts.len()) || parts.as_slice() < &[major, minor, revision].map(u32::from)[..] {
                 return reject(format!(
-                    "Version mismatch\nAuthentication token is only valid until version: {v}\nGame server version: 15.0.0"
+                    "Version mismatch\nAuthentication token is only valid until version: {v}\nGame server version: {major}.{minor}.{revision}"
                 ));
             }
         }

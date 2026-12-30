@@ -4,12 +4,12 @@ use crate::{
     roles::{PlayerRoleManager, RoleTypeId as Role},
     templates::{self, Hume},
     world::Behaviour,
-    World,
+    World, V14,
 };
 use sl_core::{Server, RELIABLE};
 use sl_mirror::{message_id, NetworkWriter};
 
-pub(crate) const STATS: usize = 22;
+pub(crate) const STATS: usize = 22 + crate::player::LATER;
 pub(crate) const STAT_MESSAGE: &str = "PlayerStatsSystem.SyncedStatMessages+StatMessage";
 const SHIELD_BREAK: &str =
     "PlayerRoles.PlayableScps.HumeShield.DynamicHumeShieldController+ShieldBreakMessage";
@@ -35,6 +35,10 @@ const ALL: [StatId; 7] = [
     StatId::Vigor,
     StatId::Essence,
 ];
+/// The modules clients know. EssenceStat came with 15.0.
+fn modules() -> impl Iterator<Item = StatId> {
+    ALL.into_iter().take(if V14 { 6 } else { 7 })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncMode {
@@ -576,7 +580,11 @@ impl World {
         if new <= 0. && prev > 0. && role.team() == crate::roles::Team::Scps && sound {
             let mut w = NetworkWriter::new();
             w.write_u16(const { message_id(SHIELD_BREAK) });
-            w.write_u32(id);
+            if V14 {
+                crate::movement::write_hub(self, &mut w, Some(id));
+            } else {
+                w.write_u32(id);
+            }
             self.send_to_ready(srv, w.as_slice());
         }
         if new <= 0. && prev > 0. && role.team() == crate::roles::Team::Scps {
@@ -615,7 +623,7 @@ impl World {
                         continue;
                     }
                     let stats = self.stats(other).unwrap();
-                    for stat in ALL {
+                    for stat in modules() {
                         if stats.mode(stat) == SyncMode::Private {
                             continue;
                         }
@@ -719,7 +727,7 @@ impl World {
     }
     fn update_hub_stats(&mut self, srv: &mut Server, id: u32, dt: f32) {
         let now = srv.local_time();
-        for stat in ALL {
+        for stat in modules() {
             let Some(s) = self.stats(id).map(|s| s.stats[stat as usize]) else {
                 return;
             };
@@ -898,7 +906,7 @@ mod tests {
         let mut s = PlayerStats::default();
         s.class_changed(Role::ClassD, 100., true, 0.);
         assert_eq!(s.cur(StatId::Health), 100.);
-        for stat in ALL {
+        for stat in modules() {
             let synced = s.stats[stat as usize];
             assert_eq!(synced.value_dirty, stat != StatId::Ahp, "{stat:?}");
             assert_eq!(synced.max_dirty, stat != StatId::Ahp, "{stat:?}");

@@ -496,9 +496,10 @@ mod tests {
         assert_eq!(l.world.computers[&a].teams, [true, false, true, false]);
         cmd(&mut l, a, ZONES, vec![0b0110]);
         assert_eq!(l.outgoing(b, MESSAGE).last().unwrap()[5..], [1, 0b0110]);
+        l.world.computers.get_mut(&a).unwrap().aux = 0.;
         l.world.tick_computer(&mut l.server, a, 4.);
-        // Tier 0 regenerates 2.5 aux/s, halved for each selected zone.
-        assert_eq!(l.world.computers[&a].aux, 2.5);
+        // Tier 0 regenerates 2.5 aux/s (1.9 in 14.2.9), halved for each selected zone.
+        assert_eq!(l.world.computers[&a].aux, crate::by_version(1.9, 2.5));
     }
 
     #[tokio::test]

@@ -51,12 +51,12 @@ namespace VeloxSL.Bridge.Game
                 var number = r.UInt();
                 var objects = new uint[r.UInt()];
                 for (var i = 0; i < objects.Length; i++) objects[i] = r.UInt();
-                var waiting = new (ushort Serial, InventorySystem.Items.ItemType Kind, ushort Rounds)[r.UInt()];
-                for (var i = 0; i < waiting.Length; i++) waiting[i] = ((ushort)r.UInt(), (InventorySystem.Items.ItemType)(sbyte)r.Byte(), (ushort)r.UInt());
+                var waiting = new (ushort Serial, ItemType Kind, ushort Rounds)[r.UInt()];
+                for (var i = 0; i < waiting.Length; i++) waiting[i] = ((ushort)r.UInt(), (ItemType)(sbyte)r.Byte(), (ushort)r.UInt());
                 todo.Enqueue(() => Show(number, objects, waiting));
             }
         }
-        private static void Show(uint number, uint[] objects, (ushort Serial, InventorySystem.Items.ItemType Kind, ushort Rounds)[] waiting)
+        private static void Show(uint number, uint[] objects, (ushort Serial, ItemType Kind, ushort Rounds)[] waiting)
         {
             if (!shelves.TryGetValue(number, out var shelf))
             {
@@ -88,7 +88,7 @@ namespace VeloxSL.Bridge.Game
             shelf.Known.Clear();
             shelf.Known.UnionWith(now);
         }
-        private static ItemPickupBase Make(LockerChamber chamber, ushort serial, InventorySystem.Items.ItemType kind, ushort rounds)
+        private static ItemPickupBase Make(LockerChamber chamber, ushort serial, ItemType kind, ushort rounds)
         {
             if (!InventorySystem.InventoryItemLoader.AvailableItems.TryGetValue(kind, out var template) || template.PickupDropModel == null || chamber.Spawnpoint == null) return null;
             var item = Object.Instantiate(template.PickupDropModel, chamber.Spawnpoint.position, chamber.Spawnpoint.rotation);

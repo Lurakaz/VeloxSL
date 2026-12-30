@@ -1,7 +1,7 @@
 //! PlayerRoleManager, RoleSyncInfo and RoleAssigner.
 use crate::HashSet;
 use crate::unity_random::UnityRandom;
-use crate::{world::Behaviour, World};
+use crate::{world::Behaviour, World, V14};
 use rand::seq::SliceRandom;
 use sl_core::Server;
 use sl_plugin::{api::Player, types::SpawnFlags};
@@ -110,7 +110,7 @@ impl PlayerRoleManager {
     }
     pub(crate) fn write_spawn_data(&self, w: &mut NetworkWriter, owner: bool, extra: &[u8]) {
         use Role::*;
-        if owner {
+        if owner && !V14 {
             w.write_u8(self.flags);
         }
         w.write_bytes(extra);
@@ -149,7 +149,7 @@ fn default_disguise(rng: &mut UnityRandom<impl crate::unity_random::Source>) -> 
     chosen
 }
 
-pub(crate) const MANAGER: usize = 23;
+pub(crate) const MANAGER: usize = 23 + crate::player::LATER;
 impl World {
     pub fn current_role(&self, id: u32) -> Option<&PlayerRoleManager> {
         self.get(id, MANAGER)
@@ -173,7 +173,8 @@ impl World {
             (role.role, role.reason) = (asked.role, asked.reason);
             role.flags = role.flags & !SpawnFlags::ALL.0 | asked.flags.0;
         }
-        if role.role == Role::CustomRole {
+        // The last two came with 15.0.
+        if role.role == Role::CustomRole || V14 && matches!(role.role, Role::Scp953 | Role::DrivableChaosCar) {
             role.role = Role::None;
         }
         // HumanRole.Init: everybody belongs to the last unit. A wave gives them its own.
@@ -196,7 +197,7 @@ impl World {
         if prev == Role::Scp106 && role.role == Role::Spectator && role.reason == RoleChangeReason::Died {
             self.traumatized_role_changed(id);
         }
-        self.reset_subcontrollers(id);
+        self.reset_subcontrollers(id, srv.local_time());
         self.wave_role_changed(srv, id, prev, role.role, role.reason);
         self.reset_appearance(srv, id);
         self.doctor_role_change(id, prev, &mut role);
@@ -494,12 +495,14 @@ impl World {
             roles.push((id, role));
         }
         // SCP-953 assigns its disguise after other spawnpoint handlers.
-        roles.sort_by_key(|(_, r)| match r {
-            Role::Scp953 => 2,
-            Role::Scp079 => 1,
-            r if SCPS.contains(r) => 0,
-            _ => 1,
-        });
+        if !V14 {
+            roles.sort_by_key(|(_, r)| match r {
+                Role::Scp953 => 2,
+                Role::Scp079 => 1,
+                r if SCPS.contains(r) => 0,
+                _ => 1,
+            });
+        }
         for (id, role) in roles {
             assignment
                 .spawned
@@ -655,13 +658,14 @@ impl Assignment {
 }
 
 // SCP-3114 counts toward the cap but is unavailable outside holiday builds.
-const SCPS: [Role; 8] = [
+const SCPS: [Role; 8 - V14 as usize] = [
     Role::Scp173,
     Role::Scp106,
     Role::Scp049,
     Role::Scp079,
     Role::Scp096,
     Role::Scp939,
+    #[cfg(not(feature = "v14"))]
     Role::Scp953,
     Role::Scp3114,
 ];
@@ -777,11 +781,18 @@ mod tests {
             .write(&mut w, 1, owner, false);
             w.as_slice()[4..].to_vec()
         };
-        assert_eq!(body(Role::None, true), [255, 255]);
+        // 15.0 tells the owner the flags as well.
+        let own = |mut bytes: Vec<u8>| {
+            if V14 {
+                bytes.remove(1);
+            }
+            bytes
+        };
+        assert_eq!(body(Role::None, true), own(vec![255, 255]));
         assert_eq!(body(Role::Scp079, false), [7]);
-        assert_eq!(body(Role::FacilityGuard, true), [15, 255, 0, 0, 0, 0]);
+        assert_eq!(body(Role::FacilityGuard, true), own(vec![15, 255, 0, 0, 0, 0]));
         assert_eq!(body(Role::Scientist, false), [6, 0, 0, 0]);
-        assert_eq!(body(Role::Spectator, true), [2, 255, 0]);
+        assert_eq!(body(Role::Spectator, true), own(vec![2, 255, 0]));
         assert_eq!(body(Role::Overwatch, false), [2]);
         assert_eq!(body(Role::Scp0492, false), [10, 144, 1, 1, 0, 0, 0]);
         assert_eq!(body(Role::NtfFlamingo, false), [28, 2, 0, 0, 0]);
@@ -801,9 +812,9 @@ mod tests {
             ..Default::default()
         };
         let (mut a, count, overflow) = Assignment::new(&cfg, 50);
-        assert_eq!(count, 8);
-        // Queue 4031 puts the eighth SCP at index 29: 1 + (50 - 29) * 0.05.
-        assert_eq!(overflow, Some(1. + 21. * 0.05));
+        assert_eq!(count, SCPS.len());
+        // Queue 4031 puts the eighth SCP at index 29: 1 + (50 - 29) * 0.05. In 14.2.9 the seventh is the last.
+        assert_eq!(overflow, Some(1. + crate::by_version(25., 21.) * 0.05));
         assert_eq!(
             [
                 a.next_human(),
@@ -825,9 +836,10 @@ mod tests {
             let roles = choose_scps(16, holiday, &mut UnityRandom::seed(1));
             assert_eq!(roles.iter().filter(|&&r| r == Role::Scp3114).count(), 2);
         }
-        let roles = choose_scps(14, crate::Holiday::None, &mut UnityRandom::seed(1));
+        let usual = SCPS.len() - 1;
+        let roles = choose_scps(2 * usual, crate::Holiday::None, &mut UnityRandom::seed(1));
         assert!(!matches!(roles[0], Role::Scp079 | Role::Scp096));
-        for r in &SCPS[..7] {
+        for r in &SCPS[..usual] {
             assert_eq!(roles.iter().filter(|v| *v == r).count(), 2);
         }
     }

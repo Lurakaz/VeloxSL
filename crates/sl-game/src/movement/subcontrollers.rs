@@ -4,8 +4,7 @@ use crate::HashMap;
 use crate::{
     damage::DamageHandler,
     stats::StatId,
-    voice_lines::assets,
-    World,
+    World, V14,
 };
 use sl_core::Server;
 use sl_mirror::{message_id, NetworkWriter};
@@ -42,7 +41,7 @@ impl World {
     fn subcontroller(&self, id: u32, class: &str) -> Option<u8> {
         static DATA: OnceLock<HashMap<String, Vec<String>>> = OnceLock::new();
         let data = DATA.get_or_init(|| {
-            serde_json::from_str(include_str!("../../../../data/subcontrollers.json")).unwrap()
+            serde_json::from_str(crate::data!("subcontrollers.json")).unwrap()
         });
         let current = self.current_role(id).filter(|_| self.movement.active(id))?;
         let name = super::hitboxes::model_name(current.disguise.unwrap_or(current.role), self.holiday)?;
@@ -88,14 +87,20 @@ impl World {
     }
 
     /// The model returns to its pool.
-    pub(crate) fn reset_subcontrollers(&mut self, id: u32) {
+    pub(crate) fn reset_subcontrollers(&mut self, id: u32, now: f64) {
         self.movement.subcontrollers.remove(&id);
+        // Scp939DamagedEffect.SpawnObject
+        if V14 {
+            self.movement.subcontrollers.insert(id, Subcontrollers { triggered: Some(now), ..Default::default() });
+        }
     }
 
     /// DamagedEffectSubcontroller.OnAnyPlayerDamaged.
     pub(crate) fn hurt_animation(&mut self, srv: &mut Server, id: u32, h: &DamageHandler) {
         let fox = self.subcontroller(id, "DamagedAnimation").is_some();
-        if !h.kind.has_attacker() || !fox && self.subcontroller(id, "DamagedEffectSubcontroller").is_none() {
+        // In 14.2.9 it belongs to the abilities of SCP-939.
+        let dog = V14 && self.current_role(id).is_some_and(|r| r.role == crate::roles::RoleTypeId::Scp939);
+        if !h.kind.has_attacker() || !fox && !dog && self.subcontroller(id, "DamagedEffectSubcontroller").is_none() {
             return;
         }
         let Some(stats) = self.stats(id) else {
@@ -112,18 +117,18 @@ impl World {
         if since < COOLDOWN {
             return;
         }
-        let lines = &assets().scp953;
+        let lines = fox.then(crate::voice_lines::fox);
         let previous = health + h.dealt_health;
         let mut pain: Option<&[u16]> = None;
         let heavy = since > HEAVY_COOLDOWN && state.damage >= HEAVY_THRESHOLD;
-        let threshold = self.max_health(self.current_role(id).unwrap()) * lines.health_threshold;
+        let threshold = self.max_health(self.current_role(id).unwrap()) * lines.map_or(0., |l| l.health_threshold);
         let state = self.movement.subcontrollers.get_mut(&id).unwrap();
         // TryPlayHealthDamage.
         let mut play = heavy;
         if fox && !state.low_health && health <= threshold && previous > threshold {
-            (state.low_health, play, pain) = (true, true, Some(lines.health.as_slice()));
+            (state.low_health, play, pain) = (true, true, lines.map(|l| l.health.as_slice()));
         } else if heavy {
-            pain = Some(&lines.generic);
+            pain = lines.map(|l| l.generic.as_slice());
         }
         if !play {
             // TryPlayHumeDamage; the original evaluates the curve with the
@@ -133,15 +138,19 @@ impl World {
             let broken = h.absorbed_hume > 0. && hume == 0.;
             let approximately = (max - previous).abs() < (1e-6_f32 * max.abs().max(previous.abs())).max(f32::EPSILON * 8.);
             play = (approximately || broken) && !(fox && self.fox_disguised(id));
-            pain = Some(if hume <= 0. && previous > 0. { &lines.hume } else { &lines.generic });
+            pain = lines.map(|l| if hume <= 0. && previous > 0. { l.hume.as_slice() } else { l.generic.as_slice() });
         }
         if play {
-            if let Some(lines) = pain.filter(|_| fox) {
+            if let Some(lines) = pain {
                 self.fox_pain(srv, id, lines);
             }
             let variant = crate::unity_random::stream().int(0, 255) as u8;
             let class = if fox { "DamagedAnimation" } else { "DamagedEffectSubcontroller" };
-            self.subcontroller_rpc(srv, id, class, &[variant]);
+            if dog {
+                self.server_send_rpc(srv, id, "Scp939DamagedEffect", crate::subroutines::Recipients::Ready, |w| w.write_u8(variant));
+            } else {
+                self.subcontroller_rpc(srv, id, class, &[variant]);
+            }
             self.movement.subcontrollers.get_mut(&id).unwrap().triggered = Some(now);
         }
     }
@@ -219,8 +228,15 @@ mod tests {
         assert!(l.outgoing(b, MESSAGE).is_empty());
         l.world.movement.subcontrollers.get_mut(&a).unwrap().triggered = Some(-20.);
         hit(&mut l, 100.);
-        let sent = l.outgoing(b, MESSAGE);
         let player = l.world.player_id(a).unwrap() as u8;
+        if V14 {
+            // There it is one of its abilities.
+            let sent = l.outgoing(b, crate::subroutines::MESSAGE);
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0][3..6], [player, Role::Scp939 as u8, 1]);
+            return;
+        }
+        let sent = l.outgoing(b, MESSAGE);
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0][2..6], [player, Role::Scp939 as u8, 3, 1]);
     }

@@ -3,7 +3,6 @@ using System;
 using InventorySystem.Items.Firearms;
 using Mirror;
 using Patina;
-using ItemType = InventorySystem.Items.ItemType;
 using RoleTypeId = PlayerRoles.RoleTypeId;
 using PlayerStatsSystem;
 using VeloxSL.Bridge.Game;
@@ -70,7 +69,7 @@ namespace VeloxSL.Bridge.Events
                     break;
                 case Scp018DamageHandler ball: ball._ballImpactVelocity = way; ball._serverLogsText = "SCP-018 thrown by: " + print.Nickname; break;
                 case MicroHidDamageHandler micro:
-                    micro._serverLogsText = micro.PreventRagdollSpawn ? "MicroHID overcharge" : "Deep fried by " + print.Nickname + " with " + DeathTranslations.MicroHID.LogLabel + " using " + micro.FiringMode;
+                    micro._serverLogsText = micro.AllowSelfDamage ? "MicroHID overcharge" : "Deep fried by " + print.Nickname + " with " + DeathTranslations.MicroHID.LogLabel + " using " + micro.FiringMode;
                     break;
                 case Scp096DamageHandler rage: rage._attackType = (Scp096DamageHandler.AttackType)what; break;
                 case JailbirdDamageHandler bird: bird._moveDirection = way; break;

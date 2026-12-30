@@ -17,7 +17,6 @@ using PlayerRoles.RoleAssign;
 using InventorySystem.Items.Firearms;
 using InventorySystem.Items.Firearms.Modules;
 using InventorySystem.Items.Firearms.ShotEvents;
-using InventorySystem.Items.Identifiers;
 using PlayerRoles.Ragdolls;
 using Respawning;
 using RoundRestarting;
@@ -53,14 +52,18 @@ namespace VeloxSL.Bridge.Events
             Raise<P.WarheadStarted>(() => AlphaWarheadController.OnProgressChanged, e => With(true));
             Raise<P.WarheadStopped>(() => AlphaWarheadController.OnProgressChanged, e => With(false));
             Raise<P.WarheadDetonated>(() => AlphaWarheadController.OnDetonated, e => With());
+#if !V14
             Raise<P.WaveArrived>(() => WaveManager.OnWaveAnimationStart, e => With(Waves.Of(e.Wave)));
+#endif
             Raise<P.WaveArrived>(() => WaveManager.OnWaveTrigger, e => With(Waves.Of(e.Wave)));
             Raise<P.WaveRespawned>(() => WaveManager.OnWaveSpawned, e => With(Waves.Of(e.Wave), Of.Hubs(e.Players)));
             Raise<P.InfluenceChanged>(() => FactionInfluenceManager.InfluenceModified, e => With(Of.Faction(e.Faction), e.Influence));
 
             // People.
             Raise<P.PlayerChangedRole>(() => PlayerRoleManager.OnServerRoleSet, e => With(Of.Hub(e.Player), (RoleTypeId)(int)e.Role, (RoleChangeReason)(int)e.Reason));
+#if !V14
             Raise<P.PlayerChangedRole>(() => PlayerRoleManager.OnServerRoleSetFinalize, e => With(Of.Hub(e.Player)));
+#endif
             Raise<P.PlayerEscaped>(() => Escape.OnServerPlayerEscape, e => With(Of.Hub(e.Player)));
             Raise<P.PlayerCuffed>(() => DisarmingHandlers.OnPlayerDisarmed, e => With(Of.Hub(e.Player), Of.Hub(e.Target)));
             Raise<P.RagdollSpawned>(() => RagdollManager.ServerOnRagdollCreated, e => With(Of.Hub(e.Player), Of.Ragdoll(e.Ragdoll)));

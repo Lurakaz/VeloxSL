@@ -4,7 +4,9 @@
 // asks for it.
 using System;
 using System.Collections.Generic;
+#if !V14
 using Effects.Outlines;
+#endif
 using PlayerRoles;
 using PlayerRoles.FirstPersonControl;
 using PlayerRoles.FirstPersonControl.Thirdperson;
@@ -33,10 +35,14 @@ namespace VeloxSL.Bridge.Game
             place.SetParent(module.transform, false);
             var model = Quiet<CharacterModel>(body);
             model.OwnerHub = hub;
+#if V14
+            model._ownerTr = hub.transform;
+#else
             model.OwnerTr = hub.transform;
+            model.AllSubcontrollers = new IModelSubcontroller[0];
+#endif
             model.LastRole = module.Role as IFpcRole;
             model.CachedTransform = place;
-            model.AllSubcontrollers = new IModelSubcontroller[0];
             model.Hardpoints = new ModelReferencePoint[0];
             model._renderers = new Renderer[0];
             model._hitboxesCache = new HitboxIdentity[3];
@@ -54,6 +60,9 @@ namespace VeloxSL.Bridge.Game
                 hitbox.Type = RefpointType.Hitbox;
                 HitboxIdentity.Instances.Add(hitbox);
             }
+#if V14
+            made[model] = null;
+#else
             var outlines = model.OutlineController = Quiet<OutlineEffectController>(body);
             outlines.RegisterRenderers(model._renderers);
             OutlineEffectController.AllControllersById.Remove(hub.netId);
@@ -62,6 +71,7 @@ namespace VeloxSL.Bridge.Game
             Action<ReferenceHub> later = other => { if (outlines != null && outlines._activeOutlines.Count > 0) outlines.OnServerRoleSetFinalize(other); };
             PlayerRoleManager.OnServerRoleSetFinalize += later;
             made[model] = later;
+#endif
             return model;
         }
         /// <summary>A role is over, and whatever hung on its model with it.</summary>
@@ -73,12 +83,14 @@ namespace VeloxSL.Bridge.Game
             looking = false;
             if (model is null || !made.TryGetValue(model, out var later)) return;
             made.Remove(model);
-            PlayerRoleManager.OnServerRoleSetFinalize -= later;
             foreach (var hitbox in model._hitboxesCache) HitboxIdentity.Instances.Remove(hitbox);
+#if !V14
+            PlayerRoleManager.OnServerRoleSetFinalize -= later;
             var outlines = model.OutlineController;
             OutlineEffectController.ActiveControllers.Remove(outlines);
             foreach (var pair in new List<KeyValuePair<uint, OutlineEffectController>>(OutlineEffectController.AllControllersById))
                 if (ReferenceEquals(pair.Value, outlines)) OutlineEffectController.AllControllersById.Remove(pair.Key);
+#endif
         }
         /// <summary>The part of somebody's body a hit counts for.</summary>
         public static HitboxIdentity Hitbox(ReferenceHub hub, HitboxType kind) =>

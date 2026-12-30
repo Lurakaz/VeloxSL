@@ -67,7 +67,9 @@ namespace VeloxSL.Bridge.Engine
             public CertificateHandler Certificates;
             public int Redirects = 32, Timeout;
             public bool Chunked, Continue = true, Quiet, Sent;
+#if !V14
             public HttpForcedVersion Version;
+#endif
             public long Code;
             public long Uploaded, Downloaded, Expected;
             public volatile Error Error;
@@ -137,7 +139,9 @@ namespace VeloxSL.Bridge.Engine
             // The engine asks a website more than two things at once.
             if (live.ServicePoint.ConnectionLimit < 32) live.ServicePoint.ConnectionLimit = 32;
             live.Timeout = live.ReadWriteTimeout = r.Timeout > 0 ? r.Timeout : Timeout.Infinite;
+#if !V14
             if (r.Version == HttpForcedVersion.HTTP1_0) live.ProtocolVersion = HttpVersion.Version10;
+#endif
             live.UserAgent = "UnityPlayer/" + Server.Native.UnityVersion + " (UnityWebRequest/1.0)";
             live.Accept = "*/*";
             live.Headers["X-Unity-Version"] = Server.Native.UnityVersion;
@@ -418,8 +422,10 @@ namespace VeloxSL.Bridge.Engine
         [Replace] static Error SetTimeoutMsec(UnityWebRequest self, int timeout) => Change(self, r => r.Timeout = timeout);
         [Replace] static bool GetSuppressErrorsToConsole(UnityWebRequest self) => Web.Of(self).Quiet;
         [Replace] static Error SetSuppressErrorsToConsole(UnityWebRequest self, bool suppress) => Change(self, r => r.Quiet = suppress);
+#if !V14
         [Replace, Optional] static HttpForcedVersion GetHttpForcedVersion(UnityWebRequest self) => Web.Of(self).Version;
         [Replace, Optional] static Error SetHttpForcedVersion(UnityWebRequest self, HttpForcedVersion version) => Change(self, r => r.Version = version);
+#endif
         private static Error Change(UnityWebRequest self, Action<Web.Request> change)
         {
             var r = Web.Of(self);

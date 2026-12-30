@@ -24,6 +24,9 @@ namespace VeloxSL.Bridge.Game
             Doors = Lifts = Generators = Teslas = Lockers = Windows = Stops = Lamps = none;
             Acts.Shared.Reset();
             Acts.Speech.Reset();
+            // Those of the last round. In the game the coming of its own hub clears the first list, and every speaker leaves the second one with its room.
+            InventorySystem.Items.MicroHID.Modules.CycleSyncModule.SyncControllers.Clear();
+            PlayerRoles.PlayableScps.Scp079.Scp079Speaker.SpeakersInRooms.Clear();
         }
         public static void Parts(ref Patina.Reader r)
         {
@@ -47,10 +50,10 @@ namespace VeloxSL.Bridge.Game
             part != null && numbers[kind] != null && numbers[kind].TryGetValue((part.netId, part.ComponentIndex), out var number) ? number : (uint?)null;
         public static Patina.Door To(DoorVariant door) => Number(0, door) is uint n ? new Patina.Door(n) : null;
         public static Patina.Elevator To(ElevatorChamber lift) => Number(1, lift) is uint n ? new Patina.Elevator(n) : null;
-        public static Patina.Generator To(MapGeneration.Distributors.GeneratorBase generator) => Number(2, generator) is uint n ? new Patina.Generator(n) : null;
+        public static Patina.Generator To(GeneratorBase generator) => Number(2, generator) is uint n ? new Patina.Generator(n) : null;
         public static Patina.Tesla To(TeslaGate tesla) => Number(3, tesla) is uint n ? new Patina.Tesla(n) : null;
-        public static Patina.Locker To(MapGeneration.Distributors.BaseLocker locker) => Number(4, locker) is uint n ? new Patina.Locker(n) : null;
-        public static Patina.Window To(MapGeneration.Spawnables.BreakableGlass window) => Number(5, window) is uint n ? new Patina.Window(n) : null;
+        public static Patina.Locker To(BaseLocker locker) => Number(4, locker) is uint n ? new Patina.Locker(n) : null;
+        public static Patina.Window To(BreakableGlass window) => Number(5, window) is uint n ? new Patina.Window(n) : null;
 
         /// <summary>The light controllers of the server.</summary>
         public static uint? To(RoomLightController lights) => Number(7, lights);
@@ -138,7 +141,7 @@ namespace VeloxSL.Bridge.Game
         // How it looks is up to the clients, and what it blocks up to the server.
         [Replace] static void SetColor(AdminToys.PrimitiveObjectToy self, Color _, Color newColor) { }
         // But plugins make zones of its collider.
-        [Replace] static void SetPrimitive(AdminToys.PrimitiveObjectToy self, AdminToys.PrimitiveToyType _, AdminToys.PrimitiveToyType newPrim)
+        [Replace] static void SetPrimitive(AdminToys.PrimitiveObjectToy self, PrimitiveToyType _, PrimitiveToyType newPrim)
         {
             if (self._collider != null) UnityEngine.Object.Destroy(self._collider);
             self._collider = Contacts.Primitive(self.gameObject, newPrim);
@@ -190,10 +193,17 @@ namespace VeloxSL.Bridge.Game
         {
             ElevatorChamber.AllChambers.Add(self);
             self.CurSequence = ElevatorChamber.ElevatorSequence.Ready;
+#if V14
+            self._floorDoors = ElevatorDoor.GetDoorsForGroup(self.AssignedGroup);
+#endif
             if (ElevatorChamber.OnElevatorSpawned != null) Handlers.Tell(ElevatorChamber.OnElevatorSpawned, self);
         }
         /// <summary>The copy does not know when it moves.</summary>
+#if V14
+        [Before] static void get_WorldspaceBounds(ElevatorChamber self) => self._cachedBoundsUpToDate = false;
+#else
         [Replace] static Utils.RelativeBounds get_WorldspaceBounds(ElevatorChamber self) => self.RebuildBounds();
+#endif
     }
     [On(typeof(BasicRagdoll))]
     internal static class RagdollPatches
@@ -224,10 +234,12 @@ namespace VeloxSL.Bridge.Game
         {
             LightContainmentZoneDecontamination.DecontaminationController.Singleton = self;
             if (self.DecontaminationPhases == null || self.DecontaminationPhases.Length == 0) return;
+#if !V14
             self._currentPhase = self.DecontaminationPhases[0];
+#endif
             for (var i = 0; i < self.DecontaminationPhases.Length; i++) self.DecontaminationPhases[i].TimeTrigger *= 60;
         }
-        [Replace] static void OnDestroy(LightContainmentZoneDecontamination.DecontaminationController self) { }
+        [Replace, Newer] static void OnDestroy(LightContainmentZoneDecontamination.DecontaminationController self) { }
     }
     [On(typeof(PlayerRoles.Voice.Intercom))]
     internal static class IntercomPatches

@@ -1136,7 +1136,15 @@ mod tests {
                         l.look_along(b, eyes + toward * distance, heading(turn as f32 * 30. + facing) * Vector::z());
                         // The head, the chest and the hips.
                         for below in [0., 0.45, 0.8] {
-                            let rotation = Rotation::face_towards(&(toward * distance - Vector::y() * below), &Vector::y());
+                            let mut aim = toward * distance - Vector::y() * below;
+                            if crate::V14 && below == 0. {
+                                // They lean forward so far that the head is not above their feet.
+                                let at = l.server.identity(b).unwrap().position.into();
+                                let posed = l.world.hitboxes(b, at).unwrap();
+                                let head = (0..posed.count()).find(|&i| posed.kind(i) == crate::damage::Hitbox::Headshot).unwrap();
+                                aim = posed.center(head) - eyes;
+                            }
+                            let rotation = Rotation::face_towards(&aim, &Vector::y());
                             let mut shot = l.world.current_shot(&l.server, a).unwrap();
                             shot.rotation = l.world.layout.anchor_rotation(shot.owner.waypoint).inverse() * rotation;
                             let bullet = Bullet {
@@ -1168,7 +1176,9 @@ mod tests {
             }
         }
         println!("close up: {:?}", &missed[..missed.len().min(40)]);
-        assert!(missed.iter().all(|m| m.0 < 0.9), "{} of {shots}", missed.len());
+        // From behind, 0.8 m below the eyes is between the legs of some.
+        let far: Vec<_> = missed.iter().filter(|m| m.0 >= 0.9 && !(crate::V14 && m.1 == 0.8)).collect();
+        assert!(far.is_empty(), "{} of {shots}: {far:?}", missed.len());
     }
 
     // Hitbox indices of the human models.
@@ -1218,14 +1228,15 @@ mod tests {
         hold(&mut l, id, ItemType::GunE11SR);
         run(&mut l, id, 1.5);
         let rifle = centers(&l, id);
-        assert!(rifle[LEFT_FOREARM].z > idle[LEFT_FOREARM].z + 0.1);
+        assert!(rifle[LEFT_FOREARM].z > idle[LEFT_FOREARM].z + crate::by_version(0.09, 0.1));
         // Looking down leans over the sights.
         assert!(look(&mut l, 5000)[HEAD].z > down[HEAD].z + 0.05);
         look(&mut l, 32768);
         hold(&mut l, id, ItemType::KeycardJanitor);
         run(&mut l, id, 1.5);
         let card = centers(&l, id);
-        assert!(card[LEFT_FOREARM].z < rifle[LEFT_FOREARM].z - 0.08);
+        let apart = (rifle[LEFT_FOREARM] - card[LEFT_FOREARM]).norm();
+        assert!(apart > 0.15, "{apart}");
         assert!(l.world.movement.bodies[&id].reach.left.is_none());
         assert!(l.world.movement.bodies[&id].reach.right.is_none());
     }
@@ -1303,7 +1314,8 @@ mod tests {
         l.world.movement.motors.get_mut(&id).unwrap().effects.scp096 = Scp096State::Enraged;
         run(&mut l, id, 2.);
         let far = moved(&calm, &centers(&l, id));
-        assert!(far > 0.1, "{far}");
+        // The only hitbox of SCP-096 in 14.2.9 belongs to no bone.
+        assert_eq!(far > 0.1, !crate::V14, "{far}");
         let head = l.world.hitboxes(id, Vector::zeros()).unwrap().head();
         assert!(head.is_some_and(|h| h.y > 0.));
 

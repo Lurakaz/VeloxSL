@@ -187,6 +187,8 @@ pub(crate) struct State {
     fired: bool,
     /// _destroyTime (zero while not pending removal).
     destroy: f64,
+    /// BeginThrowRateLimiter of 14.2.9: when the last one was allowed.
+    begun: Option<f64>,
 }
 
 #[derive(Default)]
@@ -348,6 +350,12 @@ impl World {
         }
         let now = self.inventory.throwables.time;
         let state = self.inventory.throwables.items.entry(serial).or_default();
+        if crate::V14 {
+            if state.begun.is_some_and(|t| now - t < 0.1) {
+                return;
+            }
+            state.begun = Some(now);
+        }
         state.throw.get_or_insert(now);
         state.cancel = None;
         self.throw_audio(srv, serial, request::BEGIN);
@@ -694,7 +702,7 @@ pub(super) mod tests {
         l.world.cmd_select_item(&mut l.server, a, 0);
         assert_eq!(
             l.world
-                .get::<crate::state::Inventory>(a, 19)
+                .get::<crate::state::Inventory>(a, crate::inventory::INVENTORY as usize)
                 .unwrap()
                 .item
                 .1,
@@ -774,7 +782,7 @@ pub(super) mod tests {
         l.world.cmd_select_item(&mut l.server, a, 0);
         assert_eq!(
             l.world
-                .get::<crate::state::Inventory>(a, 19)
+                .get::<crate::state::Inventory>(a, crate::inventory::INVENTORY as usize)
                 .unwrap()
                 .item
                 .1,
@@ -784,7 +792,7 @@ pub(super) mod tests {
         l.world.cmd_select_item(&mut l.server, a, 0);
         assert_eq!(
             l.world
-                .get::<crate::state::Inventory>(a, 19)
+                .get::<crate::state::Inventory>(a, crate::inventory::INVENTORY as usize)
                 .unwrap()
                 .item
                 .1,

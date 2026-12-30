@@ -27,10 +27,11 @@ fn advance_to(l: &mut Lobby, remaining: f32) {
 fn scenario_tables_and_resume_rounding() {
     for (cfg, id) in [
         (121, 0),
-        (-116, 1),
+        // 14.2.9 only takes exactly what there is.
+        (-116, crate::by_version(0, 1)),
         (100, 2),
         (90, 3),
-        (81, 4),
+        (81, crate::by_version(0, 4)),
         (70, 5),
         (69, 0),
         (i32::MIN, 0),
@@ -85,7 +86,7 @@ fn mirror_sync_info_is_conditional_and_subtitles_are_counted() {
         &[1, 1, 3, 0, b'9', b'0', 24]
     );
     assert_eq!(&subtitle(25, None).as_slice()[2..], &[1, 0, 25]);
-    assert_eq!(function_hash(DETONATE), -34187085i32 as u16);
+    assert_eq!(function_hash(DETONATE), crate::by_version(1208415683i32, -34187085) as u16);
     assert_eq!(function_hash(GRANTED), 1769627351i32 as u16);
     assert_eq!(function_hash(DENIED), -1577515699i32 as u16);
 }
@@ -138,6 +139,10 @@ async fn panels_validate_collider_distance_lever_and_equipped_keycard() {
     w.interact_warhead(srv, p, panel.net, 1);
     assert_eq!(w.warhead.last_denied, 0.);
     w.interact_warhead(srv, p, lever.net, 2);
+    if V14 {
+        // The lever has to begin to move.
+        w.update_warhead(srv);
+    }
     w.interact_warhead(srv, p, lever.net, 2);
     assert!(
         w.get::<WarheadPanel>(lever.net, lever.component)
@@ -145,12 +150,12 @@ async fn panels_validate_collider_distance_lever_and_equipped_keycard() {
             .enabled
     );
     srv.identity_mut(p).unwrap().position = panel.points[1].1;
-    w.edit::<Inventory>(p, 19, 1).item = Item(8, 1);
+    w.edit::<Inventory>(p, crate::inventory::INVENTORY as usize, 1).item = Item(8, 1);
     w.interact_warhead(srv, p, panel.net, 1);
     assert_eq!(w.warhead.last_denied, 3.);
     w.interact_warhead(srv, p, panel.net, 0);
     assert_eq!(w.warhead_state().unwrap().info.start, 0.);
-    w.edit::<Inventory>(p, 19, 1).item = Item(9, 2);
+    w.edit::<Inventory>(p, crate::inventory::INVENTORY as usize, 1).item = Item(9, 2);
     w.interact_warhead(srv, p, panel.net, 1);
     w.interact_warhead(srv, p, panel.net, 0);
     assert_eq!(w.warhead.trigger, Some(p));
@@ -224,6 +229,9 @@ async fn instant_detonation_kills_only_below_ground_and_counts_once() {
     assert_eq!(w.current_role(above).unwrap().role, Role::Scientist);
     let (n, c) = w.decon_id.unwrap();
     assert_eq!(w.get::<Decontamination>(n, c).unwrap().status, 1);
+    if V14 {
+        return;
+    }
     w.force_round_start(srv);
     w.update_warhead_outlines(srv, 60.);
     assert!(!w.sees_outline(below, above));
@@ -246,7 +254,7 @@ async fn deadman_switch_heals_and_locks_the_104_second_scenario() {
     l.set_role(id, Role::Scp173);
     let stats = l.world.stats_mut(id);
     stats.set(Health, 1., 0.);
-    let expected = stats.max(Health) * 0.15 + 250.;
+    let expected = stats.max(Health) * crate::by_version(0.3, 0.15) + 250.;
     l.world.initiate_deadman_switch(&mut l.server, 2);
     assert_eq!(l.world.stats(id).unwrap().cur(Health), expected);
     assert!(l.world.warhead.locked);

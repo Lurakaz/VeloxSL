@@ -90,8 +90,12 @@ namespace VeloxSL.Bridge.Events
         /// <summary>Whether a plugin listens to an event of LabAPI.</summary>
         public static bool Any(LabEvent of)
         {
+#if V14
+            return of.Handlers() != null;
+#else
             foreach (var pair in of.SortedHandlers) if (pair.Value.Count > 0) return true;
             return false;
+#endif
         }
         private static void Add<E>(Action<E> what, params LabEvent[] of) where E : Event => rows[Index<E>()] = new Row<E> { What = what, For = of };
         private static readonly List<Func<Delegate>> watched = new List<Func<Delegate>>();
@@ -123,6 +127,19 @@ namespace VeloxSL.Bridge.Events
         /// <summary>Whether plugins started or stopped to listen to one of them. The game does not tell.</summary>
         public static void Look()
         {
+#if V14
+            // LabAPI doesn't tell either.
+            if (heard == null) { LabEvent.Make(); heard = new Delegate[LabEvent.All.Count]; }
+            for (var i = 0; i < heard.Length; i++)
+            {
+                var now = LabEvent.All[i].Handlers();
+                if (ReferenceEquals(now, heard[i])) continue;
+                var known = heard[i]?.GetInvocationList() ?? new Delegate[0];
+                heard[i] = now;
+                Dirty = true;
+                if (now != null) foreach (var handler in now.GetInvocationList()) if (Array.IndexOf(known, handler) < 0) Missed(LabEvent.All[i], handler);
+            }
+#endif
             for (var i = 0; i < watched.Count; i++)
             {
                 var now = watched[i]();
@@ -131,6 +148,9 @@ namespace VeloxSL.Bridge.Events
                 Dirty = true;
             }
         }
+#if V14
+        private static Delegate[] heard;
+#endif
         private static int Index<E>() where E : Event => (int)typeof(E).GetField("Index").GetRawConstantValue();
         /// <summary>Something that happened.</summary>
         private static void After<E, A>(LabEvent<A> of, Func<E, A> make) where E : Event where A : EventArgs
@@ -165,13 +185,21 @@ namespace VeloxSL.Bridge.Events
             {
                 foreach (var row in rows) if (row != null) raised.UnionWith(row.For);
                 // The bridge and LabAPI raise these themselves.
-                raised.UnionWith(new LabEvent[] { PlayerEvents.Leaving, PlayerEvents.Left, ServerEvents.PickupCreated, ServerEvents.PickupDestroyed, ServerEvents.PluginsEnabled, ServerEvents.CassieCancellingAnnouncement, ServerEvents.CassieCancelledAnnouncement });
+                raised.UnionWith(new LabEvent[] { PlayerEvents.Left, ServerEvents.PickupCreated, ServerEvents.PickupDestroyed });
                 // The game has these, and never raises them.
                 raised.UnionWith(new LabEvent[] { PlayerEvents.SearchedAmmo, PlayerEvents.SearchedArmor });
+#if V14
+                raised.UnionWith(new LabEvent[] { ServerEvents.CassieAnnouncing, ServerEvents.CassieAnnounced });
+#else
+                raised.UnionWith(new LabEvent[] { PlayerEvents.Leaving, ServerEvents.PluginsEnabled, ServerEvents.CassieCancellingAnnouncement, ServerEvents.CassieCancelledAnnouncement });
+#endif
             }
             if (!raised.Add(of)) return;
             Log.Write(Log.Warn, handler.Method.DeclaringType.Assembly.GetName().Name + " waits for " + Name(of) + ", which this server never tells.");
         }
+#if V14
+        private static string Name(LabEvent of) => of.Of.Name + "." + of.Name;
+#else
         private static string Name(LabEvent of)
         {
             foreach (var type in typeof(PlayerEvents).Assembly.GetTypes())
@@ -181,6 +209,7 @@ namespace VeloxSL.Bridge.Events
             }
             return "an event";
         }
+#endif
 
         private static bool made;
         private static void Make()
@@ -238,15 +267,20 @@ namespace VeloxSL.Bridge.Events
         private const int All = 40;
         private static MethodInfo Method(LabEvent of)
         {
+            const BindingFlags any = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+#if V14
+            methods = methods ?? new Dictionary<LabEvent, MethodInfo>();
+            if (!methods.ContainsKey(of)) methods[of] = of.Of.GetMethod("On" + of.Name, any);
+#else
             if (methods == null)
             {
                 methods = new Dictionary<LabEvent, MethodInfo>();
-                const BindingFlags any = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
                 foreach (var type in typeof(PlayerEvents).Assembly.GetTypes())
                     if (type.Namespace == typeof(PlayerEvents).Namespace)
                         foreach (var field in type.GetFields(any))
                             if (field.GetValue(null) is LabEvent one && type.GetMethod("On" + field.Name.Trim('<').Split('>')[0], any) is MethodInfo method) methods[one] = method;
             }
+#endif
             return methods.TryGetValue(of, out var found) ? found : null;
         }
         private static T Call<T>(LabEvent of, T otherwise) where T : Delegate
@@ -264,6 +298,7 @@ namespace VeloxSL.Bridge.Events
         }
     }
 
+#if !V14
     [On(typeof(LabEvent))]
     internal static class ListenPatches
     {
@@ -280,4 +315,5 @@ namespace VeloxSL.Bridge.Events
             Table.Dirty = true;
         }
     }
+#endif
 }

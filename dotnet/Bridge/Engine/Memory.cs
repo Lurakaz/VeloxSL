@@ -78,8 +78,12 @@ namespace VeloxSL.Bridge.Engine
     [On(typeof(UnsafeUtility))]
     internal static unsafe class MemoryPatches
     {
-        [Replace] static void* MallocTracked(long size, int alignment, Allocator allocator, int callstacksToSkip, IntPtr label) => Memory.Get(size, alignment, allocator);
-        [Replace] static void* Malloc(long size, int alignment, Allocator allocator, IntPtr label) => Memory.Get(size, alignment, allocator);
+        [Replace, Newer] static void* MallocTracked(long size, int alignment, Allocator allocator, int callstacksToSkip, IntPtr label) => Memory.Get(size, alignment, allocator);
+        [Replace, Newer] static void* Malloc(long size, int alignment, Allocator allocator, IntPtr label) => Memory.Get(size, alignment, allocator);
+#if V14
+        [Replace] static void* MallocTracked(long size, int alignment, Allocator allocator, int callstacksToSkip) => Memory.Get(size, alignment, allocator);
+        [Replace] static void* Malloc(long size, int alignment, Allocator allocator) => Memory.Get(size, alignment, allocator);
+#endif
         [Replace] static void FreeTracked(void* memory, Allocator allocator) => Memory.Free(memory, allocator);
         [Replace] static void Free(void* memory, Allocator allocator) => Memory.Free(memory, allocator);
         [Replace] static void MemCpy(void* destination, void* source, long size) => Memory.Move((byte*)destination, (byte*)source, size);

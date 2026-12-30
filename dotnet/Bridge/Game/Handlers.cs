@@ -101,6 +101,30 @@ namespace VeloxSL.Bridge.Game
         }
     }
 
+#if V14
+    [On(typeof(LabApi.Events.EventManager))]
+    internal static class LabEventPatches
+    {
+        private static void Failed(Delegate handler, Exception e) => LabApi.Features.Console.Logger.Error(LabApi.Events.EventManager.FormatErrorMessage(handler, e));
+
+        [Replace] static void InvokeEvent(LabApi.Events.LabEventHandler eventHandler)
+        {
+            if (eventHandler == null) return;
+            using (Handlers.Plugin())
+                foreach (LabApi.Events.LabEventHandler handler in eventHandler.GetInvocationList())
+                    try { handler(); }
+                    catch (Exception e) { Failed(handler, e); }
+        }
+        [Replace] static void InvokeEvent<T>(LabApi.Events.LabEventHandler<T> eventHandler, T args) where T : EventArgs
+        {
+            if (eventHandler == null) return;
+            using (Handlers.Plugin())
+                foreach (LabApi.Events.LabEventHandler<T> handler in eventHandler.GetInvocationList())
+                    try { handler(args); }
+                    catch (Exception e) { Failed(handler, e); }
+        }
+    }
+#else
     [On(typeof(LabApi.Events.LabEvent))]
     internal static class LabEventPatches
     {
@@ -139,4 +163,5 @@ namespace VeloxSL.Bridge.Game
             LabEventPatches.Return(list);
         }
     }
+#endif
 }

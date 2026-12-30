@@ -3,7 +3,9 @@ use super::{doors::Kind, room_coords, World};
 use sl_core::Server;
 use std::fmt::Write;
 
-pub(super) const ROOMS: &[&str] = &[
+/// 14.2.9 has the first 42 of them, and another name for the surface.
+pub(super) const ROOMS: &[&str] = if crate::V14 { NAMES.split_at(42).0 } else { &NAMES };
+const NAMES: [&str; 50] = [
     "Unnamed",
     "LczClassDSpawn",
     "LczComputerRoom",
@@ -39,7 +41,7 @@ pub(super) const ROOMS: &[&str] = &[
     "EzOfficeStoried",
     "EzOfficeLarge",
     "EzOfficeSmall",
-    "SzExterior",
+    if crate::V14 { "Outside" } else { "SzExterior" },
     "Pocket",
     "HczTestroom",
     "Hcz127",

@@ -28,6 +28,10 @@ namespace VeloxSL.Weaving
     public static class Weaver
     {
         private const string Bridge = "VeloxSL.Bridge";
+        /// <summary>What the bridge calls the file with the game's own code. That is its name in 15.0.</summary>
+        private const string Game = "Northwood.SCPSL";
+        private static bool older;
+        private static string Its(string name) => older && name.Split('|')[0] == Game ? "Assembly-CSharp" + name.Substring(Game.Length) : name;
 
         /// <summary>weaver [managed folder] [bridge dll] [output folder] [more folders with DLLs]
         /// or, to build the bridge: weaver --open [managed folder] [output folder] [more folders with DLLs]</summary>
@@ -50,6 +54,7 @@ namespace VeloxSL.Weaving
         public static void Run(string managed, string bridgePath, string output, string[] more, Action<string> log)
         {
             Directory.CreateDirectory(output);
+            older = !File.Exists(Path.Combine(managed, Game + ".dll"));
             var resolver = new Resolver(new[] { managed, Path.GetDirectoryName(Path.GetFullPath(bridgePath)) }.Concat(more).ToArray());
             var reading = new ReaderParameters { AssemblyResolver = resolver, InMemory = true };
             using (var bridge = AssemblyDefinition.ReadAssembly(bridgePath, reading))
@@ -58,13 +63,13 @@ namespace VeloxSL.Weaving
                 var patches = Patches(bridge.MainModule).ToList();
                 var wanted = new HashSet<string>();
                 foreach (var patch in patches) wanted.Add(Scope(patch.On));
-                var told = new HashSet<string>(bridge.CustomAttributes.Where(a => a.AttributeType.Name == "TellsAttribute").Select(a => (string)a.ConstructorArguments[0].Value));
+                var told = new HashSet<string>(bridge.CustomAttributes.Where(a => a.AttributeType.Name == "TellsAttribute").Select(a => Its((string)a.ConstructorArguments[0].Value)));
                 wanted.UnionWith(told);
                 // Plugins can use any part of the engine, and none of them is there.
                 wanted.UnionWith(Directory.GetFiles(managed, "UnityEngine*.dll").Select(Path.GetFileNameWithoutExtension));
-                var deaf = bridge.CustomAttributes.Where(a => a.AttributeType.Name == "DeafAttribute").Select(a => ((string)a.ConstructorArguments[0].Value, (string)a.ConstructorArguments[1].Value)).ToList();
+                var deaf = bridge.CustomAttributes.Where(a => a.AttributeType.Name == "DeafAttribute").Select(a => (Its((string)a.ConstructorArguments[0].Value), (string)a.ConstructorArguments[1].Value)).ToList();
                 (string Type, string Methods, string But)[] Lists(string attribute) => bridge.CustomAttributes.Where(a => a.AttributeType.Name == attribute)
-                    .Select(a => a.ConstructorArguments.Select(c => (string)c.Value).ToArray()).Select(a => (a[0], a[1], a.Length > 2 ? a[2] : "")).ToArray();
+                    .Select(a => a.ConstructorArguments.Select(c => (string)c.Value).ToArray()).Select(a => (Its(a[0]), a[1], a.Length > 2 ? a[2] : "")).ToArray();
                 var plain = new HashSet<string>(Lists("PlainAttribute").SelectMany(p => p.Methods.Split(' ').Select(m => p.Type + "::" + m)));
                 var stops = Lists("StopAttribute");
                 wanted.UnionWith(stops.Select(s => s.Type.Split('|')[0]));
@@ -156,7 +161,7 @@ namespace VeloxSL.Weaving
                 else
                 {
                     // "Assembly|Full.Name/Nested", for types nobody else may see.
-                    var parts = ((string)argument).Split('|');
+                    var parts = Its((string)argument).Split('|');
                     target = new Named(parts[1], new AssemblyNameReference(parts[0], new Version()));
                 }
                 foreach (var method in type.Methods)

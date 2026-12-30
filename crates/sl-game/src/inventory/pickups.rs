@@ -450,6 +450,8 @@ pub(crate) struct Pickups {
     pub blacklisted: crate::HashSet<u16>,
     pub(super) scratch: Scratch,
     remainder: f32,
+    /// How long radios on the ground have not been charged for.
+    pub(crate) radio_time: f32,
     /// The versions of the items and the ragdolls when all of them had come to rest and nothing was left to do for them.
     rest: Option<[u64; 3]>,
 }

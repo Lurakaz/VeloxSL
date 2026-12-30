@@ -171,13 +171,14 @@ async fn moving_around_is_noticed() {
 async fn computers_level_up_and_change_cameras_as_plugins_like() {
     let (mut l, spy, a, _) = duel(Role::Scp079, Role::ClassD).await;
     spy.on(|e: &mut Scp079GainingExperience| e.amount *= 3);
-    let gain = |l: &mut Lobby| l.world.experience_command(&mut l.server, a.0, "addexperience", 30);
+    let gain = |l: &mut Lobby| l.world.experience_command(&mut l.server, a.0, "addexperience", 25);
     gain(&mut l);
-    assert_eq!(l.plugin(|| (scp079::experience(a), scp079::level(a))), (90, 1));
-    assert_eq!(spy.took::<Scp079GainedExperience>()[0].amount, 90);
+    assert_eq!(l.plugin(|| (scp079::experience(a), scp079::level(a))), (75, 1));
+    assert_eq!(spy.took::<Scp079GainedExperience>()[0].amount, 75);
     spy.on(|e: &mut Scp079LevelingUp| e.cancel());
     gain(&mut l);
-    assert_eq!(l.plugin(|| (scp079::experience(a), scp079::level(a))), (99, 1));
+    // The second level needs 100, or 80 in 14.2.9.
+    assert_eq!(l.plugin(|| (scp079::experience(a), scp079::level(a))), (crate::by_version(79, 99), 1));
     assert_eq!(spy.took::<Scp079LevelingUp>()[0].tier, 2);
     assert!(spy.took::<Scp079LeveledUp>().is_empty());
     spy.on(|_: &mut Scp079LevelingUp| {});

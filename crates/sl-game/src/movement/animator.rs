@@ -372,7 +372,7 @@ fn library() -> &'static Library {
     }
     static LIBRARY: OnceLock<Library> = OnceLock::new();
     LIBRARY.get_or_init(|| {
-        let mut raw: Raw = serde_json::from_str(include_str!("../../../../data/animators.json")).unwrap();
+        let mut raw: Raw = serde_json::from_str(crate::data!("animators.json")).unwrap();
         let mut bands = Vec::new();
         for controller in &mut raw.controllers {
             controller.index(&mut bands);
@@ -428,7 +428,7 @@ pub(super) fn default_clip(name: &str) -> usize {
 impl Track {
     /// The curve at a fraction of the clip.
     fn sample(&self, at: f32, frames: usize) -> f32 {
-        static CURVES: &[u8] = include_bytes!("../../../../data/animators.bin");
+        static CURVES: &[u8] = crate::data_bytes!("animators.bin");
         let Some(offset) = self.offset else {
             return self.low;
         };
@@ -1378,7 +1378,7 @@ mod tests {
     fn every_model_rests_in_its_idle_pose() {
         // hitboxes.json samples the first idle frame, the Animator the breathing
         // and the additive layers over it.
-        let raw: serde_json::Value = serde_json::from_str(include_str!("../../../../data/hitboxes.json")).unwrap();
+        let raw: serde_json::Value = serde_json::from_str(crate::data!("hitboxes.json")).unwrap();
         for (name, rig) in library().models.iter().filter(|m| !m.1.boxes.is_empty()) {
             let mut animator = Animator::new(rig);
             // ZombieModel.Update weighs its strafe layer.

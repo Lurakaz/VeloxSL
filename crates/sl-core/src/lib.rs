@@ -5,6 +5,9 @@
 //! [`EntityStore`]; message handling goes through [`App`]. Everything runs on one task, like
 //! the Unity main thread.
 
+/// Whether this is built for SCP:SL 14.2.9 instead of 15.0.
+pub const V14: bool = cfg!(feature = "v14");
+
 pub mod connection;
 pub mod disconnect;
 pub mod ema;

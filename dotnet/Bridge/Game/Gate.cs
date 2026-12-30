@@ -17,8 +17,11 @@ using VeloxSL.Bridge.Server;
 
 // What does something about a message.
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|CentralAuth.PlayerAuthenticationManager", "ServerReceiveAuthenticationResponse")]
+#if !V14
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|Dialogs.DialogStateReporting", "OnMessageReceived")]
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|DisplayKit.DisplayKitManager", "OnCanvasConstructed")]
+[assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|PlayerRoles.Voice.LandlinePhones.LandlineCallManager", "ServerReceiveRequestMessage")]
+#endif
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|EncryptedChannelManager", "ServerReceivePackedMessage")]
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|InventorySystem.Disarming.DisarmingHandlers", "ServerProcessDisarmMessage")]
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|InventorySystem.Items.Firearms.Attachments.AttachmentsServerHandler", "ServerReceiveChangeRequest ServerReceivePreference")]
@@ -34,7 +37,6 @@ using VeloxSL.Bridge.Server;
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|PlayerRoles.PlayableScps.Scp049.Zombies.ZombieConfirmationBox", "ServerReceiveMessage")]
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|PlayerRoles.RoleAssign.ScpSpawnPreferences", "OnMessageReceived")]
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|PlayerRoles.Spectating.OverwatchSettingsController", "ProcessMessage")]
-[assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|PlayerRoles.Voice.LandlinePhones.LandlineCallManager", "ServerReceiveRequestMessage")]
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|PlayerRoles.Voice.VoiceChatReceivePrefs", "ProcessMessage")]
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|TeslaGateController", "ServerReceiveMessage")]
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|VoiceChat.Networking.VoiceTransceiver", "ServerReceiveMessage")]
@@ -369,8 +371,10 @@ namespace VeloxSL.Bridge.Game
             real.Add(NetworkMessages.GetId<UserSettings.ServerSpecific.SSSClientResponse>());
             real.Add(NetworkMessages.GetId<UserSettings.ServerSpecific.SSSUserStatusReport>());
             Add<CentralAuth.AuthenticationResponse>(CentralAuth.PlayerAuthenticationManager.ServerReceiveAuthenticationResponse);
+#if !V14
             Add<Dialogs.DialogStateMessage>(Dialogs.DialogStateReporting.OnMessageReceived);
             Add<DisplayKit.Messages.CanvasConstructedMessage>(DisplayKit.DisplayKitManager.OnCanvasConstructed, false);
+#endif
             Add<EncryptedChannelManager.EncryptedMessageOutside>(EncryptedChannelManager.ServerReceivePackedMessage);
             Add<InventorySystem.Disarming.DisarmMessage>(InventorySystem.Disarming.DisarmingHandlers.ServerProcessDisarmMessage);
             Add<AutosyncMessage>((conn, message) => AutosyncMessageHandler.ServerHandleAutosyncCmd(conn, message), true,
@@ -396,7 +400,9 @@ namespace VeloxSL.Bridge.Game
             Add<PlayerRoles.Spectating.OverwatchSettingsController.OverwatchSettingsInfoMessage>(PlayerRoles.Spectating.OverwatchSettingsController.ProcessMessage);
             Add<PlayerRoles.Spectating.SpectatorNetworking.SpectatedNetIdSyncMessage>((conn, message) => Stop());
             Add<SubroutineMessage>((conn, message) => message.ServerApplyTrigger(conn), true, new MethodBase[] { Of(typeof(SubroutineMessage), nameof(SubroutineMessage.ServerApplyTrigger)), Of(typeof(SubroutineMessage), nameof(SubroutineMessage.Apply)) }, () => subroutines, Goes);
+#if !V14
             Add<PlayerRoles.Voice.LandlinePhones.LandlineCallManager.SelfReportMessage>(PlayerRoles.Voice.LandlinePhones.LandlineCallManager.ServerReceiveRequestMessage);
+#endif
             Add<PlayerRoles.Voice.VoiceChatReceivePrefs.GroupMuteFlagsMessage>(PlayerRoles.Voice.VoiceChatReceivePrefs.ProcessMessage);
             Add<TeslaHitMsg>(TeslaGateController.ServerReceiveMessage);
             Add<VoiceChat.Networking.VoiceMessage>(VoiceChat.Networking.VoiceTransceiver.ServerReceiveMessage);
@@ -410,7 +416,11 @@ namespace VeloxSL.Bridge.Game
         /// <summary>Lets plugins register theirs. The game asks for it whenever it registers its own.</summary>
         public static void Plugins()
         {
+#if !V14
             if (Utils.Networking.NetworkUtils.RegisterHandlers != null) Handlers.ToPlugins(Utils.Networking.NetworkUtils.RegisterHandlers);
+#else
+            if (CustomNetworkManager.OnClientReady != null) Handlers.ToPlugins(CustomNetworkManager.OnClientReady);
+#endif
         }
         /// <summary>These the game registers in each round again, because they belong to objects of the scene. A plugin has to take its place in front of them again, too.</summary>
         public static void Again()

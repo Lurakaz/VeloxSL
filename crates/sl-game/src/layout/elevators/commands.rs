@@ -9,7 +9,9 @@ use rapier3d::prelude::Vector;
 use sl_core::Server;
 use std::fmt::Write;
 
-const GROUPS: [&str; 20] = [
+/// ElevatorGroup. 14.2.9 has the first eleven.
+const GROUPS: &[&str] = if crate::V14 { ALL_GROUPS.split_at(11).0 } else { &ALL_GROUPS };
+const ALL_GROUPS: [&str; 20] = [
     "GateA01",
     "GateB",
     "LczA01",

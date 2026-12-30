@@ -87,9 +87,13 @@ namespace VeloxSL.Bridge.Engine
             // The first of several at the same time counts.
             foreach (var key in value) Put(keys, key);
         }
-        [Replace] static Keyframe[] GetKeysArray(AnimationCurve self) => Curves.Of(self).Keys.ToArray();
-        [Replace] static void GetKeysWithSpan(AnimationCurve self, Span<Keyframe> keys) { var all = Curves.Of(self).Keys; for (var i = 0; i < all.Count && i < keys.Length; i++) keys[i] = all[i]; }
-        [Replace] static void SetKeys(AnimationCurve self, ReadOnlySpan<Keyframe> keys) => set_keys(self, keys.ToArray());
+        [Replace, Newer] static Keyframe[] GetKeysArray(AnimationCurve self) => Curves.Of(self).Keys.ToArray();
+        [Replace, Newer] static void GetKeysWithSpan(AnimationCurve self, Span<Keyframe> keys) { var all = Curves.Of(self).Keys; for (var i = 0; i < all.Count && i < keys.Length; i++) keys[i] = all[i]; }
+        [Replace, Newer] static void SetKeys(AnimationCurve self, ReadOnlySpan<Keyframe> keys) => set_keys(self, keys.ToArray());
+#if V14
+        [Replace] static Keyframe[] GetKeys(AnimationCurve self) => Curves.Of(self).Keys.ToArray();
+        [Replace] static void SetKeys(AnimationCurve self, Keyframe[] keys) => set_keys(self, keys);
+#endif
         [Replace] static void ClearKeys(AnimationCurve self) => Curves.Of(self).Keys.Clear();
         [Replace] static void RemoveKey(AnimationCurve self, int index) => Curves.Of(self).Keys.RemoveAt(index);
         [Replace] static int MoveKey(AnimationCurve self, int index, Keyframe key) { var keys = Curves.Of(self).Keys; keys.RemoveAt(index); return Put(keys, key); }
@@ -215,12 +219,12 @@ namespace VeloxSL.Bridge.Engine
             Array.Sort(keys, (a, b) => a.time.CompareTo(b.time));
             Gradients.Of(self).Alphas = keys;
         }
-        [Replace] static int get_colorKeyCount(Gradient self) => Gradients.Of(self).Colors.Length;
-        [Replace] static int get_alphaKeyCount(Gradient self) => Gradients.Of(self).Alphas.Length;
-        [Replace] static void SetColorKeys(Gradient self, ReadOnlySpan<GradientColorKey> keys) => set_colorKeys(self, keys.ToArray());
-        [Replace] static void SetAlphaKeys(Gradient self, ReadOnlySpan<GradientAlphaKey> keys) => set_alphaKeys(self, keys.ToArray());
+        [Replace, Newer] static int get_colorKeyCount(Gradient self) => Gradients.Of(self).Colors.Length;
+        [Replace, Newer] static int get_alphaKeyCount(Gradient self) => Gradients.Of(self).Alphas.Length;
+        [Replace, Newer] static void SetColorKeys(Gradient self, ReadOnlySpan<GradientColorKey> keys) => set_colorKeys(self, keys.ToArray());
+        [Replace, Newer] static void SetAlphaKeys(Gradient self, ReadOnlySpan<GradientAlphaKey> keys) => set_alphaKeys(self, keys.ToArray());
         [Replace] static void SetKeys(Gradient self, GradientColorKey[] colorKeys, GradientAlphaKey[] alphaKeys) { set_colorKeys(self, colorKeys); set_alphaKeys(self, alphaKeys); }
-        [Replace] static void SetKeys(Gradient self, ReadOnlySpan<GradientColorKey> colorKeys, ReadOnlySpan<GradientAlphaKey> alphaKeys) => SetKeys(self, colorKeys.ToArray(), alphaKeys.ToArray());
+        [Replace, Newer] static void SetKeys(Gradient self, ReadOnlySpan<GradientColorKey> colorKeys, ReadOnlySpan<GradientAlphaKey> alphaKeys) => SetKeys(self, colorKeys.ToArray(), alphaKeys.ToArray());
         [Replace] static GradientMode get_mode(Gradient self) => Gradients.Of(self).Mode;
         [Replace] static void set_mode(Gradient self, GradientMode value) => Gradients.Of(self).Mode = value;
         [Replace] static ColorSpace get_colorSpace(Gradient self) => Gradients.Of(self).Space;

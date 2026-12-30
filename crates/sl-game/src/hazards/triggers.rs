@@ -376,7 +376,8 @@ mod tests {
                 }
             }
         }
-        assert!(kills > 150, "{kills}");
+        // Five of six rooms with a pit came with 15.0.
+        assert!(kills > crate::by_version(40, 150), "{kills}");
         assert!(failures.is_empty(), "{} alive:\n{}", failures.len(), failures.join("\n"));
     }
 
@@ -397,6 +398,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn wire_and_metal_gates_react_to_their_visitors() {
         let (mut l, a) = lobby(Role::ClassD).await;
         assert_eq!((l.world.hazards.triggers.wires.len(), l.world.hazards.triggers.gates.len()), (1, 2));

@@ -30,7 +30,8 @@ Starts sl-server on PORT (asks if omitted) and attaches to its console.
 Run it from the SCP: Secret Laboratory Dedicated Server folder.
 
 Options:
-  --server <PATH>   sl-server executable (default: next to overseer)
+  --server <PATH>   the server to start (default: the one next to overseer that is
+                    for the game in this folder, sl-server or sl-server-14.2.9)
   --logs <DIR>      log folder (default: OverseerLogs)
   --no-restart      don't restart the server when it crashes
   -h, --help        show this help
@@ -70,7 +71,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    log.status(&format!("Overseer for rust-sl. Log: {}", log.path.display()));
+    log.status(&format!("Overseer for VeloxSL. Log: {}", log.path.display()));
     let input = spawn_input();
     loop {
         match run_session(&options, &log, &input) {
@@ -132,10 +133,19 @@ fn ask_port() -> Result<u16, String> {
     line.parse().map_err(|_| format!("Invalid port: {line}"))
 }
 
-/// `sl-server` next to this executable.
+/// The server next to this executable that is for the version of the game in the same folder, or in the one it was started in.
 fn default_server() -> PathBuf {
-    let name = if cfg!(windows) { "sl-server.exe" } else { "sl-server" };
-    std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(name))).unwrap_or_else(|| PathBuf::from(name))
+    let own = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_owned)).unwrap_or_default();
+    let started = std::env::current_dir().unwrap_or_default();
+    own.join(server_for([&own, &started]))
+}
+
+/// The name of the server for the first of the folders that is one of a dedicated server.
+fn server_for(folders: [&Path; 2]) -> String {
+    let managed = folders.iter().map(|f| f.join("SCPSL_Data").join("Managed")).find(|m| m.join("LabApi.dll").is_file());
+    // The game's own code moved to a library of this name with 15.0.
+    let older = managed.is_some_and(|m| !m.join("Northwood.SCPSL.dll").is_file());
+    format!("sl-server{}{}", if older { "-14.2.9" } else { "" }, std::env::consts::EXE_SUFFIX)
 }
 
 enum Next {
@@ -444,5 +454,26 @@ mod tests {
         assert!(parse_args(args(&["--help"])).unwrap().is_none());
         assert!(parse_args(args(&["port"])).is_err());
         assert!(parse_args(args(&["7777", "--bogus"])).is_err());
+    }
+
+    #[test]
+    fn starts_the_server_for_the_game_in_the_folder() {
+        let place = std::env::temp_dir().join(format!("overseer-test-{}", std::process::id()));
+        let [new, old, empty] = ["new", "old", "empty"].map(|name| place.join(name));
+        for (folder, files) in [(&new, &["LabApi.dll", "Assembly-CSharp.dll", "Northwood.SCPSL.dll"][..]), (&old, &["LabApi.dll", "Assembly-CSharp.dll"])] {
+            let managed = folder.join("SCPSL_Data").join("Managed");
+            fs::create_dir_all(&managed).unwrap();
+            for file in files {
+                fs::write(managed.join(file), "").unwrap();
+            }
+        }
+        let suffix = std::env::consts::EXE_SUFFIX;
+        let [latest, older] = ["sl-server", "sl-server-14.2.9"].map(|name| format!("{name}{suffix}"));
+        assert_eq!(server_for([&new, &empty]), latest);
+        assert_eq!(server_for([&old, &empty]), older);
+        // Started from the folder of the game, but lying somewhere else.
+        assert_eq!(server_for([&empty, &old]), older);
+        assert_eq!(server_for([&empty, &empty]), latest);
+        fs::remove_dir_all(&place).unwrap();
     }
 }

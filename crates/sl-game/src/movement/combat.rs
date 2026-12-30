@@ -1,6 +1,6 @@
 //! Shared server camera, VisionInformation, movement history and hit feedback.
 use super::{Motor, SpawnPoint, World};
-use crate::{join::FIXED_STEP, layout::Layout, state::AspectRatioSync};
+use crate::{join::FIXED_STEP, layout::Layout, state::AspectRatioSync, V14};
 use rapier3d::prelude::Vector;
 use sl_core::{Server, RELIABLE};
 use sl_mirror::{message_id, NetworkReader, NetworkWriter};
@@ -485,6 +485,11 @@ impl World {
         }
     }
 }
+
+/// AttackResult.MissedPlayer, for somebody who was hit and not hurt. 14.2.9 does not tell.
+pub(crate) const MISSED: u8 = if V14 { 0 } else { 8 };
+/// How often ScpAttackAbilityBase sends the result of an attack.
+pub(crate) const ATTACK_RPCS: usize = if V14 { 2 } else { 1 };
 
 pub(crate) struct Melee {
     pub(crate) camera: Vector<f32>,

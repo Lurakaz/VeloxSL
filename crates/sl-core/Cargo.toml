@@ -16,3 +16,5 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [features]
 test-support = ["sl-mirror/test-support"]
+# For SCP:SL 14.2.9 instead of 15.0.
+v14 = []

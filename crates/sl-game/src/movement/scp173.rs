@@ -197,6 +197,7 @@ impl World {
                 w.write_bool(st.breakneck.is_some());
                 if st.breakneck.is_none() {
                     st.breakneck_cd.write(w);
+                } else if crate::V14 {
                 } else if st.auto_disable > 0. {
                     let ms = ((st.auto_disable - st.elapsed(s.now)) * 1000.).clamp(0., 65535.);
                     w.write_u16(ms.round_ties_even() as u16);
@@ -355,7 +356,9 @@ impl World {
                 }
             } else if st.observed() {
                 st.auto_disable = st.elapsed(now) + STARE_LIMIT;
-                self.sync_173(srv, id, BREAKNECK, Recipients::Ready);
+                if !crate::V14 {
+                    self.sync_173(srv, id, BREAKNECK, Recipients::Ready);
+                }
             }
         }
         // Scp173MovementModule.UpdateMovement with ServerSpeed.

@@ -47,6 +47,7 @@ namespace VeloxSL.Bridge.Game
             ["MapGeneration.Distributors.SpawnableStructure"] = "Start OnDestroy",
             ["MapGeneration.Distributors.Scp079Generator"] = "Start OnDestroy",
             ["MapGeneration.Spawnables.BreakableGlass"] = "Start OnDestroy",
+            ["BreakableWindow"] = "Start OnDestroy",
             ["PocketDimensionTeleport"] = "Awake Start OnDestroy",
             ["InventorySystem.Items.Firearms.Attachments.WorkstationController"] = "Start OnDestroy",
             ["MapGeneration.RoomConnectors.SpawnableRoomConnector"] = "Start OnDestroy",
@@ -87,9 +88,15 @@ namespace VeloxSL.Bridge.Game
         {
             "Northwood.SCPSL", "Mirror", "Mirror.Components", "Assembly-CSharp", "Assembly-CSharp-firstpass", "StandardAssets", "Pooling", "CommandSystem.Core", "NorthwoodLib", "LiteNetLib4Mirror",
             "Facepunch.Steamworks.Win64", "UnityEngine.UI", "Unity.TextMeshPro", "Unity.RenderPipelines.Core.Runtime", "Unity.RenderPipelines.HighDefinition.Runtime", "Caress", "Northwood.Snake", "JigglePhysics",
+            "Snake", "CustomPasses", "Unity.ProBuilder", "Unity.VisualEffectGraph.Runtime", "Unity.RenderPipelines.GPUDriven.Runtime",
         };
         public static bool IsGames(string assembly) => games.Contains(assembly);
+#if V14
+        // There they are in a library of the game.
+        public static bool IsGames(Type type) => games.Contains(type.Assembly.GetName().Name) && type.Namespace != nameof(MEC);
+#else
         public static bool IsGames(Type type) => games.Contains(type.Assembly.GetName().Name);
+#endif
 
         /// <summary>Whether a method of the game runs here when the engine would call it.</summary>
         public static bool Runs(MethodInfo method) => table.TryGetValue(method.DeclaringType.FullName, out var names) && Array.IndexOf(names.Split(' '), method.Name) >= 0;

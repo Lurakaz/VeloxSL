@@ -13,7 +13,7 @@ use sl_plugin::api::{self, Pickup, Player, Toy};
 pub const SESSION: &str = "InventorySystem.Searching.SearchSession";
 pub const INVALIDATION: &str = "InventorySystem.Searching.SearchInvalidation";
 /// SearchCoordinator component index on the player prefab.
-const COORDINATOR: usize = 20;
+const COORDINATOR: usize = 20 + crate::player::LATER;
 /// SearchCoordinator._serverRayDistanceThreshold.
 const RAY_THRESHOLD: f32 = 1.2;
 /// SearchCoordinator._serverDelayThreshold.

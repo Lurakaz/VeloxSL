@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# For SCP:SL 14.2.9 instead of 15.0.
+v14 = ["sl-auth/v14", "sl-config/v14", "sl-core/v14"]
+
 [dependencies]
 sl-mirror = { path = "../sl-mirror" }
 sl-core = { path = "../sl-core" }

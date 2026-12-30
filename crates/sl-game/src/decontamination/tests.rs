@@ -19,6 +19,7 @@ async fn facility(count: usize) -> Lobby {
 }
 
 #[tokio::test]
+#[cfg_attr(feature = "v14", ignore = "14.2.9 has tests of its own below")]
 async fn phases_use_strict_thresholds_and_announce_even_the_silent_step() {
     let mut l = facility(1).await;
     let player = l.players[0];
@@ -49,6 +50,7 @@ async fn phases_use_strict_thresholds_and_announce_even_the_silent_step() {
 }
 
 #[tokio::test]
+#[cfg_attr(feature = "v14", ignore = "14.2.9 has tests of its own below")]
 async fn subtitle_scope_includes_spectators_and_final_is_global() {
     let mut l = facility(3).await;
     let [inside, outside, spec] = [l.players[0], l.players[1], l.players[2]];
@@ -72,6 +74,7 @@ async fn subtitle_scope_includes_spectators_and_final_is_global() {
 }
 
 #[tokio::test]
+#[cfg_attr(feature = "v14", ignore = "14.2.9 has tests of its own below")]
 async fn gas_ticks_scale_reset_on_exit_and_warhead_disables_it() {
     let mut l = facility(1).await;
     let id = l.players[0];
@@ -111,6 +114,7 @@ async fn gas_ticks_scale_reset_on_exit_and_warhead_disables_it() {
 }
 
 #[tokio::test]
+#[cfg_attr(feature = "v14", ignore = "14.2.9 has tests of its own below")]
 async fn commands_pause_resume_and_send_actual_seconds() {
     let mut l = facility(1).await;
     let id = l.players[0];
@@ -146,4 +150,120 @@ async fn a_forced_decontamination_is_logged_too() {
     assert_eq!(l.world.decon_status(), ACTIVE);
     let logs = l.world.take_server_logs();
     assert!(logs.iter().any(|o| format!("{o:?}").contains("Decontamination started.")));
+}
+
+/// 14.2.9: the clock shows the time since the round started, plus what plugins add.
+#[cfg(feature = "v14")]
+mod older {
+    use super::*;
+    const SUBTITLE: &str = "Subtitles.SubtitleMessage";
+
+    fn at(l: &mut Lobby, seconds: f32) {
+        l.world.decon.older.start = l.server.local_time() - f64::from(seconds);
+        l.world.update_decon(&mut l.server, 0.02);
+    }
+    fn heard(l: &mut Lobby, id: u32) -> Vec<Vec<u8>> {
+        l.outgoing(id, SUBTITLE).into_iter().map(|m| m[2..].to_vec()).collect()
+    }
+    fn state(l: &Lobby) -> (f64, u8, f32) {
+        let (n, c) = l.world.decon_id.unwrap();
+        let d = l.world.get::<Decontamination>(n, c).unwrap();
+        (d.start, d.status, d.offset)
+    }
+
+    #[tokio::test]
+    async fn the_clock_starts_with_the_round_and_announces_after_ten_seconds() {
+        let mut l = facility(2).await;
+        let [inside, outside] = l.players[..] else { unreachable!() };
+        l.set_role(inside, Role::ClassD);
+        l.set_role(outside, Role::Scientist);
+        l.server.identity_mut(inside).unwrap().position = l.world.layout.spawn(Role::ClassD).unwrap().0;
+        l.server.identity_mut(outside).unwrap().position = [0., 300., 0.];
+        assert_eq!(state(&l), (0., 0, 0.));
+        l.world.update_decon(&mut l.server, 0.02);
+        assert_eq!(state(&l), (l.server.local_time(), 0, 0.));
+        l.drain();
+        // _justJoinedCooldown
+        at(&mut l, 43.);
+        assert_eq!(l.world.decon.phase, 1);
+        assert!(heard(&mut l, inside).is_empty());
+        l.world.decon.older.joined = 10.;
+        at(&mut l, 239.);
+        assert!(heard(&mut l, inside).is_empty());
+        at(&mut l, 241.);
+        let expected = |kind, arg| subtitle(kind, arg).as_slice()[2..].to_vec();
+        assert_eq!((heard(&mut l, inside), heard(&mut l, outside)), (vec![expected(20, Some("10"))], vec![]));
+        // One phase in every frame.
+        for phase in 3..=6 {
+            at(&mut l, 676.);
+            assert_eq!(l.world.decon.phase, phase);
+        }
+        assert!(l.world.doors.list.iter().any(|d| d.vars.locks & 0x20 != 0));
+        assert!(!l.world.decontaminating());
+        l.drain();
+        at(&mut l, 706.);
+        assert_eq!((heard(&mut l, inside), heard(&mut l, outside)), (vec![expected(23, None)], vec![expected(23, None)]));
+        assert_eq!(state(&l).1, ACTIVE);
+        assert!(l.world.decontaminating() && l.world.doors.list.iter().any(|d| d.vars.locks & LOCK != 0));
+        // Its clients know neither message.
+        assert!(l.outgoing(inside, ANNOUNCEMENT).is_empty() && l.outgoing(inside, ELAPSED).is_empty());
+        // IsDecontaminating stays, also when somebody stops it.
+        l.world.disable_decon(&mut l.server);
+        assert!(l.world.decontaminating() && l.world.doors.list.iter().all(|d| d.vars.locks & LOCK == 0));
+    }
+
+    #[tokio::test]
+    async fn plugins_move_the_clock_and_nobody_hears_what_was_skipped() {
+        let mut l = facility(1).await;
+        let id = l.players[0];
+        l.set_role(id, Role::ClassD);
+        l.server.identity_mut(id).unwrap().position = l.world.layout.spawn(Role::ClassD).unwrap().0;
+        l.world.update_decon(&mut l.server, 0.02);
+        l.world.decon.older.joined = 10.;
+        l.world.offset_decon(300.);
+        assert_eq!((state(&l).2, l.world.decon_offset()), (300., 300.));
+        l.drain();
+        for phase in 1..=2 {
+            l.world.update_decon(&mut l.server, 0.02);
+            assert_eq!(l.world.decon.phase, phase);
+        }
+        assert!((l.world.decon_elapsed() - 300.).abs() < 1. && heard(&mut l, id).is_empty());
+        l.world.offset_decon(f32::NAN);
+        assert_eq!(l.world.decon_offset(), 300.);
+        // It stands still while the decontamination is off.
+        assert!(l.world.decon_command(&mut l.server, &["off"]).0);
+        l.world.decon.older.joined = 10.;
+        at(&mut l, 600.);
+        assert_eq!(l.world.decon.phase, 2);
+        assert!(l.world.decon_command(&mut l.server, &["on"]).0);
+        at(&mut l, 600.);
+        assert_eq!(l.world.decon.phase, 3);
+    }
+
+    #[tokio::test]
+    async fn the_gas_looks_for_people_once_a_second() {
+        let mut l = facility(1).await;
+        let id = l.players[0];
+        l.set_role(id, Role::ClassD);
+        let zone = l.world.layout.spawn(Role::ClassD).unwrap().0;
+        let (w, srv) = (&mut l.world, &mut l.server);
+        srv.identity_mut(id).unwrap().position = zone;
+        let effect = |w: &World| w.get::<PlayerEffectsController>(id, 2).unwrap().values[DECONTAMINATING];
+        w.override_decon(srv, ACTIVE);
+        w.update_decon(srv, 0.9);
+        assert_eq!(effect(w), 0);
+        w.update_decon(srv, 0.2);
+        assert_eq!(effect(w), 1);
+        for (dt, hp) in [(0.5, 100.), (0.5, 90.), (1., 75.)] {
+            w.update_decon(srv, dt);
+            assert_eq!(w.stats(id).unwrap().cur(StatId::Health), hp);
+        }
+        srv.identity_mut(id).unwrap().position = [0., 300., 0.];
+        w.update_decon(srv, 1.1);
+        assert_eq!(effect(w), 0);
+        w.warhead_command(srv, "DETONATION_INSTANT");
+        srv.begin_frame();
+        w.update_warhead(srv);
+        assert_eq!(w.decon_status(), DISABLED);
+    }
 }

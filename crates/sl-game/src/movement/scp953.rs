@@ -1877,6 +1877,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn spawns_disguised_and_changes_form_for_essence() {
         let (mut l, a, b) = hunt(&[Role::Scp953, Role::ClassD]).await;
         assert!(l.world.fox_disguised(a));
@@ -1908,6 +1909,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn reveals_drop_items_and_empty_essence_restores_a_disguise() {
         let (mut l, a, _) = hunt(&[Role::Scp953, Role::ClassD, Role::Scp049]).await;
         l.world.server_add_item(&mut l.server, a, ItemType::Medkit);
@@ -1932,6 +1934,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn hunting_hexes_and_slashes_feed_essence() {
         let (mut l, a, b) = hunt(&[Role::Scp953, Role::ClassD]).await;
         reveal(&mut l, a);
@@ -1962,6 +1965,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn a_wall_pushes_the_fox_model_backwards() {
         let (mut l, a, _) = hunt(&[Role::Scp953, Role::ClassD]).await;
         reveal(&mut l, a);
@@ -1987,6 +1991,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn bewitch_reveals_and_marks_nearby_enemies() {
         let (mut l, a, b) = hunt(&[Role::Scp953, Role::ClassD]).await;
         command(&mut l, a, BEWITCH, vec![1]);
@@ -2006,6 +2011,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn charged_pounce_survives_release_before_motor_tick() {
         let (mut l, a, _) = hunt(&[Role::Scp953, Role::ClassD]).await;
         reveal(&mut l, a);
@@ -2022,6 +2028,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn pounces_damage_or_grapple_hexed_humans() {
         let (mut l, a, b) = hunt(&[Role::Scp953, Role::ClassD]).await;
         reveal(&mut l, a);
@@ -2076,6 +2083,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn a_grappled_body_follows_the_fox_until_its_fate() {
         for (fate, left) in [(fate::ABANDONED, true), (fate::DISGUISED, false)] {
             let (mut l, a, b) = hunt(&[Role::Scp953, Role::ClassD]).await;
@@ -2122,6 +2130,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn a_living_victim_takes_the_grappled_pose() {
         let (mut l, a, b) = hunt(&[Role::Scp953, Role::ClassD]).await;
         reveal(&mut l, a);
@@ -2148,6 +2157,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn grappled_victims_die_with_the_fox() {
         let (mut l, a, b) = hunt(&[Role::Scp953, Role::ClassD]).await;
         l.world.start_grapple(&mut l.server, a, b);
@@ -2158,6 +2168,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn waves_unlock_military_disguises() {
         let (mut l, a, b) = hunt(&[Role::Scp953, Role::NtfSergeant]).await;
         tick(&mut l, a, 0.);
@@ -2180,6 +2191,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn commands_change_the_decision_time() {
         let (mut l, a, _) = hunt(&[Role::Scp953, Role::ClassD]).await;
         let w = &mut l.world;

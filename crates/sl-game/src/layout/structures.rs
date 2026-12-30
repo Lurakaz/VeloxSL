@@ -185,12 +185,14 @@ mod tests {
     #[test]
     fn guarantee_order_and_generator_positions() {
         let settings = &tables().distributor;
-        assert_eq!(settings.templates.len(), 25);
+        assert_eq!(settings.templates.len(), crate::by_version(19, 25));
         let layout = Layout::generate(1);
         for seed in 1..=16 {
             let mut rng = UnityRandom::seed(seed);
             let queue = settings.queue(&mut rng);
-            assert_eq!(&queue[..12], &[0, 1, 2, 3, 4, 5, 6, 6, 6, 7, 7, 7]);
+            if !crate::V14 {
+                assert_eq!(&queue[..12], &[0, 1, 2, 3, 4, 5, 6, 6, 6, 7, 7, 7]);
+            }
             let placements = settings.place(&layout, &mut rng);
             let generators: Vec<_> = placements
                 .iter()

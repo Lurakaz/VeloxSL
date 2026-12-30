@@ -174,6 +174,7 @@ fn distribute(rooms: &[Placed], seed: i32, unity: &mut UnityRandom<impl crate::u
 }
 
 #[test]
+#[cfg_attr(feature = "v14", ignore = "numbers of the map of 15.0")]
 fn seed_27_advanced_fallback_uses_unity_stream() {
     let layout = super::Layout::generate(27);
     let ids = |state| {

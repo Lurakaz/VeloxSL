@@ -116,7 +116,7 @@ fn data() -> &'static Data {
     }
     static DATA: OnceLock<Data> = OnceLock::new();
     DATA.get_or_init(|| {
-        let raw: Raw = serde_json::from_str(include_str!("../../../../data/rigs.json")).unwrap();
+        let raw: Raw = serde_json::from_str(crate::data!("rigs.json")).unwrap();
         let index = |i: i32| usize::try_from(i).ok();
         let motion = |v: Vec<f32>| Motion {
             offset: Vector3::new(v[0], v[1], v[2]),
@@ -527,7 +527,9 @@ mod tests {
                 }
                 let exact = animator.exact(&Pose::identity());
                 // The Gate A leaf of EZ stops 0.15 short of its configured range.
-                assert!((exact - f32::from(u8::from(open))).abs() < 0.16, "{instance} {open} {exact}");
+                // The gate of SCP-173 in 14.2.9 is smaller than its range takes it for, and never counts as open.
+                let slack = crate::by_version(0.42, 0.16);
+                assert!((exact - f32::from(u8::from(open))).abs() < slack, "{instance} {open} {exact}");
                 assert!(!animator.tick(0.02));
             }
         }

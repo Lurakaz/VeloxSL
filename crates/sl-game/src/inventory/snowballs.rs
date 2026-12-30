@@ -253,7 +253,7 @@ impl World {
         }
         self.enable_effect_for(id, SNOWED, 1, SNOWED_DURATION);
         let team = owner.hub.and_then(|hub| self.current_role(hub)).map(|r| r.role.team());
-        if owner.is_set && team == Some(Team::Scps) {
+        if !crate::V14 && owner.is_set && team == Some(Team::Scps) {
             return;
         }
         let attacker = owner.hub;
@@ -404,12 +404,12 @@ mod tests {
         throw(&mut l, a, b, ItemType::Snowball, 0.75, 701);
         tick(&mut l, 0.3);
         assert_eq!(full - health(&l, b), DAMAGE * 5.);
-        // SCPs only cover their target in snow.
+        // SCPs only cover their target in snow. Those of 14.2.9 hurt it as well.
         let (mut l, a, b) = duel([Role::Scp0492, Role::NtfPrivate]).await;
         let full = health(&l, b);
         throw(&mut l, a, b, ItemType::Snowball, 0., 700);
         tick(&mut l, 0.3);
-        assert_eq!((health(&l, b), l.world.effect(b, SNOWED)), (full, 1));
+        assert_eq!((health(&l, b), l.world.effect(b, SNOWED)), (full - crate::by_version(DAMAGE, 0.), 1));
         // Snowballs follow the friendly fire setting, coal hits everyone.
         let (mut l, a, b) = duel([Role::ClassD, Role::ClassD]).await;
         let ball = throw(&mut l, a, b, ItemType::Snowball, 0., 700);

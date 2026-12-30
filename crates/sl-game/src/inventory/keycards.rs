@@ -88,7 +88,7 @@ pub(super) fn prepare() {
 fn assets() -> &'static Assets {
     static DATA: OnceLock<Assets> = OnceLock::new();
     DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../../data/keycards.json")).unwrap()
+        serde_json::from_str(crate::data!("keycards.json")).unwrap()
     })
 }
 

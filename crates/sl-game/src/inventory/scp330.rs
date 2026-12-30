@@ -843,12 +843,12 @@ mod tests {
         let bag = l.world.try_get_bag(a).unwrap();
         let mut payload = 1i32.to_le_bytes().to_vec();
         payload.extend(bag.to_le_bytes());
-        l.command(a, 19, "System.Void InventorySystem.Inventory::CmdConfirmAcquisition(System.UInt16[])", &payload);
+        l.command(a, crate::inventory::INVENTORY, "System.Void InventorySystem.Inventory::CmdConfirmAcquisition(System.UInt16[])", &payload);
         bag
     }
     fn select(l: &mut Lobby, a: u32, bag: u16, raw: i8) {
         let mut payload = bag.to_le_bytes().to_vec();
-        l.command(a, 19, "System.Void InventorySystem.Inventory::CmdSelectItem(System.UInt16)", &payload);
+        l.command(a, crate::inventory::INVENTORY, "System.Void InventorySystem.Inventory::CmdSelectItem(System.UInt16)", &payload);
         assert_eq!(l.world.held_serial(a), bag);
         payload.push(raw as u8);
         l.receive(a, SELECT, &payload);
@@ -927,10 +927,12 @@ mod tests {
     async fn third_candy_from_the_bowl_severs_hands() {
         let (mut l, a) = lobby().await;
         l.world.register_scp330_bowl(9999, 0, [0.; 3]);
-        l.world.server_set_effect(a, 57, 1); // Grappled
-        l.world.interact_scp330(&mut l.server, a, 0);
-        assert!(l.world.try_get_bag(a).is_none());
-        l.world.server_set_effect(a, 57, 0);
+        if !crate::V14 {
+            l.world.server_set_effect(a, 57, 1); // Grappled
+            l.world.interact_scp330(&mut l.server, a, 0);
+            assert!(l.world.try_get_bag(a).is_none());
+            l.world.server_set_effect(a, 57, 0);
+        }
         for take in 0..3 {
             l.world.inventory.usables.time += 1.;
             l.world.interact_scp330(&mut l.server, a, 0);

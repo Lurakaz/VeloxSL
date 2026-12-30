@@ -1,5 +1,6 @@
 //! FpcVisibilityController flags and the separate GetVisibleRole decision.
 use super::{Motor, Role, Scp096State, World};
+use crate::V14;
 use crate::layout;
 
 pub(crate) fn flamingo(r: Role) -> bool {
@@ -37,7 +38,16 @@ impl World {
 
 /// How far one sees, squared: usually, and as far as the height allows on the surface.
 pub(super) const NORMAL: f32 = 1300.;
-pub(super) const SURFACE: f32 = 10000.;
+pub(super) const SURFACE: f32 = if V14 { 4900. } else { 10000. };
+/// Whether somebody is near enough to be seen. The height does not matter in 14.2.9.
+#[inline(always)]
+pub(super) fn near(distance: f32, height: f32, surface: bool, normal: f32, far: f32) -> bool {
+    if V14 {
+        distance <= if surface { far } else { normal }
+    } else {
+        (distance < normal) | (surface & (distance < far) & (height < normal))
+    }
+}
 /// From how far on the role of an invisible human is not told.
 pub(super) const HIDE_FROM_SCP: f32 = 110.;
 pub(super) const HIDE_FROM_HUMAN: f32 = 50.;
@@ -111,8 +121,7 @@ impl Query {
             } else {
                 NORMAL.max(audio)
             };
-            let in_range = self.distance < normal
-                || (self.surface && self.distance < SURFACE.max(audio) && self.height < normal);
+            let in_range = near(self.distance, self.height, self.surface, normal, SURFACE.max(audio));
             if target.modifiers.invisible || (!links.outline && !in_range) {
                 return false;
             }
@@ -152,8 +161,7 @@ impl Query {
             && self.viewer != Role::Spectator
             && !super::scp(self.target)
             && !links.global_voice
-            && !links.radio
-            && !links.landline
+            && (V14 || !links.radio && !links.landline)
             && distance > range * range
     }
 }
@@ -179,11 +187,11 @@ fn observer_controllers_and_role_exceptions() {
     assert!(!q.visible(Some(&human), 1., &human, links, &mut seen));
     assert!(q.hide_role(false, links));
     links.radio = true;
-    assert!(!q.hide_role(false, links));
+    assert_eq!(q.hide_role(false, links), V14);
     q.surface = true;
     assert!(q.visible(Some(&human), 1., &human, links, &mut seen));
     q.height = 1600.;
-    assert!(!q.visible(Some(&human), 1., &human, links, &mut seen));
+    assert_eq!(q.visible(Some(&human), 1., &human, links, &mut seen), V14);
     q.viewer = Scp0492;
     q.target = Scp049;
     assert!(q.visible(Some(&motor(Scp0492)), 1., &motor(Scp049), links, &mut seen));

@@ -4,11 +4,12 @@
 //! game update, then `late_update` (`NetworkLateUpdate`: broadcast + flush at `sendInterval`).
 use crate::connection::{Connection, PING_INTERVAL};
 use crate::identity::{Identity, Visibility};
-use crate::{ConnId, IdMap, CHANNELS, RELIABLE, UNRELIABLE};
+use crate::disconnect::{FAREWELL, FAREWELL_TIME, GOODBYE};
+use crate::{ConnId, IdMap, CHANNELS, RELIABLE, UNRELIABLE, V14};
 use sl_mirror::batching::max_message_overhead;
 use sl_mirror::compression::{compress_var_uint, decompress_var_uint};
 use sl_mirror::messages::*;
-use sl_mirror::{NetworkMessage, NetworkReader, NetworkWriter};
+use sl_mirror::{rpc::function_hash, NetworkMessage, NetworkReader, NetworkWriter};
 use sl_netlib::{DeliveryMethod, NetHandle, PeerId};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -271,6 +272,12 @@ impl Server {
         #[cfg(feature = "test-support")]
         if let Some(time) = self.virtual_time {
             self.now = time;
+        }
+        if V14 {
+            let late: Vec<ConnId> = self.connections.values().filter(|c| c.leaving.is_some_and(|t| t <= self.now)).map(|c| c.id).collect();
+            for id in late {
+                self.disconnect(id);
+            }
         }
     }
 
@@ -538,6 +545,13 @@ impl Server {
             warn!("Unknown message id: {id} for connection: connection({conn}). This can happen if no handler was registered for this message.");
             return Ok(false);
         }
+        // Whoever was told to go has nothing more to say than goodbye.
+        if V14 && self.connections.get(&conn).is_some_and(|c| c.leaving.is_some()) {
+            if id == CommandMessage::id() && CommandMessage::read(&mut r)?.function_hash == const { function_hash(GOODBYE) } {
+                self.disconnect(conn);
+            }
+            return Ok(true);
+        }
         let authed = self.connections.get(&conn).is_some_and(|c| c.is_authenticated);
         if !builtin_noauth && !authed {
             warn!("Disconnecting connection: connection({conn}). Received message {id} that required authentication, but the user has not authenticated yet");
@@ -621,6 +635,9 @@ impl Server {
             debug!("Component [{}] not found for [netId={}]", m.component_index, m.net_id);
             return;
         }
+        if V14 && m.function_hash == const { function_hash(GOODBYE) } {
+            return self.disconnect(conn);
+        }
         app.on_command(self, conn, m.net_id, m.component_index, m.function_hash, m.payload.unwrap_or(&[]));
     }
 
@@ -675,7 +692,18 @@ impl Server {
 
     /// `CustomNetworkManager.DisconnectConnection(conn, message)` (`KickedResponse`).
     pub fn kick(&mut self, conn: ConnId, message: &str) {
-        self.disconnect_with(conn, crate::disconnect::kicked(message));
+        if !V14 {
+            return self.disconnect_with(conn, crate::disconnect::kicked(message));
+        }
+        // `CharacterClassManager.DisconnectClient`
+        let Some(c) = self.connections.get_mut(&conn).filter(|c| !c.dummy && !c.disconnecting && c.leaving.is_none()) else { return };
+        let Some(player) = c.identity.filter(|_| c.reloaded.is_none()) else { return self.disconnect(conn) };
+        c.leaving = Some(self.now + FAREWELL_TIME);
+        let mut w = NetworkWriter::new();
+        if w.write_string(Some(message)).is_err() {
+            return self.disconnect(conn);
+        }
+        self.send_target_rpc(Some(conn), player, FAREWELL.0, const { function_hash(FAREWELL.1) }, w.as_slice(), RELIABLE);
     }
 
     /// `NetworkServer.DisconnectAll` (shutdown).
@@ -1179,6 +1207,20 @@ impl Server {
         let max = max_packet_size(CHANNELS[idx], self.cfg.mtu);
         for c in self.connections.values_mut().filter(|c| !c.dummy && !c.disconnecting) {
             c.reloaded.get_or_insert_with(|| sl_mirror::Batcher::new(max));
+        }
+    }
+
+    /// Has the clients that [`Self::await_scene_reload`] holds back load the scene, before they hear of anything in it.
+    pub fn announce_scene(&mut self) {
+        let name = self.network_scene_name.clone();
+        let msg = SceneMessage { scene_name: Some(&name), scene_operation: SceneOperation::Normal, custom_handling: false };
+        let ids: Vec<ConnId> = self.connections.values().filter(|c| c.reloaded.is_some()).map(|c| c.id).collect();
+        for id in ids {
+            let held = self.connections.get_mut(&id).and_then(|c| c.reloaded.take());
+            self.send(id, &msg, RELIABLE);
+            if let Some(c) = self.connections.get_mut(&id) {
+                c.reloaded = held;
+            }
         }
     }
 

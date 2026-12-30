@@ -338,6 +338,7 @@ mod tests {
     use crate::{roles::PlayerRoleManager, test_support::Lobby};
 
     #[test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     fn conditional_handlers_and_centered_hexagonal_spots() {
         let t = tables();
         for id in [4, 8, 11, 12, 13, 18, 19, 20] {
@@ -367,6 +368,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn wave_uses_one_chamber_then_protects_and_resets_at_arrival() {
         let mut l = Lobby::new(
             4,

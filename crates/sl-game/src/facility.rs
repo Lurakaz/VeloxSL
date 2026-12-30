@@ -134,13 +134,13 @@ struct Rotation {
 fn objects() -> &'static [Object] {
     static OBJECTS: OnceLock<Vec<Object>> = OnceLock::new();
     OBJECTS.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../data/scene_objects.json")).unwrap()
+        serde_json::from_str(crate::data!("scene_objects.json")).unwrap()
     })
 }
 pub(crate) fn prefab_root(asset: u32) -> ([f32; 3], [f32; 4]) {
     static PREFABS: OnceLock<Vec<Object>> = OnceLock::new();
     let prefabs = PREFABS
-        .get_or_init(|| serde_json::from_str(include_str!("../../../data/prefabs.json")).unwrap());
+        .get_or_init(|| serde_json::from_str(crate::data!("prefabs.json")).unwrap());
     let t = &prefabs
         .iter()
         .find(|p| p.asset_id == asset)
@@ -257,7 +257,7 @@ impl World {
                         self.config_sync = Some((id.net_id, index));
                         Component::new(self.scene_config.clone())
                     }
-                    "PlayerRoles.PlayableScps.Trackers.LastHumanTracker" => {
+                    "PlayerRoles.PlayableScps.Trackers.LastHumanTracker" | "PlayerRoles.PlayableScps.HumanTracker.LastHumanTracker" => {
                         Component::new(LastHuman::default())
                     }
                     other => panic!("unsupported Facility behaviour {other}"),
@@ -525,6 +525,7 @@ fn countdown_resets_on_low_population_and_extends_at_new_peak() {
 
 #[cfg(test)]
 #[tokio::test]
+#[cfg_attr(feature = "v14", ignore = "numbers of the map of 15.0")]
 async fn scene_precedes_host_and_round_starts_for_ready_clients() {
     use crate::Game;
     use sl_core::EntityStore;

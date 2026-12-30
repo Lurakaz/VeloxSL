@@ -496,7 +496,7 @@ impl World {
         let mut result = attack.strike_windows(self, srv, id, 0.8, 1., 20.);
         if let Some((_, target)) = target {
             result |= if !self.skeleton_hit(srv, id, target, Scp3114Attack::Slap, 20.) {
-                8
+                super::combat::MISSED
             } else if self.is_dead(target) {
                 self.skeleton_line(srv, id, 0);
                 let shield = self.stats(id).unwrap().cur(StatId::HumeShield);
@@ -507,7 +507,9 @@ impl World {
                 2
             };
         }
-        self.server_send_rpc(srv, id, SLAP, Recipients::Ready, |w| w.write_u8(result));
+        for _ in 0..super::combat::ATTACK_RPCS {
+            self.server_send_rpc(srv, id, SLAP, Recipients::Ready, |w| w.write_u8(result));
+        }
     }
     /// Strangling, dancing, DanceVariant and the DisguiseStatus.
     pub(super) fn skeleton_pose(&self, id: u32) -> Option<(bool, bool, u8, u8)> {

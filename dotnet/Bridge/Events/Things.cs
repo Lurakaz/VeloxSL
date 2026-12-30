@@ -170,11 +170,13 @@ namespace VeloxSL.Bridge.Events
 
             Before(ServerEvents.ItemSpawning, (P.ItemSpawning e) => new((ItemType)(int)e.Kind), (a, e) => e.Kind = (P.ItemType)(int)a.ItemType);
             After(ServerEvents.ItemSpawned, (P.ItemSpawned e) => Of.Pickup(e.Pickup) is ItemPickupBase pickup ? new(pickup) : null);
+#if !V14
             Before(PlayerEvents.HitregApplyingDamage, (P.ShotLanding e) => Landing(e), (a, e) =>
             {
                 for (var i = 0; i < e.Kept.Count; i++)
                     e.Kept[i] = a.HitscanResult != null && (landing[i] is DestructibleHitPair pair ? a.HitscanResult.Destructibles.Contains(pair) : a.HitscanResult.Obstacles.Contains((HitRayPair)landing[i]));
             });
+#endif
             Before(ServerEvents.ProjectileExploding, (P.ProjectileExploding e) => Of.Pickup(e.Pickup) is TimeGrenade grenade ? new(grenade, Of.Hub(e.Player), e.Position) : null, (a, e) =>
             {
                 e.Position = a.Position;
@@ -197,6 +199,7 @@ namespace VeloxSL.Bridge.Events
             After(ServerEvents.ExplosionSpawned, (P.ExplosionSpawned e) => { var (which, doors) = More(Blast); return new(Of.Hub(e.Player), e.Position, Bomb(which), (ExplosionType)(int)e.Kind, doors); });
         }
 
+#if !V14
         /// <summary>What the shot plugins are asked about hits, in the order of the server.</summary>
         private static readonly List<object> landing = new List<object>();
         private static LabApi.Events.Arguments.PlayerEvents.PlayerHitregApplyingDamageEventArgs Landing(P.ShotLanding e)
@@ -214,6 +217,7 @@ namespace VeloxSL.Bridge.Events
             firearm.TryGetModule<HitscanHitregModuleBase>(out var module);
             return new(Of.Hub(e.Player), firearm, result, module);
         }
+#endif
 
         /// <summary>Something a bullet met: what it is, who, which part of him, and the ray up to there.</summary>
         internal static object Struck(byte what, uint who, byte part, Vector3 from, Vector3 to, float distance)
@@ -224,7 +228,7 @@ namespace VeloxSL.Bridge.Events
             switch (what)
             {
                 case 0: struck = Models.Hitbox(Copies.Hub(who), (HitboxType)part); break;
-                case 1: struck = Map.Part<MapGeneration.Spawnables.BreakableGlass>(Map.Windows, who); break;
+                case 1: struck = Map.Part<BreakableGlass>(Map.Windows, who); break;
                 case 2: struck = Of.Get<AdminToys.ShootingTarget>(who); break;
             }
             return struck == null ? (object)new HitRayPair(ray, hit) : new DestructibleHitPair(struck, hit, ray);

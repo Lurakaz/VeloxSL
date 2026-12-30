@@ -140,7 +140,7 @@ async fn ammo_drops_as_plugins_like() {
     let drop = |l: &mut Lobby, amount: u16| {
         let mut payload = vec![ItemType::Ammo9x19 as u8];
         payload.extend(amount.to_le_bytes());
-        l.command(a.0, 19, "System.Void InventorySystem.Inventory::CmdDropAmmo(System.Byte,System.UInt16)", &payload);
+        l.command(a.0, crate::inventory::INVENTORY, "System.Void InventorySystem.Inventory::CmdDropAmmo(System.Byte,System.UInt16)", &payload);
         l.plugin(|| a.ammo(ItemType::Ammo9x19))
     };
     l.plugin(|| a.set_ammo(ItemType::Ammo9x19, 40));

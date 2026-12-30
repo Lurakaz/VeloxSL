@@ -207,19 +207,24 @@ impl World {
             let distance = delta.norm();
             let dot = if distance == 0. { 0. } else { delta.dot(&forward) / distance };
             if distance > 5.
-                || !self.may_hurt(team, target)
+                || !crate::V14 && !self.may_hurt(team, target)
                 || !(distance < 0.7 || dot >= 0.75)
                 || self.layout.scene.obstructed(from, at, ATTACK)
             {
                 continue;
             }
             let burned = self.effect(target, BURNED).max(1);
-            self.set_timed_effect(target, BURNED, burned, 60.);
+            if !crate::V14 {
+                self.set_timed_effect(target, BURNED, burned, 60.);
+            }
             let hume = self.stats(target).map_or(0., |s| s.cur(StatId::HumeShield));
             let damage = if 45. < hume { 45. } else { 15. + hume / 3. };
             let h = self.explosion_damage(target, self.footprint(id), [0.; 3], damage, 100, EXPLOSION_CUSTOM);
             if self.deal_damage(srv, target, h.clone()) {
                 hit |= self.hitmarker_allowed(srv, &h, target);
+                if crate::V14 {
+                    self.set_timed_effect(target, BURNED, burned, 60.);
+                }
             }
         }
         if hit {
@@ -386,7 +391,7 @@ impl World {
             if target == id
                 || !self.movement.active(target)
                 || self.current_role(target).is_none()
-                || !self.may_hurt(team, target)
+                || !crate::V14 && !self.may_hurt(team, target)
                 || !srv.identity(target).is_some_and(near)
             {
                 continue;

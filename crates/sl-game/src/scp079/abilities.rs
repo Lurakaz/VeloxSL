@@ -1,16 +1,21 @@
 //! Devices are addressed by their own Mirror IDs, never by camera SyncId.
 use super::{Computer, NetworkReader, Recipients, Server, World};
 use crate::layout::doors::{self, lock, mode};
+use crate::V14;
 use sl_plugin::api::{Door, Player, Room, Tesla};
 
 const LOCK: &str = "Scp079DoorLockChanger";
 const LOCKDOWN: &str = "Scp079LockdownRoomAbility";
+/// Scp079LockdownRoomAbility._cost and Scp079DoorStateChanger._defaultCost.
+const LOCKDOWN_COST: f32 = if V14 { 100. } else { 120. };
+const DOOR_COST: f32 = if V14 { 5. } else { 10. };
 impl Computer {
     pub(super) fn tier(&self) -> usize {
         super::rewards::ABSOLUTE_THRESHOLDS.partition_point(|&n| n <= self.xp)
     }
     pub(super) fn max_aux(&self) -> f32 {
-        [100., 120., 140., 160., 200.][self.tier()]
+        let per_tier: [f32; 5] = if V14 { [100., 110., 125., 150., 200.] } else { [100., 120., 140., 160., 200.] };
+        per_tier[self.tier()]
     }
     fn closed_cost(&self) -> f32 {
         let n = (self.max_aux() * 0.2) as u16;
@@ -111,7 +116,7 @@ impl World {
             return;
         };
         let now = srv.local_time();
-        pc.cooldown.trigger(now, 3. + (now - start) * 2.5);
+        pc.cooldown.trigger(now, 3. + (now - start) * if V14 { 0.5 } else { 2.5 });
         self.door_change_lock(i, lock::REGULAR_079, false);
         self.send_lock(srv, id);
         tell!(self, srv, Scp079UnlockedDoor { player: Player(id), door: Door(i as u32) });
@@ -148,7 +153,7 @@ impl World {
             if self.doors.list[i].vars.target {
                 pc.locked = Some((i, now))
             } else {
-                pc.aux = (pc.aux - dt * (10. + ((now - start) as f32).powf(1.6))).max(0.)
+                pc.aux = (pc.aux - dt * (if V14 { 0. } else { 10. } + ((now - start) as f32).powf(1.6))).max(0.)
             }
             if pc.aux == 0. || !self.computer_door(i, cam.room, true) {
                 self.release_lock(srv, id)
@@ -246,7 +251,7 @@ impl World {
             LOCKDOWN => {
                 let room = Room(cam.room as u32);
                 let mut locked = false;
-                if pc.tier() >= 3 && pc.aux >= 120. && pc.next_lockdown <= now && cam.zone != 4 {
+                if pc.tier() >= 3 && pc.aux >= LOCKDOWN_COST && pc.next_lockdown <= now && (V14 || cam.zone != 4) {
                     let doors: Vec<_> = (0..self.doors.len())
                         .filter(|&i| {
                             self.computer_door(i, cam.room, true)
@@ -258,7 +263,7 @@ impl World {
                     let doors = other.map_or(doors, |room| (0..self.doors.len()).filter(|&i| self.doors.list[i].rooms.contains(&room)).collect());
                     if locked {
                         let pc = self.computers.get_mut(&id).unwrap();
-                        pc.aux -= 120.;
+                        pc.aux -= LOCKDOWN_COST;
                         pc.next_lockdown = now + 17.;
                         pc.lockdown = doors;
                         pc.lockdown_room = cam.room;
@@ -306,7 +311,7 @@ impl World {
                     self.door_interaction(srv, id, i);
                     tell!(self, srv, Scp079LockedDoor { player, door: Door(i as u32) });
                 } else {
-                    let mut cost = 10f32;
+                    let mut cost = DOOR_COST;
                     for (flag, amount) in [
                         (2, 80.),
                         (4, 30.),

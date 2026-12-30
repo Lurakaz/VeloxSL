@@ -34,8 +34,8 @@ pub(crate) mod msg {
 }
 
 /// Scp1509Item prefab values: the damage to whoever is hit first, and to the others.
-const STRIKE: Strike = Strike::new(50., [20., 0., 0.]);
-pub(super) const MELEE_COOLDOWN: f64 = 0.66;
+const STRIKE: Strike = Strike::new(50., [if crate::V14 { 25. } else { 20. }, 0., 0.]);
+pub(super) const MELEE_COOLDOWN: f64 = if crate::V14 { 0.6f32 as f64 } else { 0.66 };
 const EQUIPPED_HS: f32 = 35.;
 const SHIELD_DECAY: f32 = 10.;
 /// HitmarkerType.Blocked.
@@ -76,7 +76,7 @@ impl Default for Numbers {
             damage_pause: 5.,
             unequip_delay: 3.,
             cooldown: 30.,
-            blur: 1.,
+            blur: if crate::V14 { 3. } else { 1. },
             ahp: 25.,
             distance: 7.5,
             max: None,

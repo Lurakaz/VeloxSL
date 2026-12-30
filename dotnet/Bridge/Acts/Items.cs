@@ -8,7 +8,6 @@ using InventorySystem.Items.Firearms;
 using InventorySystem.Items.Firearms.Ammo;
 using InventorySystem.Items.Firearms.Attachments;
 using InventorySystem.Items.Firearms.Modules;
-using InventorySystem.Items.Identifiers;
 using InventorySystem.Items.Jailbird;
 using InventorySystem.Items.MicroHID.Modules;
 using InventorySystem.Items.Pickups;
@@ -22,7 +21,6 @@ using VeloxSL.Bridge.Events;
 using VeloxSL.Bridge.Game;
 using VeloxSL.Bridge.Server;
 using UnityEngine;
-using ItemType = InventorySystem.Items.ItemType;
 using P = Patina;
 
 namespace VeloxSL.Bridge.Acts
@@ -75,21 +73,24 @@ namespace VeloxSL.Bridge.Acts
             Values.Item(serial).Drop();
             return Pickups.With(serial);
         }
-        [Replace] static void ServerDropEverything(Inventory inv, List<ItemPickupBase> spawnedPickups)
+#if V14
+        [Replace] static void ServerDropEverything(Inventory inv) => ServerDropEverything(inv, null);
+#endif
+        [Replace, Newer] static void ServerDropEverything(Inventory inv, List<ItemPickupBase> spawnedPickups)
         {
             if (!(Of.To(inv._hub) is P.Player player)) return;
-            var before = new HashSet<ItemPickupBase>(ItemPickupBase._allInstances);
+            var before = new HashSet<ItemPickupBase>(Pickups.All);
             player.DropEverything();
             if (spawnedPickups == null) return;
-            foreach (var pickup in ItemPickupBase._allInstances) if (pickup != null && !before.Contains(pickup)) spawnedPickups.Add(pickup);
+            foreach (var pickup in Pickups.All) if (pickup != null && !before.Contains(pickup)) spawnedPickups.Add(pickup);
         }
         [Replace] static List<AmmoPickup> ServerDropAmmo(Inventory inv, ItemType ammoType, ushort amount, bool checkMinimals)
         {
             var dropped = new List<AmmoPickup>();
             if (!(Of.To(inv._hub) is P.Player player)) return dropped;
-            var before = new HashSet<ItemPickupBase>(ItemPickupBase._allInstances);
+            var before = new HashSet<ItemPickupBase>(Pickups.All);
             player.DropAmmo(Kind(ammoType), amount);
-            foreach (var pickup in ItemPickupBase._allInstances) if (pickup is AmmoPickup ammo && !before.Contains(ammo)) dropped.Add(ammo);
+            foreach (var pickup in Pickups.All) if (pickup is AmmoPickup ammo && !before.Contains(ammo)) dropped.Add(ammo);
             return dropped;
         }
         [Replace] static ushort GetCurAmmo(Inventory inv, ItemType ammoType) => Players.GetAmmo(inv, ammoType);
@@ -118,7 +119,7 @@ namespace VeloxSL.Bridge.Acts
     internal static class SelectPatches
     {
         [Replace] static void ServerSelectItem(Inventory self, ushort itemSerial) => Of.To(self._hub)?.Hold(itemSerial == 0 ? null : Values.Item(itemSerial));
-        [Replace] static void ServerDropItem(Inventory self, ushort itemSerial, bool isThrowing) => Values.Item(itemSerial).Drop();
+        [Replace, Newer] static void ServerDropItem(Inventory self, ushort itemSerial, bool isThrowing) => Values.Item(itemSerial).Drop();
 
         // What the items of a player do to how he walks. The game adds it up in every frame, here only when somebody asks.
         [Before] static void get_StaminaUsageMultiplier(Inventory self) => AddUp(self);

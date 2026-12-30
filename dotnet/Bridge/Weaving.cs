@@ -28,6 +28,11 @@ namespace VeloxSL.Bridge
     /// <summary>It is no problem if the method is not there.</summary>
     [AttributeUsage(AttributeTargets.Method)]
     internal sealed class OptionalAttribute : Attribute { }
+#if !V14
+    /// <summary>The method came with the version after 14.2.9.</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    internal sealed class NewerAttribute : Attribute { }
+#endif
     /// <summary>A file in which <see cref="Game.Handlers"/> calls who waits for something to happen.</summary>
     [AttributeUsage(AttributeTargets.Assembly, AllowMultiple = true)]
     internal sealed class TellsAttribute : Attribute

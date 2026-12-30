@@ -10,7 +10,7 @@
 //! Commands on stdin: `noclip` toggles it for everyone, `place` puts everyone at the start of the path, `go`
 //! starts walking, `begin` starts a measurement, `end` prints it as one line of JSON, `quit` stops.
 use sl_mirror::compression::{compress_var_uint, decompress_var_uint};
-use sl_mirror::{message_id, NetworkReader, NetworkWriter};
+use sl_mirror::{message_id, messages::CommandMessage, rpc::function_hash, NetworkMessage, NetworkReader, NetworkWriter};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Write};
 use std::mem::{size_of, zeroed};
@@ -181,6 +181,8 @@ struct Swarm {
     /// When everyone started to walk.
     gone: Option<i64>,
     ping: i64,
+    /// The version the clients say they are.
+    game: [u8; 3],
 }
 
 fn address(i: usize) -> u32 {
@@ -267,6 +269,10 @@ impl Swarm {
                 placed: false,
                 gone: None,
                 ping: 50_000_000,
+                game: std::env::var("SL_GAME").map_or([15, 0, 0], |text| {
+                    let mut numbers = text.split('.').map(|n| n.parse().expect("SL_GAME is a version"));
+                    std::array::from_fn(|_| numbers.next().unwrap_or(0))
+                }),
             }
         }
     }
@@ -481,17 +487,31 @@ impl Swarm {
         } else if id == self.ids.spawn {
             // netId, isLocalPlayer
             if body[4] != 0 {
-                c.hub = Some(u32::from_le_bytes(body[..4].try_into().unwrap()));
+                let hub = u32::from_le_bytes(body[..4].try_into().unwrap());
+                c.hub = Some(hub);
                 c.state = State::Playing;
+                // Without online mode a player has joined as soon as he says his name.
+                let mut name = NetworkWriter::new();
+                name.write_string(Some(&format!("Player {}", i + 1))).unwrap();
+                let mut call = NetworkWriter::new();
+                call.write_u16(CommandMessage::id());
+                let function_hash = function_hash("System.Void NicknameSync::CmdSetNick(System.String)");
+                CommandMessage { net_id: hub, component_index: 3, function_hash, payload: Some(name.as_slice()) }.write(&mut call).unwrap();
+                let mut w = NetworkWriter::new();
+                w.write_f64(0.);
+                compress_var_uint(&mut w, call.as_slice().len() as u64);
+                w.write_bytes(call.as_slice());
+                c.tx.queue.push_back(w.into_vec());
             }
         } else if id == self.ids.role {
             let hub = u32::from_le_bytes(body[..4].try_into().unwrap());
             let role = body[4] as i8;
+            // The owner's flags, which 14.2.9 does not have, the unit of those who have one, then the place.
+            let own = 5 + usize::from(self.game[0] > 14);
             // Not None, spectators, SCP-079 and the like.
-            if Some(hub) == c.hub && !matches!(role, -1 | 2 | 7 | 21..=30) && body.len() >= 15 {
+            if Some(hub) == c.hub && !matches!(role, -1 | 2 | 7 | 21..=30) && body.len() >= own + 9 {
                 c.spawned = true;
-                // The owner's flags, the unit of those who have one, then the place.
-                let from = 6 + usize::from(matches!(role, 4 | 11..=13 | 15));
+                let from = own + usize::from(matches!(role, 4 | 11..=13 | 15));
                 if self.gone.is_some() && matches!(role, 1 | 4 | 6 | 11..=13 | 15 | 18) && body[from] != 0 {
                     c.respawned = Some((at, body[from..from + 7].try_into().unwrap()));
                 }
@@ -551,8 +571,9 @@ impl Swarm {
                     p.extend_from_slice(&0i32.to_le_bytes());
                     p.push(16);
                     p.extend_from_slice(&[0; 16]);
-                    // Client type, version 15.0.0, not backward compatible, no challenge.
-                    p.extend_from_slice(&[0, 15, 0, 0, 0, 0, 0, 0, 0]);
+                    // Client type, version, not backward compatible, no challenge.
+                    let [major, minor, revision] = self.game;
+                    p.extend_from_slice(&[0, major, minor, revision, 0, 0, 0, 0, 0]);
                     self.out.push((i, p));
                     continue;
                 }

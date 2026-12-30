@@ -3,12 +3,12 @@ use crate::{
     roles::{RoleTypeId as Role, Team},
     state::PlayerId,
     world::Behaviour,
-    World,
+    World, V14,
 };
 use sl_core::{Server, RELIABLE, UNRELIABLE};
 use sl_mirror::{message_id, NetworkWriter, WireWrite};
 use sl_plugin::{api::{Item, Player}, types::IntercomState};
-use crate::plugins::{more::{RadioDraining, VoiceReceiving, VoiceSending}, Point};
+use crate::{inventory::pickups::Extra, plugins::{more::{RadioDraining, VoiceReceiving, VoiceSending}, Point}};
 
 pub(crate) const MESSAGE: &str = "VoiceChat.Networking.VoiceMessage";
 /// VoiceChatSettings.MaxEncodedSize.
@@ -26,6 +26,18 @@ const FLAMINGO: u8 = 10;
 
 /// HumanVoiceModule.FirstProxPlayback.Source.maxDistance.
 pub(crate) const PROXIMITY_RANGE: f32 = 22.;
+/// SpatializedRadioPlaybackBase.Source.maxDistance, and a step between two packets.
+const RADIO_SOUND: f32 = 8.645 + 1.;
+
+/// RadioItem.Ranges: MinuteCostWhenIdle, MinuteCostWhenTalking, MaximumRange and VerticalPenetration.
+const RANGES: &[(f32, f32, f32, i32)] = if V14 {
+    &[(0.5, 40., 85., 0), (1.2, 60., 175., 0), (2.5, 120., 300., 1), (13.5, 240., 10000., 10)]
+} else {
+    &[(1.2, 60., 175., 0), (10., 200., 10000., 10)]
+};
+fn range_mode(range: u8) -> (f32, f32, f32, i32) {
+    RANGES[usize::from(range).min(RANGES.len() - 1)]
+}
 
 #[derive(Default)]
 pub(crate) struct Voice {
@@ -91,11 +103,7 @@ impl Radio {
         w
     }
     fn reaches(self, other: Self, a: [f32; 3], b: [f32; 3]) -> bool {
-        let (range, vertical) = if self.range.max(other.range) == 0 {
-            (175., 0)
-        } else {
-            (10000., 10)
-        };
+        let (_, _, range, vertical) = range_mode(self.range.max(other.range));
         self.enabled
             && other.enabled
             && crate::tesla::distance(a, b) <= range
@@ -209,9 +217,9 @@ impl World {
                 }
             }
             2 => {
-                let range = radio.range ^ 1;
+                let range = (radio.range + 1) % RANGES.len() as u8;
                 if let Some(asked) = ask!(self, srv, PlayerChangingRadioRange { player, item, range }) {
-                    let range = asked.range.min(1);
+                    let range = asked.range.min(RANGES.len() as u8 - 1);
                     if let Some(radio) = self.inventory.radios.get_mut(&serial) {
                         radio.range = range;
                     }
@@ -233,12 +241,8 @@ impl World {
             .sessions
             .get(&id)
             .is_some_and(|s| s.voice.speaking(srv.local_time(), RADIO));
-        let cost = match (radio.range, talking) {
-            (0, false) => 1.2,
-            (0, true) => 60.,
-            (_, false) => 10.,
-            (_, true) => 200.,
-        };
+        let (idle, busy, ..) = range_mode(radio.range);
+        let cost = if talking { busy } else { idle };
         let (player, item) = (Player(id), Item(serial.into()));
         if let Some(RadioDraining { drain, .. }) = lab_ask!(self, srv, RadioDraining { player, item, drain: cost * dt / 120. }) {
             let Some(radio) = self.inventory.radios.get_mut(&serial) else { return };
@@ -282,6 +286,43 @@ impl World {
         };
         a.reaches(*b, x.position, y.position)
     }
+    /// SpatializedRadioPlaybackBase.AllInstances: where somebody without a radio can hear what is
+    /// said into the radio of `from`, which is near radios in other hands and on the ground.
+    fn sounding_radios(&self, srv: &Server, from: u32) -> Vec<[f32; 3]> {
+        let own = self.radio_serial(from).and_then(|serial| self.inventory.radios.get(&serial));
+        let (Some(own), Some(at)) = (own, srv.identity(from).map(|i| i.position)) else {
+            return Vec::new();
+        };
+        let held = self.hub_ids().into_iter().filter(|&id| id != from).filter_map(|id| {
+            let serial = self.held_serial(id);
+            let item = self.inventory(id)?.items.get(serial)?;
+            let radio = self.inventory.radios.get(&serial).filter(|_| item.kind == crate::inventory::ItemType::Radio)?;
+            Some((*radio, srv.identity(id)?.position))
+        });
+        let dropped = self.inventory.pickups.bodies.iter().filter_map(|(&net, body)| match self.pickup(net)?.extra {
+            Extra::Radio(enabled, range) => Some((Radio { enabled, range, battery: 0. }, body.position.into())),
+            _ => None,
+        });
+        held.chain(dropped).filter(|(radio, place)| own.reaches(*radio, at, *place)).map(|r| r.1).collect()
+    }
+    /// RadioPickup.LateUpdate: a radio on the ground uses its battery up.
+    pub(crate) fn drain_dropped_radios(&mut self, dt: f32) {
+        let time = &mut self.inventory.pickups.radio_time;
+        *time += dt;
+        if *time < 1. {
+            return;
+        }
+        let seconds = std::mem::take(time);
+        let nets: Vec<u32> = self.inventory.pickups.bodies.keys().copied().collect();
+        for net in nets {
+            let Some(Extra::Radio(true, range)) = self.pickup(net).map(|p| p.extra) else { continue };
+            let Some(body) = self.inventory.pickups.bodies.get_mut(&net) else { continue };
+            body.radio_battery = (body.radio_battery - seconds * range_mode(range).0 / 60.).max(0.);
+            if body.radio_battery <= 0. {
+                self.set_pickup_extra(net, Extra::Radio(false, range));
+            }
+        }
+    }
     /// Intercom.CheckRange: FPC roles within `_range` of the intercom.
     fn intercom_range(&self, srv: &Server, id: u32) -> bool {
         self.movement.active(id)
@@ -302,6 +343,7 @@ impl World {
         let sending = session.voice.until > now;
         let wants = match role.role {
             r if r.is_human() => sending,
+            _ if V14 => false,
             // Scp939VoiceModule: mimicry within the last 3 seconds.
             Role::Scp939 => now - session.voice.last_mimicry < 3.,
             Role::Scp953 => sending && self.fox_disguised(id) && session.voice.channel == PROX,
@@ -419,7 +461,7 @@ impl World {
         self.intercom.state == icom::IN_USE
             && self.intercom_range(srv, id)
             && self.intercom.speaker == id
-            && !matches!(channel, SCP | 8)
+            && (V14 || !matches!(channel, SCP | 8))
     }
 
     /// IntercomResetCommand, IntercomTimeoutCommand and IntercomTextCommand.
@@ -507,6 +549,8 @@ impl World {
         } else if channel == SCP1576 && primary == SPECTATOR {
             // SpectatorVoiceModule skips the standard checks for SCP-1576.
             SCP1576
+        } else if V14 && channel == MIMIC {
+            MIMIC
         } else if self
             .round
             .summary
@@ -516,7 +560,7 @@ impl World {
             && flags & 8 == 0
         {
             SUMMARY
-        } else if global {
+        } else if global && !(V14 && channel == SCP1576) {
             INTERCOM
         } else if human && channel == SPECTATOR {
             // HumanVoiceModule: spectators reach validated SCP-1576 receivers.
@@ -535,7 +579,8 @@ impl World {
         };
         if matches!(primary, LOBBY | SPECTATOR) {
             // OverwatchVoiceModule passes SCP-1576 without the spectator mute flags.
-            let muted_alive = matches!(resolved, PROX | RADIO | MIMIC | INTERCOM)
+            let muted_alive = matches!(resolved, PROX | RADIO | INTERCOM)
+                || (!V14 && resolved == MIMIC)
                 || (resolved == SCP1576 && role != Role::Overwatch);
             if (resolved == SPECTATOR && flags & 1 != 0) || (muted_alive && flags & 2 != 0) {
                 return None;
@@ -561,7 +606,13 @@ impl World {
             // Radio playback also mixes local speech. Keep that path for nearby non-owners.
             // LandlineCallManager.GetConnectionBetweenPlayers opens proximity
             // chat between the users of connected phones.
-            if !nearby && !self.landlines.connected(from, to) && !(resolved == RADIO && self.radio_link(srv, from, to)) {
+            // Everybody hears a radio that is near enough.
+            let radio = || {
+                let ear = self.camera_position(to).or_else(|| srv.identity(to).map(|i| i.position));
+                self.radio_link(srv, from, to)
+                    || ear.is_some_and(|ear| self.radio_sounds.iter().any(|&at| crate::tesla::distance(ear, at) <= RADIO_SOUND))
+            };
+            if !nearby && !self.landlines.connected(from, to) && !(resolved == RADIO && radio()) {
                 return None;
             }
         }
@@ -653,6 +704,7 @@ impl World {
         let global = self.intercom_perms(srv, id, channel);
         let s = self.sessions.get_mut(&id).unwrap();
         s.voice.broadcast = global;
+        self.radio_sounds = if channel == RADIO { self.sounding_radios(srv, id) } else { Vec::new() };
         if self.wants::<VoiceReceiving>() {
             return self.relay_as_plugins_want(srv, id, channel, global, data);
         }
@@ -791,15 +843,61 @@ pub(crate) mod tests {
             }
         }
         l.server.identity_mut(b).unwrap().position[0] += 200.;
-        l.world.relay_voice(&mut l.server, a, player, RADIO, &[42]);
-        assert_eq!(audio(&mut l, b)[0][1], RADIO);
-        for n in [a, b] {
-            l.world.radio_command(&mut l.server, n, 2);
+        // From the longest range to the shortest. 14.2.9 goes from the second of four to the third.
+        for heard in crate::by_version([false, true], [true, false]) {
+            l.world.relay_voice(&mut l.server, a, player, RADIO, &[42]);
+            let sent = audio(&mut l, b);
+            assert_eq!(sent.first().map(|m| m[1]), heard.then_some(RADIO));
+            for n in [a, b] {
+                l.world.radio_command(&mut l.server, n, 2);
+            }
         }
-        l.world.relay_voice(&mut l.server, a, player, RADIO, &[42]);
-        assert!(audio(&mut l, b).is_empty());
         l.world.radio_command(&mut l.server, a, 1);
         assert!(!l.world.voice_send(a, RADIO, l.server.local_time()));
+    }
+
+    #[tokio::test]
+    async fn radios_in_other_hands_and_on_the_ground_can_be_heard() {
+        use crate::inventory::ItemType;
+        let mut l = Lobby::new(3, Default::default()).await;
+        let [a, b, c] = l.players[..] else {
+            unreachable!()
+        };
+        let mut radio = 0;
+        for id in [a, b, c] {
+            l.set_role(id, Role::ClassD);
+        }
+        for id in [a, b] {
+            radio = l.world.server_add_item(&mut l.server, id, ItemType::Radio).unwrap();
+        }
+        // The two with a radio are far apart, and the third stands next to the second.
+        let far = l.server.identity(a).unwrap().position;
+        for (id, off) in [(b, 100.), (c, 103.)] {
+            l.server.identity_mut(id).unwrap().position = [far[0] + off, far[1], far[2]];
+        }
+        let player = l.world.player_id(a).unwrap() as u32;
+        let say = |l: &mut Lobby| {
+            l.world.relay_voice(&mut l.server, a, player, RADIO, &[42]);
+            [b, c].map(|id| audio(l, id).first().map(|m| m[1]))
+        };
+        // In a pocket it is only heard by its owner.
+        assert_eq!(say(&mut l), [Some(RADIO), None]);
+        l.world.server_select_item(&mut l.server, b, radio);
+        assert_eq!(say(&mut l), [Some(RADIO), Some(RADIO)]);
+        l.server.identity_mut(c).unwrap().position[0] += 10.;
+        assert_eq!(say(&mut l), [Some(RADIO), None]);
+        l.server.identity_mut(c).unwrap().position[0] -= 10.;
+        // On the ground it goes on, until the battery is empty.
+        let net = l.world.server_drop_item(&mut l.server, b, radio).unwrap();
+        assert_eq!(say(&mut l), [Some(RADIO), Some(RADIO)]);
+        let before = l.world.inventory.pickups.bodies[&net].radio_battery;
+        l.world.drain_dropped_radios(60.);
+        let used = before - l.world.inventory.pickups.bodies[&net].radio_battery;
+        // A radio starts with 175 m in 14.2.9, and with no limit in 15.0.
+        assert!((used - crate::by_version(1.2, 10.)).abs() < 1e-3, "{used}");
+        l.world.inventory.pickups.bodies.get_mut(&net).unwrap().radio_battery = 0.5;
+        l.world.drain_dropped_radios(60.);
+        assert_eq!(say(&mut l), [None, None]);
     }
 
     #[test]
@@ -840,7 +938,8 @@ pub(crate) mod tests {
         assert_eq!(w.intercom.state, icom::IN_USE);
         assert!(w.intercom.next > now + 19.);
         assert!(w.intercom_perms(srv, a, PROX));
-        assert!(!w.intercom_perms(srv, a, SCP));
+        // In 14.2.9 it takes every channel.
+        assert_eq!(w.intercom_perms(srv, a, SCP), V14);
         assert!(!w.intercom_perms(srv, b, PROX));
         // Bypass does not shorten the speech, only skips the cooldown.
         w.doors.bypass.insert(a);

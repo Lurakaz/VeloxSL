@@ -173,7 +173,10 @@ impl World {
             return None;
         }
         let whole = args.join(" ");
-        self.plugins.lab.lists.iter().find(|l| l.0 == whole).map(|l| l.1.clone())
+        let (mut ids, rest) = self.plugins.lab.lists.iter().find(|l| l.0 == whole).map(|l| l.1.clone())?;
+        // The game's objects on the side of .NET go a moment after the players.
+        ids.retain(|id| self.sessions.get(id).is_some_and(|s| s.user.is_some()));
+        Some((ids, rest))
     }
     pub(crate) fn lab_forgets_lists(&mut self) {
         self.plugins.lab.lists.clear();
@@ -379,6 +382,18 @@ mod tests {
         let list = other.split_once("public enum Point").unwrap().1.split_once('}').unwrap().0;
         let list: Vec<&str> = list.lines().filter_map(|l| Some(l.split("//").next()?.trim().trim_start_matches('{'))).flat_map(|l| l.split(',')).map(str::trim).filter(|n| !n.is_empty()).collect();
         assert_eq!(list, super::NAMES);
+    }
+    #[tokio::test]
+    async fn who_has_just_left_is_no_target() {
+        let mut l = crate::test_support::Lobby::new(2, Default::default()).await;
+        let [a, b] = [l.players[0], l.players[1]];
+        // What a plugin made of the list, with its idea of who is there.
+        l.world.plugins.lab.lists.push(("2.3".into(), (vec![a, b], vec!["enable".into()])));
+        assert_eq!(l.world.ra_targets(&["2.3"]), (vec![a, b], vec!["enable".into()]));
+        let conn = l.conn(b);
+        l.server.destroy_player_for_connection(conn, &mut l.world);
+        assert_eq!(l.world.ra_targets(&["2.3"]).0, [a]);
+        assert_eq!(l.world.ra_nick(b).name(), "(null)");
     }
     #[test]
     fn numbers_and_curves_come_one_after_the_other() {

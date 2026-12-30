@@ -5,7 +5,7 @@ use crate::{
     facility::subtitle,
     layout::doors::OpenerEvent,
     state::{Decontamination, PlayerEffectsController},
-    World,
+    World, V14,
 };
 use sl_core::{Server, RELIABLE};
 use sl_mirror::{message_id, NetworkWriter};
@@ -68,8 +68,25 @@ struct Exposure {
 pub(crate) struct Controller {
     phase: usize,
     elapsed: f32,
+    /// What 14.2.9 has besides.
+    older: Older,
     players: HashMap<u32, Exposure>,
     hubs: Vec<u32>,
+}
+
+/// Its clock runs on when the decontamination is off, and shows the time since the round started plus an offset.
+#[derive(Default)]
+struct Older {
+    start: f64,
+    offset: f32,
+    /// _justJoinedCooldown: announcements wait until it is 10.
+    joined: f32,
+    /// _stopUpdating
+    stopped: bool,
+    /// _decontaminationBegun
+    begun: bool,
+    /// The timer of KillPlayers.
+    look: f32,
 }
 
 impl Controller {
@@ -97,19 +114,48 @@ impl World {
 
     /// DecontaminationController.IsDecontaminating.
     pub(crate) fn decontaminating(&self) -> bool {
-        self.decon_status() == ACTIVE
+        if V14 {
+            self.decon.older.begun
+        } else {
+            self.decon_status() == ACTIVE
+        }
+    }
+    /// The offset plugins can give the clock of 14.2.9.
+    pub(crate) fn decon_offset(&self) -> f32 {
+        self.decon.older.offset
+    }
+    pub(crate) fn offset_decon(&mut self, seconds: f32) {
+        if !seconds.is_finite() {
+            return;
+        }
+        (self.decon.older.offset, self.decon.older.joined) = (seconds, 9.);
+        #[cfg(feature = "v14")]
+        if let Some((n, c)) = self.decon_id {
+            self.edit::<Decontamination>(n, c, 8).offset = seconds;
+        }
+    }
+    /// The clients only learn when it runs for them.
+    fn send_decon_time(&self, srv: &mut Server) {
+        if !V14 {
+            self.send_authenticated(srv, &self.decon.elapsed_message());
+        }
     }
 
     fn announce_decon(&mut self, srv: &mut Server) {
         let i = self.decon.phase;
-        tell!(self, srv, DecontaminationAnnounced { phase: i as u32 });
         let last = i == PHASES.len() - 1;
-        let mut w = NetworkWriter::new();
-        w.write_u16(const { message_id(ANNOUNCEMENT) });
-        w.write_i32(i as i32);
-        self.send_authenticated(srv, &w);
-        if let Some((kind, arg)) = PHASES[i].subtitle {
-            let message = subtitle(kind, Some(arg));
+        if !V14 {
+            tell!(self, srv, DecontaminationAnnounced { phase: i as u32 });
+            let mut w = NetworkWriter::new();
+            w.write_u16(const { message_id(ANNOUNCEMENT) });
+            w.write_i32(i as i32);
+            self.send_authenticated(srv, &w);
+        }
+        // Right after somebody moved the clock of 14.2.9, it passes its phases in silence.
+        let heard = !V14 || self.decon.older.joined >= 10.;
+        if let Some((kind, arg)) = PHASES[i].subtitle.filter(|_| heard) {
+            let arg = Some(arg).filter(|a| !V14 || !a.is_empty());
+            let message = subtitle(kind, arg);
             for (&id, s) in &self.sessions {
                 let pov = self.deaths.spectating.get(&id).copied().unwrap_or(id);
                 // SCP-079 (and its spectators) hear it from the current camera's room.
@@ -128,15 +174,20 @@ impl World {
             self.trigger_door_event(OpenerEvent::DeconEvac);
         }
         self.decon.phase = (i + 1).min(PHASES.len() - 1);
+        if V14 && last {
+            self.decon.older.stopped = true;
+        } else if V14 {
+            tell!(self, srv, DecontaminationAnnounced { phase: i as u32 });
+        }
         // Final phase sends twice: the override and the phase change each send.
-        self.send_authenticated(srv, &self.decon.elapsed_message());
+        self.send_decon_time(srv);
     }
 
     /// Returns whether it was running.
     /// The text plugins put on the displays of the lifts.
     pub(crate) fn set_decon_text(&mut self, text: Option<String>) {
         if let Some((n, c)) = self.decon_id {
-            self.edit::<Decontamination>(n, c, 1).text = crate::state::Text(text);
+            self.edit::<Decontamination>(n, c, Decontamination::TEXT).text = crate::state::Text(text);
         }
     }
     pub(crate) fn disable_decon(&mut self, srv: &mut Server) -> bool {
@@ -149,12 +200,16 @@ impl World {
 
     pub(crate) fn override_decon(&mut self, srv: &mut Server, mut status: u8) {
         let Some((n, c)) = self.decon_id else { return };
-        if status == ACTIVE && !allowed!(self, srv, DecontaminationStarting {}) {
+        // 14.2.9 asks after it said so.
+        if !V14 && status == ACTIVE && !allowed!(self, srv, DecontaminationStarting {}) {
             // The timer would ask again in the next frame.
             status = DISABLED;
         }
         if self.decon_status() != status {
-            self.edit::<Decontamination>(n, c, 2).status = status;
+            self.edit::<Decontamination>(n, c, Decontamination::STATUS).status = status;
+        }
+        if V14 && status == ACTIVE && !allowed!(self, srv, DecontaminationStarting {}) {
+            return;
         }
         if status == ACTIVE {
             // FinishDecontamination, which ForceDecontamination calls as well.
@@ -163,13 +218,15 @@ impl World {
             self.lock_elevators(LIFTS, LOCK, true);
             self.evacuate_lifts(LIFTS);
             let config = &self.auth.config;
-            if config.auto_decon_broadcast_enabled {
+            if config.auto_decon_broadcast_enabled && !self.decon.older.begun {
                 self.facility_broadcast(
                     srv,
                     &config.auto_decon_broadcast_message,
                     config.auto_decon_broadcast_time,
                 );
             }
+            self.decon.older.begun = V14;
+            self.decon.older.look = 1.;
             tell!(self, srv, DecontaminationStarted {});
         } else {
             self.lock_elevators(LIFTS, LOCK, false);
@@ -179,7 +236,7 @@ impl World {
             }
             self.decon.players.clear();
         }
-        self.send_authenticated(srv, &self.decon.elapsed_message());
+        self.send_decon_time(srv);
     }
 
     fn set_decon_effect(&mut self, id: u32, enabled: bool) {
@@ -193,16 +250,51 @@ impl World {
         }
     }
 
+    /// ServersideSetup and UpdateTime of 14.2.9.
+    fn update_older_decon(&mut self, srv: &mut Server, dt: f32) {
+        if self.decon.older.stopped {
+            return;
+        }
+        let running = self.decon_status() == 0;
+        if running && self.decon.older.start == 0. && self.round_started() {
+            self.decon.older.start = srv.local_time();
+            #[cfg(feature = "v14")]
+            if let Some((n, c)) = self.decon_id {
+                self.edit::<Decontamination>(n, c, 1).start = srv.local_time();
+            }
+        }
+        if self.decon.older.start == 0. {
+            return;
+        }
+        self.decon.elapsed = (srv.local_time() - self.decon.older.start) as f32 + self.decon.older.offset;
+        if running {
+            if self.decon.older.joined < 10. {
+                self.decon.older.joined += dt;
+            }
+            if self.decon.elapsed > PHASES[self.decon.phase].minutes * 60. {
+                self.announce_decon(srv);
+            }
+        }
+    }
+
     pub(crate) fn update_decon(&mut self, srv: &mut Server, dt: f32) {
-        if self.decon_status() == 0 && self.round_started() {
+        if V14 {
+            self.update_older_decon(srv, dt);
+        } else if self.decon_status() == 0 && self.round_started() {
             self.decon.elapsed += dt;
             // UpdateCountdown advances at most once per frame, including after settime.
             if self.decon.elapsed > PHASES[self.decon.phase].minutes * 60. {
                 self.announce_decon(srv);
             }
         }
-        if self.decon_status() != ACTIVE {
+        if self.decon_status() != ACTIVE || V14 && !self.decon.older.begun {
             return;
+        }
+        // KillPlayers of 14.2.9 looks once a second who is there.
+        self.decon.older.look -= dt;
+        let look = !V14 || self.decon.older.look <= 0.;
+        if look {
+            self.decon.older.look = 1.;
         }
         let mut hubs = std::mem::take(&mut self.decon.hubs);
         self.fill_hub_ids(&mut hubs);
@@ -219,7 +311,8 @@ impl World {
                 .is_some_and(|e| e.values[DECONTAMINATING] != 0);
             let exposure = self.decon.players.entry(id).or_default();
             exposure.zone = zone.or(exposure.zone);
-            if exposure.zone != Some(LCZ) {
+            let there = if look { exposure.zone == Some(LCZ) } else { was_active };
+            if !there {
                 self.set_decon_effect(id, false);
                 continue;
             }
@@ -279,7 +372,7 @@ impl World {
                 self.override_decon(srv, ACTIVE);
                 (true, "Decontamination has begun.".into())
             }
-            Some("settime") => {
+            Some("settime") if !V14 => {
                 if status == DISABLED {
                     return (false, disabled());
                 }
@@ -297,7 +390,7 @@ impl World {
             }
             _ => (
                 false,
-                "Please specify a valid subcommand (status/enable/disable/settime)!".into(),
+                format!("Please specify a valid subcommand (status/enable/disable{})!", if V14 { "" } else { "/settime" }),
             ),
         }
     }

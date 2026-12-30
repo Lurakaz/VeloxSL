@@ -101,7 +101,7 @@ fn data() -> &'static Data {
     }
     static DATA: OnceLock<Data> = OnceLock::new();
     DATA.get_or_init(|| {
-        let raw: Raw = serde_json::from_str(include_str!("../../../../data/ragdolls.json")).unwrap();
+        let raw: Raw = serde_json::from_str(crate::data!("ragdolls.json")).unwrap();
         let variants = |v: Vec<Vec<RawBody>>| v.into_iter().map(load).collect();
         Data {
             prefabs: raw.prefabs.into_iter().map(|(id, v)| (id, load(v))).collect(),

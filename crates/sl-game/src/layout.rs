@@ -4,7 +4,7 @@ use crate::unity_random::UnityRandom;
 use crate::{
     roles::{RoleTypeId, SpawnPoint},
     world::{Behaviour, Component},
-    World,
+    World, V14,
 };
 use serde::Deserialize;
 use sl_core::{ComponentMeta, Identity, Server};
@@ -22,6 +22,7 @@ mod workstations;
 mod generators;
 pub(crate) mod rigs;
 pub(crate) mod recontainer;
+mod arrivals;
 mod helicopter;
 mod surface;
 pub(crate) mod geometry;
@@ -40,8 +41,11 @@ type Vec3 = [f32; 3];
 #[derive(Deserialize)]
 struct Tables {
     distributor: structures::Settings,
-    helicopter: helicopter::Prefab,
-    chaos_car: surface::Prefab,
+    /// Only in 15.0, like the car.
+    helicopter: Option<helicopter::Prefab>,
+    chaos_car: Option<surface::Prefab>,
+    /// Only in 14.2.9.
+    arrivals: Option<arrivals::Prefab>,
     charge: ChargeBox,
     hearing: Hearing,
     audio: HashMap<u8, f32>,
@@ -56,6 +60,14 @@ struct Tables {
     conditional: HashMap<i8, HashMap<u8, elevators::Conditional>>,
     #[serde(default)]
     scenarios: Vec<Scenario>,
+}
+impl Tables {
+    fn helicopter(&self) -> &helicopter::Prefab {
+        self.helicopter.as_ref().expect("a map with a helicopter")
+    }
+    fn chaos_car(&self) -> &surface::Prefab {
+        self.chaos_car.as_ref().expect("a map with a Chaos car")
+    }
 }
 /// DistributorScenario: MinSelections, MaxSelections, BlacklistedAttachments.
 #[derive(Deserialize)]
@@ -256,7 +268,7 @@ struct Bounds {
 }
 fn tables() -> &'static Tables {
     static DATA: OnceLock<Tables> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("../../../data/layout.json")).unwrap())
+    DATA.get_or_init(|| serde_json::from_str(crate::data!("layout.json")).unwrap())
 }
 
 #[cfg(test)]
@@ -497,6 +509,7 @@ pub(crate) struct Layout {
     pub(crate) recontainer: recontainer::Recontainer,
     helicopter: Option<helicopter::Sequence>,
     surface: surface::Surface,
+    arrivals: arrivals::Arrivals,
     room_coords: HashMap<[i32; 3], usize>,
     links: Vec<Link>,
     rooms: Vec<Placed>,
@@ -646,7 +659,7 @@ impl Layout {
             layout.room_coords.insert(room_coords(placed.position), i);
             // RoomIdentifier._additionalPreCullingPoints. These four
             // sharedassets2 prefabs each register the adjacent -X grid cell.
-            if matches!(placed.key, 407434 | 406220 | 391021 | 399234) {
+            if !V14 && matches!(placed.key, 407434 | 406220 | 391021 | 399234) {
                 layout.room_coords.insert(room_coords(placed.world([-15., 0., 0.])), i);
             }
             for (index, t) in placed.room.objects.iter().enumerate() {
@@ -909,7 +922,7 @@ impl Layout {
     /// RoomIdentifier.WorldspaceBounds as minimum and maximum corners.
     pub(crate) fn room_bounds(&self, index: usize) -> (Vec3, Vec3) {
         static DATA: OnceLock<HashMap<u32, [Vec3; 2]>> = OnceLock::new();
-        let data = DATA.get_or_init(|| serde_json::from_str(include_str!("../../../data/room_bounds.json")).unwrap());
+        let data = DATA.get_or_init(|| serde_json::from_str(crate::data!("room_bounds.json")).unwrap());
         let placed = &self.rooms[index];
         let [lo, hi] = data.get(&placed.key).copied().unwrap_or_default();
         let (a, b) = (placed.world(lo), placed.world(hi));
@@ -1096,6 +1109,10 @@ impl Registration {
         }
         if part.kind == "TeslaGate" {
             return Component::new(crate::tesla::TeslaState::default());
+        }
+        if part.kind == "StructurePositionSync" {
+            let (p, q) = part.pose.expect("the place of a structure");
+            return Component::new(crate::state::StructurePosition::new(spawn.room_pose * geometry::pose(p, q)));
         }
         let mut bytes = part.initial.clone();
         if part.door {
@@ -1337,7 +1354,10 @@ fn seeded_layout_and_spawn_anchors() {
             RoleTypeId::Scp096,
             RoleTypeId::Scp939,
             RoleTypeId::Scp953,
-        ] {
+        ]
+        .into_iter()
+        .take(crate::by_version(8, 9))
+        {
             let (position, point) = layout
                 .spawn(role)
                 .unwrap_or_else(|| panic!("missing {role:?} spawn for {seed}"));
@@ -1358,6 +1378,7 @@ fn seeded_layout_and_spawn_anchors() {
 }
 
 #[test]
+#[cfg_attr(feature = "v14", ignore = "numbers of the map of 15.0")]
 fn registration_streams() {
     for (seed, holiday, total, rooms, points, digest) in [
         (1, Holiday::None, 604, 469, 146, 0x1323656e1de1d444),

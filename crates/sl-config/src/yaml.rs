@@ -501,8 +501,9 @@ fn add_missing_template_keys(path: &Path, template: &[String]) -> io::Result<()>
     }
     let mut file = fs::OpenOptions::new().append(true).open(path)?;
     let header = format!(
-        "\r\n\r\n#ADDED BY CONFIG VALIDATOR - {} Game version: 15.0.0-public-beta-2-78f82a89\r\n",
-        timestamp()
+        "\r\n\r\n#ADDED BY CONFIG VALIDATOR - {} Game version: {}\r\n",
+        timestamp(),
+        crate::GAME_VERSION
     );
     if !scalars.is_empty() {
         write!(file, "{header}{}", scalars.join("\r\n"))?;

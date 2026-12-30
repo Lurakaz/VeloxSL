@@ -64,9 +64,14 @@ namespace VeloxSL.Bridge.Engine
         {
             if (hit.m_Collider != unasked) return UnityEngine.Object.FindObjectFromInstanceID(hit.m_Collider) as Collider;
             var found = Whose((byte)hit.m_UV.x, hit.m_FaceID, hit.m_Point);
-            hit.m_Collider = found.GetEntityId();
+            hit.m_Collider = Number(found);
             return found;
         }
+#if V14
+        private static int Number(Collider of) => of.GetInstanceID();
+#else
+        private static EntityId Number(Collider of) => of.GetEntityId();
+#endif
         private static Reader Ask(Ray ray, float distance, int mask, QueryTriggerInteraction triggers, bool all)
         {
             var w = Wire.Args();
@@ -200,6 +205,10 @@ namespace VeloxSL.Bridge.Engine
     [On(typeof(Physics))]
     internal static class PhysicsPatches
     {
+#if V14
+        // There is one scene, and nobody asks which.
+        [Replace] static PhysicsScene get_defaultPhysicsScene() => default;
+#endif
         [Replace] static RaycastHit[] Internal_RaycastAll(PhysicsScene physicsScene, Ray ray, float maxDistance, int mask, QueryTriggerInteraction queryTriggerInteraction) => Queries.Cast(ray, maxDistance, mask, queryTriggerInteraction).ToArray();
         [Replace] static RaycastHit[] Query_SphereCastAll(PhysicsScene physicsScene, Vector3 origin, float radius, Vector3 direction, float maxDistance, int mask, QueryTriggerInteraction queryTriggerInteraction) =>
             Queries.AllMet(Queries.Form.Ball(origin, radius), direction, maxDistance, mask, queryTriggerInteraction);
@@ -218,7 +227,9 @@ namespace VeloxSL.Bridge.Engine
     internal static class HitPatches
     {
         [Replace] static Collider get_collider(ref RaycastHit self) => Queries.Touched(ref self);
+#if !V14
         [Replace] static EntityId get_colliderEntityId(ref RaycastHit self) { Queries.Touched(ref self); return self.m_Collider; }
+#endif
         [Replace] static int get_colliderInstanceID(ref RaycastHit self) { var on = Queries.Touched(ref self); return on is null ? 0 : on.GetInstanceID(); }
     }
 }

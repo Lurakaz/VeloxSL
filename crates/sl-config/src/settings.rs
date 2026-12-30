@@ -1,6 +1,6 @@
 //! Effective gameplay, transport and startup settings from ConfigFile and ServerInitializer.
 
-use crate::{ConfigPaths, YamlConfig};
+use crate::{ConfigPaths, YamlConfig, V14};
 use std::{collections::HashSet, io, net::IpAddr};
 use tracing::warn;
 
@@ -196,6 +196,11 @@ pub struct GameConfig {
     pub end_round_on_one_player: bool,
     /// Seconds from the round summary to the restart, clamped to 5..=1000 by RoundSummary.
     pub auto_round_restart_time: i32,
+    /// 14.2.9: whether the clients keep their connection when the next round begins, the seconds until they load the map
+    /// then, and how long they stay away when the server itself restarts.
+    pub enable_fast_round_restart: bool,
+    pub fast_round_restart_delay: f32,
+    pub full_restart_rejoin_time: i32,
     /// `RoundRestart.ServerRestartRound`: reboot the process after this many rounds (0 = never).
     pub restart_after_rounds: i32,
     pub disable_decontamination: bool,
@@ -478,7 +483,7 @@ impl GameConfig {
             idle_mode_preauth_time: config.get_uint("idle_mode_preauth_time", 30000),
             idle_mode_tickrate: tickrate(config, "idle_mode_tickrate", 1),
             server_list_port_override: config.get_ushort("server_list_port_override", 0),
-            team_respawn_queue: config.get_string("team_respawn_queue","4034134031441404134041434414"),
+            team_respawn_queue: config.get_string("team_respawn_queue", if V14 { "4014314031441404134041434414" } else { "4034134031441404134041434414" }),
             late_join_time: config.get_float("late_join_time",0.),
             stamina_balance_use: config.get_float("stamina_balance_use", 0.05),
             stamina_balance_immunity: config.get_float("stamina_balance_immunity", 3.),
@@ -489,6 +494,9 @@ impl GameConfig {
             lobby_waiting_time: config.get_short("lobby_waiting_time", 20),
             end_round_on_one_player: config.get_bool("end_round_on_one_player", false),
             auto_round_restart_time: config.get_int("auto_round_restart_time", 10),
+            enable_fast_round_restart: config.get_bool("enable_fast_round_restart", false),
+            fast_round_restart_delay: config.get_float("fast_round_restart_delay", 3.2),
+            full_restart_rejoin_time: config.get_int("full_restart_rejoin_time", 25),
             restart_after_rounds: config.get_int("restart_after_rounds", 0),
             disable_decontamination: config.get_bool("disable_decontamination", false),
             scp914_mode: parse_scp914_mode(&config.get_string("914_mode", "default")),
@@ -497,7 +505,7 @@ impl GameConfig {
                 config.get_sbyte("limit_category_medical", 3), -1,
                 config.get_sbyte("limit_category_firearm", 1),
                 config.get_sbyte("limit_category_grenade", 2),
-                config.get_sbyte("limit_category_scpitem", 2), -1, 127, -1,
+                config.get_sbyte("limit_category_scpitem", if V14 { 3 } else { 2 }), -1, 127, -1,
             ],
             ammo_limits: [
                 config.get_ushort("limit_ammo9x19", 40),
@@ -508,10 +516,10 @@ impl GameConfig {
             ],
             friendly_fire: config.get_bool("friendly_fire", false),
             friendly_fire_multiplier: config.get_float("friendly_fire_multiplier", 0.4),
-            spawn_protect_enabled: config.get_bool("spawn_protect_enabled", true),
+            spawn_protect_enabled: config.get_bool("spawn_protect_enabled", !V14),
             spawn_protect_can_shoot: config.get_bool("spawn_protect_can_shoot", false),
-            spawn_protect_prevent_all: config.get_bool("spawn_protect_prevent_all", true),
-            spawn_protect_time: config.get_float("spawn_protect_time", 12.),
+            spawn_protect_prevent_all: config.get_bool("spawn_protect_prevent_all", !V14),
+            spawn_protect_time: config.get_float("spawn_protect_time", if V14 { 8. } else { 12. }),
             spawn_protect_team: config.get_int_list("spawn_protect_team").unwrap_or_default(),
             keep_items_after_escaping: config.get_bool("keep_items_after_escaping", true),
             enable_whitelist,

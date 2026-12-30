@@ -7,7 +7,7 @@ use super::{
 use crate::{
     roles::SpawnPoint,
     world::{Behaviour, Component},
-    World,
+    World, V14,
 };
 use rapier3d::prelude::*;
 use serde::Deserialize;
@@ -202,6 +202,10 @@ pub(crate) struct Chamber {
     reach: f32,
 }
 impl Prefab {
+    /// How long it is on its way. 14.2.9 compensates the lag for each half.
+    fn moving(&self) -> f32 {
+        self.travel - if V14 { 2. * self.lag } else { self.lag }
+    }
     fn reach(&self) -> f32 {
         // The curve that shrinks the bounds stays below two.
         let scale = self.stop_scale.unwrap_or([1.; 3]).into_iter().fold(self.length_scale.unwrap_or(1.).abs().max(1.), |a, b| a * b.abs().max(1.));
@@ -212,7 +216,7 @@ impl Prefab {
 impl Chamber {
     /// ElevatorAutoReturn sits on the chambers of SCP-914 and the cargo lift.
     fn returns(&self) -> bool {
-        matches!(self.prefab.asset, 1939239137 | 1323017091)
+        if V14 { !self.prefab.random } else { matches!(self.prefab.asset, 1939239137 | 1323017091) }
     }
     pub(crate) fn position(&self) -> Vec3 {
         self.pose.translation.vector.into()
@@ -347,7 +351,7 @@ impl Chamber {
     }
     fn sample_pose(&self, seconds: f32) -> Pose {
         let p = self.prefab;
-        let progress = (seconds / (p.travel - p.lag)).clamp(0., 1.);
+        let progress = (seconds / p.moving()).clamp(0., 1.);
         let arriving = self.phase == Phase::Arriving;
         let up = self.to > self.from;
         let (stop, t) = if arriving {
@@ -378,7 +382,7 @@ impl Chamber {
         };
         let turn = sample(
             &p.rotation_curve,
-            (seconds / p.travel - p.turn) / (1. - 2. * p.turn),
+            (if V14 { progress } else { seconds / p.travel } - p.turn) / (1. - 2. * p.turn),
         );
         let a = self.stops[self.from].target.rotation;
         let mut b = self.stops[self.to].target.rotation;
@@ -542,11 +546,9 @@ impl Layout {
             stops.sort_by(|a, b| a.target.translation.y.total_cmp(&b.target.translation.y));
             let p = prefabs.get(&group).unwrap_or(&prefabs[&-1]);
 
-            let level = if p.random {
-                crate::unity_random::stream().index(stops.len())
-            } else {
-                0
-            };
+            // ElevatorAutoReturn of 14.2.9 overrules the random level.
+            let level = if p.random || V14 { crate::unity_random::stream().index(stops.len()) } else { 0 };
+            let level = if p.random { level } else { 0 };
             // Instantiate(original, null) preserves the prefab root. Even the
             // miniwave resizer is untouched until the first Update.
             let (position, rotation) = crate::facility::prefab_root(p.asset);
@@ -980,7 +982,7 @@ impl World {
             if c.elapsed == Some(0.) && c.phase == Phase::MovingAway {
                 continue;
             }
-            let travel = p.travel - p.lag;
+            let travel = p.moving();
             let arrived = c.phase == Phase::Arriving && time >= travel;
             c.pose = if arrived {
                 c.stops[c.to].target
@@ -989,6 +991,10 @@ impl World {
             };
             if c.phase == Phase::MovingAway && time >= travel * p.teleport {
                 c.phase = Phase::Arriving;
+                // 14.2.9 has a stopwatch for each half.
+                if V14 {
+                    c.elapsed = Some(travel * p.teleport);
+                }
             }
             c.delta = Some(Pose::identity());
             self.layout
@@ -1144,7 +1150,7 @@ async fn riding_a_turning_elevator() {
     world.on_add_player(&mut srv, 1);
     let player = srv.connection(1).unwrap().identity.unwrap();
     // Gate A01 changes both yaw and zone, whichever floor Unity picked at startup.
-    assert_eq!(world.layout.elevators.len(), 20);
+    assert_eq!(world.layout.elevators.len(), crate::by_version(11, 20));
     assert!(world.layout.elevators.iter().all(|c| c.stops.len() == 2));
     let c = &world.layout.elevators[0];
     assert_eq!(c.stops.len(), 2);
@@ -1270,6 +1276,10 @@ async fn riding_a_turning_elevator() {
                 * Rotation::from_axis_angle(&Vector::y_axis(), point.yaw.to_radians()))
         ) < 0.001
     );
+    if crate::V14 {
+        // The lifts of the small waves came with 15.0.
+        return net.stop();
+    }
     let mini = world
         .layout
         .elevators

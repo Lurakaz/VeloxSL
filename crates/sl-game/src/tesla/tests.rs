@@ -50,8 +50,8 @@ fn serialize(world: &mut World, n: u32, c: usize, initial: bool) -> Vec<u8> {
 fn rpc_hashes_match_the_weaved_constants() {
     assert_eq!(function_hash(DO_IDLE), 482546151u32 as u16);
     assert_eq!(function_hash(DONE_IDLING), (-243325925i32) as u16);
-    assert_eq!(function_hash(PLAY_ANIMATION), 353132505u32 as u16);
-    assert_eq!(function_hash(INSTANT_BURST), (-283039236i32) as u16);
+    assert_eq!(function_hash(PLAY_ANIMATION), crate::by_version(2031582250u32, 353132505) as u16);
+    assert_eq!(function_hash(INSTANT_BURST), crate::by_version(-684941977i32, -283039236) as u16);
 }
 
 #[tokio::test]
@@ -93,12 +93,12 @@ async fn player_in_range_idles_then_bursts_with_windup_and_cooldown() {
         l.world.update_teslas(&mut l.server, 0.02);
     }
     let got: Vec<_> = rpcs(&mut l, watcher).into_iter().filter(|r| r.0 == net).collect();
-    assert_eq!(got, [(net, function_hash(PLAY_ANIMATION), vec![1])]);
+    assert_eq!(got, [(net, function_hash(PLAY_ANIMATION), crate::by_version(vec![], vec![1]))]);
     for _ in 0..3 {
         l.world.update_teslas(&mut l.server, 0.02);
     }
     let got: Vec<_> = rpcs(&mut l, watcher).into_iter().filter(|r| r.0 == net).collect();
-    assert_eq!(got, [(net, function_hash(PLAY_ANIMATION), vec![1])]);
+    assert_eq!(got, [(net, function_hash(PLAY_ANIMATION), crate::by_version(vec![], vec![1]))]);
 
     // Leaving stops the idle loop.
     place(&mut l, a, [gate[0] + 50., gate[1], gate[2]]);

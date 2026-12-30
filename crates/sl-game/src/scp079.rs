@@ -1,5 +1,5 @@
 //! SCP-079 camera state is per role. The shared map allocates sync IDs.
-use crate::{roles::RoleTypeId as Role, subroutines::Recipients, World};
+use crate::{roles::RoleTypeId as Role, subroutines::Recipients, World, V14};
 use sl_core::{ConnId, Server};
 use sl_mirror::{NetworkReader, NetworkWriter};
 use sl_plugin::api::{Camera, Player};
@@ -73,8 +73,10 @@ impl Computer {
 impl World {
     pub(crate) fn start_computer(&mut self, srv: &Server, id: u32) {
         let mut pc = Computer {
-            current: self.layout.first_camera(self.warhead.detonated),
+            current: self.layout.first_camera(!V14 && self.warhead.detonated),
             teams: [true; 4],
+            // Scp079AuxManager.SpawnObject: 15.0 begins with nothing.
+            aux: if V14 { 100. } else { 0. },
             ..Default::default()
         };
         pc.scanner.tracked = vec![None; scanner::TRACKER_SIZE];
@@ -216,7 +218,7 @@ impl World {
                 let cost = from.cost(to);
                 if cost > pc.aux {
                     NOT_ENOUGH_AUX
-                } else if pc.lost(srv.local_time()) || (self.warhead.detonated && to.zone != 4) {
+                } else if pc.lost(srv.local_time()) || (!V14 && self.warhead.detonated && to.zone != 4) {
                     SIGNAL_LOST
                 } else if requested == before {
                     pc.aux -= cost;
@@ -321,7 +323,7 @@ impl World {
             return;
         };
         let now = srv.local_time();
-        if self.warhead.detonated && self.layout.camera(pc.current).is_some_and(|c| c.zone != 4) {
+        if !V14 && self.warhead.detonated && self.layout.camera(pc.current).is_some_and(|c| c.zone != 4) {
             pc.current = self.layout.first_camera(true);
             pc.axes = None;
             pc.recovery = now + 3.;
@@ -344,12 +346,20 @@ impl World {
         pc.aux = if pc.lost(now) {
             0.
         } else {
-            let rate = if pc.locked.is_some() || !pc.lockdown.is_empty() {
+            // Scp079LockdownRoomAbility._regenerationPerTier and Scp079SpeakerAbility._regenMultiplier.
+            let lockdown = match pc.lockdown.is_empty() {
+                true => 1.,
+                false if V14 && pc.tier() == 4 => 0.5,
+                false => 0.,
+            };
+            let rate = if pc.locked.is_some() {
                 0.
             } else {
                 // Scp079ScannerZoneSelector.AuxRegenMultiplier.
                 let zones = pc.zones.iter().filter(|&&z| z).count();
-                [2.5, 3., 3.5, 4., 5.][pc.tier()] / (1 << zones) as f32
+                let speaker = if V14 && pc.speaking { 0.5 } else { 1. };
+                let per_tier: [f32; 5] = if V14 { [1.9, 2.5, 4.1, 5.1, 6.9] } else { [2.5, 3., 3.5, 4., 5.] };
+                per_tier[pc.tier()] * lockdown * speaker / (1 << zones) as f32
             };
             (pc.aux + dt * rate).min(pc.max_aux())
         };
@@ -450,7 +460,7 @@ mod tests {
         press(&mut l, "Scp079LockdownRoomAbility");
         assert!(l.world.computers[&a].lockdown.is_empty() && spy.took::<Scp079LockedRoom>().is_empty());
         spy.on(|_: &mut Scp079LockingRoom| {});
-        assert_eq!(press(&mut l, "Scp079LockdownRoomAbility").1, 80.);
+        assert_eq!(press(&mut l, "Scp079LockdownRoomAbility").1, crate::by_version(100., 80.));
         assert_eq!(spy.took::<Scp079LockedRoom>()[0].room, Room(room as u32));
         l.world.computers.get_mut(&a).unwrap().next_lockdown -= 7.;
         let lab = crate::plugins::tests::LabSpy::new(&mut l);
@@ -505,6 +515,9 @@ mod tests {
         let dest = l.world.layout.first_camera(true);
         let cost = cam.cost(l.world.layout.camera(dest).unwrap());
         assert_eq!(cost, 35.);
+        // SCP-079 of 14.2.9 begins with something.
+        assert_eq!(l.world.computers[&a].aux, crate::by_version(100., 0.));
+        l.world.computers.get_mut(&a).unwrap().aux = 0.;
         let [lo, hi] = dest.to_le_bytes();
         l.drain();
         cmd(&mut l, 6, vec![2, lo, hi]);
@@ -516,7 +529,7 @@ mod tests {
             &l.outgoing(a, MESSAGE)[0][5..],
             &[4, 0, x, y, NOT_ENOUGH_AUX]
         );
-        l.world.tick_computer(&mut l.server, a, 40.);
+        l.world.tick_computer(&mut l.server, a, 60.);
         l.drain();
         cmd(&mut l, 6, vec![0, lo, hi]);
         assert_eq!(&l.outgoing(a, MESSAGE)[0][5..], &[4, 0, lo, hi, 0]);

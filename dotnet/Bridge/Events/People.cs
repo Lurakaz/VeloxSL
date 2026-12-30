@@ -15,7 +15,6 @@ using PlayerRoles.FirstPersonControl;
 using PlayerStatsSystem;
 using VeloxSL.Bridge.Game;
 using UnityEngine;
-using ItemType = InventorySystem.Items.ItemType;
 using P = Patina;
 
 namespace VeloxSL.Bridge.Events
@@ -250,23 +249,31 @@ namespace VeloxSL.Bridge.Events
             {
                 Back(a.CanJoin, null, false);
                 if (!a.CanJoin) return;
-                CustomLiteNetLib4MirrorTransport.UserIds[EndPoint(address)] = new PreauthItem(e.UserId);
+                Remember(EndPoint(address), e.UserId);
                 PlayerEvents.OnPreAuthenticated(new PlayerPreAuthenticatedEventArgs(e.UserId, e.IpAddress, expiration, flags, e.Country, signature, Request(address, data, position - Head(address)), position));
             }
+        }
+        /// <summary>Who comes from this address. The game forgets it after 200 seconds.</summary>
+        private static void Remember(IPEndPoint address, string user)
+        {
+            var known = CustomLiteNetLib4MirrorTransport.UserIds;
+            var old = DateTime.Now.AddSeconds(-200).Ticks;
+            foreach (var one in known) if (one.Value.Added <= old) known.TryRemove(one.Key, out _);
+            known[address] = new PreauthItem(user);
         }
         /// <summary>What plugins put into the part of the game's method before the one with the event. It ends where the server asks whether everybody has to wait.</summary>
         private static bool Passes(string address, byte[] data)
         {
             if (!Patched.Is(typeof(CustomLiteNetLib4MirrorTransport), nameof(CustomLiteNetLib4MirrorTransport.ProcessConnectionRequest))) return true;
-            var (challenge, logs) = (CustomLiteNetLib4MirrorTransport.UseChallenge, CustomLiteNetLib4MirrorTransport.DisplayPreauthLogs);
+            var (challenge, limit, logs) = (CustomLiteNetLib4MirrorTransport.UseChallenge, CustomLiteNetLib4MirrorTransport.IpRateLimiting, CustomLiteNetLib4MirrorTransport.DisplayPreauthLogs);
             request = Request(address, data, 0);
             (refusal, forced) = (null, true);
-            // The server has asked the client for its answer already.
-            CustomLiteNetLib4MirrorTransport.UseChallenge = false;
+            // The server has asked the client for its answer already, and has seen how often he comes. Nothing here would forget him again.
+            CustomLiteNetLib4MirrorTransport.UseChallenge = CustomLiteNetLib4MirrorTransport.IpRateLimiting = false;
             try { return Gate.Reaches(() => ((CustomLiteNetLib4MirrorTransport)Mirror.Transport.active).ProcessConnectionRequest(request), _ => CustomLiteNetLib4MirrorTransport.DisplayPreauthLogs = false); }
             finally
             {
-                (CustomLiteNetLib4MirrorTransport.UseChallenge, CustomLiteNetLib4MirrorTransport.DisplayPreauthLogs) = (challenge, logs);
+                (CustomLiteNetLib4MirrorTransport.UseChallenge, CustomLiteNetLib4MirrorTransport.IpRateLimiting, CustomLiteNetLib4MirrorTransport.DisplayPreauthLogs) = (challenge, limit, logs);
                 request = null;
             }
         }

@@ -8,7 +8,7 @@ use crate::{
     round::CommandSender,
     server_logs::{Module, Type},
     world::{Behaviour, Component},
-    World,
+    World, V14,
 };
 use rapier3d::prelude::*;
 use serde::Deserialize;
@@ -94,7 +94,7 @@ pub(crate) fn prepare() {
 }
 fn data() -> &'static Data {
     static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("../../../data/toys.json")).unwrap())
+    DATA.get_or_init(|| serde_json::from_str(crate::data!("toys.json")).unwrap())
 }
 
 /// The toys in NetworkClient.prefabs order, NetFastResources._resources.
@@ -176,6 +176,8 @@ impl Kind {
     }
     fn write(&self, i: usize, w: &mut NetworkWriter) -> Wire<()> {
         match (self, i) {
+            // Clients break on a shape they don't have.
+            (Self::Primitive { shape, .. }, 0) if V14 && !(0..=5).contains(shape) => 0i32.write_to(w),
             (Self::Primitive { shape, .. } | Self::Interactable { shape, .. }, 0) => shape.write_to(w),
             (Self::Primitive { color, .. }, 1) => color.write_to(w),
             (Self::Primitive { flags, .. }, _) => flags.write_to(w),
@@ -199,7 +201,9 @@ impl Kind {
             (Self::Camera { label, .. }, 0) => w.write_string(Some(label)),
             // RoomReaderWriters.WriteRoomIdentifier with MainCoords.
             (Self::Camera { room, .. }, 1) => {
-                room.is_some().write_to(w)?;
+                if !V14 {
+                    room.is_some().write_to(w)?;
+                }
                 room.unwrap_or_default().iter().try_for_each(|&v| (v as i8).write_to(w))
             }
             (Self::Camera { constraints, .. }, i) => constraints[i - 2].iter().try_for_each(|v| v.write_to(w)),
@@ -238,7 +242,7 @@ impl Kind {
             (Self::Capybara { collisions }, _) => *collisions = r.read_bool()?,
             (Self::Camera { label, .. }, 0) => *label = r.read_string()?.unwrap_or_default().into(),
             (Self::Camera { room, .. }, 1) => {
-                let there = r.read_bool()?;
+                let there = V14 || r.read_bool()?;
                 let coords = [r.read_i8()?, r.read_i8()?, r.read_i8()?].map(i32::from);
                 *room = there.then_some(coords);
             }
@@ -283,7 +287,7 @@ impl Toy {
         let r = &mut NetworkReader::new(state);
         let mut arguments = Vec::new();
         match self.kind {
-            Kind::Interactable { .. } => drop(sync::read_snapshot::<u32>(r)?),
+            Kind::Interactable { .. } if !V14 => drop(sync::read_snapshot::<u32>(r)?),
             Kind::Text { .. } => arguments = sync::read_snapshot::<Text>(r)?.0,
             _ => {}
         }
@@ -313,9 +317,9 @@ impl Toy {
 }
 impl Behaviour for Toy {
     fn serialize_objects(&self, w: &mut NetworkWriter, initial: bool) -> Wire<()> {
-        // `_playerInteractionDuration` stays empty.
+        // `_playerInteractionDuration` stays empty. 14.2.9 has none.
         match self.kind {
-            Kind::Interactable { .. } if initial => sync::write_snapshot::<u32>(w, &[], 0),
+            Kind::Interactable { .. } if initial && !V14 => sync::write_snapshot::<u32>(w, &[], 0),
             Kind::Text { .. } if initial => sync::write_snapshot(w, &self.arguments, 0),
             Kind::Text { .. } if self.rewritten.replace(false) => {
                 // SyncList: everything goes, then the new ones come.
@@ -420,11 +424,15 @@ fn boolean(arg: Option<&&str>) -> Option<bool> {
     }
 }
 
-/// PrimitiveToyType.
-pub(crate) const PRIMITIVES: [&str; 11] = [
-    "Sphere", "Capsule", "Cylinder", "Cube", "Plane", "Quad", "Cone", "Triangle", "TriangleSolid", "Triangle90",
-    "Triangle90Solid",
-];
+/// PrimitiveToyType, or UnityEngine.PrimitiveType with the first six.
+pub(crate) const PRIMITIVES: &[&str] = if V14 {
+    &["Sphere", "Capsule", "Cylinder", "Cube", "Plane", "Quad"]
+} else {
+    &[
+        "Sphere", "Capsule", "Cylinder", "Cube", "Plane", "Quad", "Cone", "Triangle", "TriangleSolid", "Triangle90",
+        "Triangle90Solid",
+    ]
+};
 const CUBE: i32 = 3;
 /// PrimitiveObjectToy.SetPrimitive: a BoxCollider or the scaled mesh.
 fn primitive_shape(kind: i32, [x, y, z]: Vec3) -> Option<SharedShape> {
@@ -491,7 +499,7 @@ impl World {
             "PrimitiveObjectToy" => {
                 scale = number(args.get(2), 1.);
                 let kind = Kind::Primitive {
-                    shape: args.first().and_then(|a| parse_enum(a, &PRIMITIVES)).unwrap_or(0),
+                    shape: args.first().and_then(|a| parse_enum(a, PRIMITIVES)).unwrap_or(0),
                     color: args.get(1).and_then(|a| html_color(a)).unwrap_or([0.5, 0.5, 0.5, 1.]),
                     flags: args.get(3).and_then(|a| parse_flags(a)).unwrap_or(u8::MAX),
                 };

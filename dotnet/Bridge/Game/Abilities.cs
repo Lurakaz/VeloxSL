@@ -19,7 +19,9 @@ using PlayerRoles.PlayableScps.Scp173;
 using PlayerRoles.PlayableScps.Scp3114;
 using PlayerRoles.PlayableScps.Scp939;
 using PlayerRoles.PlayableScps.Scp939.Mimicry;
+#if !V14
 using PlayerRoles.PlayableScps.Scp953;
+#endif
 using PlayerRoles.Ragdolls;
 using PlayerRoles.Subroutines;
 using RelativePositioning;
@@ -115,7 +117,9 @@ namespace VeloxSL.Bridge.Game
                 var before = a.TargetSubmerged;
                 a.TargetSubmerged = r.ReadBool();
                 a.TargetTransitionDuration = r.ReadFloat();
+#if !V14
                 r.ReadByte();
+#endif
                 a._submergeCooldown.ReadCooldown(r);
                 if (before != a.TargetSubmerged) a._toggleTime = a.CurTime;
             });
@@ -133,7 +137,11 @@ namespace VeloxSL.Bridge.Game
                 if (!r.ReadBool()) { a._duration.Reset(); a.Cooldown.ReadCooldown(r); return; }
                 if (!a.IsActive) a._duration.Start();
                 var left = r.ReadUShort();
+#if V14
+                a._disableTime = left == 0 ? 0 : a.Elapsed + left / 1000f;
+#else
                 a._autoDisableTime = left == 0 ? 0 : a.Elapsed + left / 1000f;
+#endif
             });
             On<Scp173ObserversTracker>((a, r) => a._curObservers = r.ReadByte());
             On<Scp173TantrumAbility>((a, r) => a.Cooldown.ReadCooldown(r));
@@ -178,11 +186,13 @@ namespace VeloxSL.Bridge.Game
                 a.SyncTarget = r.Remaining > 0 && r.TryReadReferenceHub(out var target) && HitboxIdentity.IsEnemy(a.Owner, target) ? new Scp3114Strangle.StrangleTarget(target, r) : (Scp3114Strangle.StrangleTarget?)null;
             });
 
+#if !V14
             On<Scp953BewitchAbility>((a, r) => { if (r.ReadByte() == 0) a.Cooldown.ReadCooldown(r); });
             On<Scp953EssenceController>((a, r) => a.IsLastScpStanding = r.ReadBool());
             On<Scp953FoxHuntAbility>((a, r) => { a.IsHunting.Read(r); a.Cooldown.ReadCooldown(r); });
             On<Scp953PolymorphicAbility>((a, r) => { r.ReadByte(); a._cooldown.ReadCooldown(r); });
             On<Scp953PounceAbility>((a, r) => { a._recoveryCooldown.ReadCooldown(r); if (r.Remaining < 2) return; a.IsKeyHeld = r.ReadBool(); a._state = (Scp953PounceState)r.ReadByte(); });
+#endif
 
             On<Scp1507SwarmAbility>((a, r) => a._flockSize = r.ReadByte());
             On<Scp1507VocalizeAbility>((a, r) => a.Cooldown.ReadCooldown(r));

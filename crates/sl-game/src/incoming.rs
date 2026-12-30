@@ -4,6 +4,7 @@ use crate::{
     auth::Response,
     channel::Envelope,
     wire::{AUTH, ENVELOPE},
+    V14,
 };
 use sl_mirror::{message_id, Error, NetworkReader, Result};
 
@@ -56,12 +57,14 @@ pub fn name(id: u16) -> &'static str {
 pub fn handlers() -> Vec<(u16, bool)> {
     MESSAGES
         .iter()
+        // Three of them are new in 15.0.
+        .filter(|(kind, _)| !(V14 && matches!(kind, Kind::Dialog | Kind::Canvas | Kind::Phone)))
         .map(|(kind, name)| (message_id(name), !matches!(kind, Kind::Canvas)))
         .collect()
 }
 pub enum Incoming<'a> {
     Attachments(u32),
-    /// DisarmMessage: PlayerId and whether to disarm.
+    /// DisarmMessage: PlayerId (in 14.2.9 the netId) and whether to disarm.
     Disarm(u32, bool),
     Autosync { serial: u16, kind: u8, payload: &'a [u8] },
     Emotion { hub: u32, preset: u8 },
@@ -226,7 +229,7 @@ pub fn read<'a>(id: u16, r: &mut NetworkReader<'a>) -> Result<Incoming<'a>> {
         }
         Kind::Canvas => Save(Setting::Canvas(r.read_i32()?)),
         Kind::Disarm => {
-            let player = hub(r)?;
+            let player = if V14 { r.read_u32()? } else { hub(r)? };
             Incoming::Disarm(player, r.read_bool()?)
         }
         Kind::Autosync => Incoming::Autosync {
@@ -276,7 +279,7 @@ pub fn read<'a>(id: u16, r: &mut NetworkReader<'a>) -> Result<Incoming<'a>> {
         Kind::GroupMute => Save(Setting::GroupMute(r.read_u8()?)),
         Kind::Tesla => Incoming::TeslaHit {
             gate: r.read_network_behaviour()?,
-            reason: r.read_u8()?,
+            reason: if V14 { 0 } else { r.read_u8()? },
         },
         Kind::SettingsResponse => {
             let code = r.read_u8()?;
@@ -319,6 +322,12 @@ fn every_handler_checks_its_body() {
     ];
     assert_eq!(sizes.len(), MESSAGES.len());
     for ((_, name), size) in MESSAGES.iter().zip(sizes) {
+        // 14.2.9 names a player by his netId, and TeslaHitMsg has no reason.
+        let size = match *name {
+            "InventorySystem.Disarming.DisarmMessage" if V14 => 5,
+            "TeslaHitMsg" if V14 => 4,
+            _ => size,
+        };
         let mut body = vec![0; size];
         if *name == AUTH {
             body = vec![1, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0];

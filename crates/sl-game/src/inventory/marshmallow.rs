@@ -196,7 +196,7 @@ impl World {
         let target = attack.reported().filter(|&t| {
             t != id
                 && self.current_role(t).is_some()
-                && (evil || self.may_hurt(team, t))
+                && (evil || crate::V14 && self.effect(t, super::effects::index::MARSHMALLOW) != 0 || self.may_hurt(team, t))
                 && attack.score(self, srv, t, OFFSET, RADIUS).is_some()
         });
         let mut hit = false;

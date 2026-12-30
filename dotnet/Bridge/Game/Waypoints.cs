@@ -37,7 +37,12 @@ namespace VeloxSL.Bridge.Game
             if (known is object && known != null && known._id == id) return known;
             // The others come and go, so they are only looked for when somebody asks.
             WaypointBase found = null;
-            if (id < First && Of.Lift(new Patina.Elevator(id - 1u)) is ElevatorChamber lift && lift != null) found = lift.Waypoint;
+            if (id < First && Of.Lift(new Patina.Elevator(id - 1u)) is ElevatorChamber lift && lift != null) found = lift.
+#if V14
+                _waypoint;
+#else
+                Waypoint;
+#endif
             if (found is null) foreach (var toy in LabApi.Features.Wrappers.WaypointToy.List) if (toy.Base != null && toy.Base._waypointId == id) found = toy.Base._waypoint;
             if (found is object || known is object) Put(id, found);
             return found;

@@ -49,6 +49,7 @@ mod tests {
     };
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn frames_are_relayed_and_settings_clamped() {
         let mut l = Lobby::new(2, Default::default()).await;
         let (a, b) = (l.players[0], l.players[1]);

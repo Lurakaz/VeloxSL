@@ -15,7 +15,6 @@ using InventorySystem.Items.Usables.Scp330;
 using VeloxSL.Bridge.Events;
 using VeloxSL.Bridge.Game;
 using UnityEngine;
-using ItemType = InventorySystem.Items.ItemType;
 using P = Patina;
 
 namespace VeloxSL.Bridge.Acts
@@ -24,7 +23,7 @@ namespace VeloxSL.Bridge.Acts
     internal static class ModelPatches
     {
         /// <summary>The model of a weapon has a lamp, a laser and counters for whoever sees them. Here it knows what it shows.</summary>
-        [Replace] static void Setup(FirearmWorldmodel self, InventorySystem.Items.Identifiers.ItemIdentifier identifier, FirearmWorldmodelType worldmodelType, uint attachmentCode)
+        [Replace] static void Setup(FirearmWorldmodel self, ItemIdentifier identifier, FirearmWorldmodelType worldmodelType, uint attachmentCode)
         {
             self.Unlink();
             (self.Identifier, self.WorldmodelType, self.AttachmentCode) = (identifier, worldmodelType, attachmentCode);
@@ -35,9 +34,27 @@ namespace VeloxSL.Bridge.Acts
     }
     internal static class Pickups
     {
+#if V14
+        /// <summary>All there are. The game for 14.2.9 has no list of them.</summary>
+        public static readonly List<ItemPickupBase> All = new List<ItemPickupBase>(100);
+        [On(typeof(ItemPickupBase))]
+        internal static class ListPatches
+        {
+            [Before] static void Awake(ItemPickupBase self) => All.Add(self);
+            [Before] static void OnDestroy(ItemPickupBase self) => All.Remove(self);
+        }
+#else
+        public static List<ItemPickupBase> All => ItemPickupBase._allInstances;
+        [On(typeof(ItemPickupBase))]
+        internal static class ListPatches
+        {
+            // In the game a pickup leaves the list when it destroys itself. Here it is mostly the server that does that.
+            [Before] static void OnDestroy(ItemPickupBase self) => All.Remove(self);
+        }
+#endif
         public static ItemPickupBase With(ushort serial)
         {
-            foreach (var pickup in ItemPickupBase._allInstances) if (pickup != null && pickup.netId != 0 && pickup.Info.Serial == serial) return pickup;
+            foreach (var pickup in All) if (pickup != null && pickup.netId != 0 && pickup.Info.Serial == serial) return pickup;
             return null;
         }
         public static P.Pickup To(ItemPickupBase pickup) => pickup == null || pickup.netId == 0 ? null : new P.Pickup(pickup.netId);

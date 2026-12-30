@@ -12,7 +12,7 @@ namespace VeloxSL.Bridge.Engine
     [On(typeof(Object))]
     internal static class ObjectPatches
     {
-        [Replace] static EntityId GetEntityId(Object self) => Entity(World.Get(self)?.Id ?? 0);
+        [Replace, Newer] static EntityId GetEntityId(Object self) => Entity(World.Get(self)?.Id ?? 0);
         [Replace] static int GetInstanceID(Object self) => World.Get(self)?.Id ?? 0;
         // Unlike in the engine this stays the same when the object is destroyed, so that dictionaries still find it.
         [Replace] static int GetHashCode(Object self) => RuntimeHelpers.GetHashCode(self);

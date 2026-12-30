@@ -186,6 +186,8 @@ impl RoundHost for Access<'_> {
         }
     }
     fn restart(&mut self) {
+        // LabAPI's Round.Restart of 14.2.9 changes the setting for as long as this takes.
+        self.world.round.restart_fast = crate::V14.then_some(self.world.auth.config.enable_fast_round_restart);
         self.world.round.restart_pending = true;
     }
     fn end(&mut self) {

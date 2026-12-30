@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Runs plugins written for LabAPI, with the .NET runtime of the dedicated server"
 
+[features]
+# For SCP:SL 14.2.9 instead of 15.0.
+v14 = []
+
 [dependencies]
 sl-plugin = { path = "../sl-plugin" }
 serde = { version = "1", features = ["derive"] }

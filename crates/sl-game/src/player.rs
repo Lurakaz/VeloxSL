@@ -8,11 +8,24 @@ use std::sync::OnceLock;
 
 pub const ASSET_ID: u32 = 3816198336;
 
+/// How much further back the inventory and what follows it are: 14.2.9 has a component before it that does nothing.
+pub(crate) const LATER: usize = crate::V14 as usize;
+
 macro_rules! layout {
     ($($ty:ident => $name:literal),+ $(,)?) => {
-        const NAMES: &[&str] = &[$($name),+];
+        fn names() -> Vec<&'static str> {
+            let mut names = vec![$($name),+];
+            if crate::V14 {
+                names.insert(19, "FastRoundRestartController");
+            }
+            names
+        }
         pub(crate) fn components() -> Vec<Component> {
-            vec![$(Component::new($ty::default())),+]
+            let mut all = vec![$(Component::new($ty::default())),+];
+            if crate::V14 {
+                all.insert(19, Component::new(FastRoundRestartController));
+            }
+            all
         }
     }
 }
@@ -47,7 +60,7 @@ pub fn identity() -> Identity {
     static META: OnceLock<Vec<ComponentMeta>> = OnceLock::new();
     let meta = META.get_or_init(|| {
         let data: serde_json::Value =
-            serde_json::from_str(include_str!("../../../data/prefabs.json")).unwrap();
+            serde_json::from_str(crate::data!("prefabs.json")).unwrap();
         let player = data
             .as_array()
             .unwrap()
@@ -55,12 +68,12 @@ pub fn identity() -> Identity {
             .find(|p| p["assetId"] == ASSET_ID)
             .unwrap();
         let behaviours = player["behaviours"].as_array().unwrap();
-        assert_eq!(behaviours.len(), NAMES.len());
+        assert_eq!(behaviours.len(), names().len());
         behaviours
             .iter()
-            .zip(NAMES)
+            .zip(names())
             .map(|(b, name)| {
-                assert_eq!(b["class"], *name);
+                assert_eq!(b["class"], name);
                 ComponentMeta {
                     owner_only: b["syncMode"] == 1,
                     client_to_server: b["syncDirection"] == 1,
@@ -91,12 +104,13 @@ empty!(
     PlayerRateLimitHandler,
     InteractionCoordinator,
     PlayerIpOverride,
+    FastRoundRestartController,
 );
 
 #[test]
 fn prefab_order_and_flags() {
     let prefab = identity();
-    assert_eq!(components().len(), 24);
+    assert_eq!(components().len(), 24 + LATER);
     for (i, c) in prefab.components.iter().enumerate() {
         assert!(!c.client_to_server);
         assert_eq!(c.owner_only, i == 17);

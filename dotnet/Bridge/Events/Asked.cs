@@ -323,9 +323,11 @@ namespace VeloxSL.Bridge.Game
         [Replace] static void ServerSetGlobalItemCooldown(UsableItem self, float timeSeconds) => Cooldowns.Set(self, Using.Global, timeSeconds);
     }
 
+#if !V14
     /// <summary>The server has moved those to the overwatch already who want to stay there.</summary>
     [On(typeof(PersistentOverwatchTracker))]
     internal static class OverwatchPatches { [Replace] static void SetOverwatches() { } }
+#endif
     /// <summary>SCPs are stronger if there are too many of them, from the first one on.</summary>
     [On(typeof(RoleAssigner))]
     internal static class AssignerPatches

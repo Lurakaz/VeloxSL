@@ -1,6 +1,6 @@
 # Comparing servers
 
-Measures two or more servers for SCP:SL 15.0 that take the arguments of rust-sl, on one machine and in turns. The results in the
+Measures two or more servers for SCP:SL that take the arguments of rust-sl, on one machine and in turns. The results in the
 [README](../../README.md#results) come from here, and [`RESULTS.md`](RESULTS.md) has all of them.
 
 | Test | What happens | What is measured |
@@ -39,7 +39,8 @@ The names of the two programs are what the tables call them. A single test, here
 unshare -n python3 players.py /path/to/veloxsl 100 work/one.json --link 50mbit
 ```
 
-`swarm` is the clients. It only talks to a server on the same machine, and only to one with `online_mode: false`.
+`swarm` is the clients. It only talks to a server on the same machine, and only to one with `online_mode: false`. With `SL_GAME=14.2.9`
+they are clients of that version. Its map is another one, so record the ways with `--features v14`, too.
 
 ## Comparing the game itself
 

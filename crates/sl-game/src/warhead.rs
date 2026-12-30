@@ -5,7 +5,7 @@ use crate::{
     facility::subtitle,
     layout::doors::{flags, lock, permissions::Requester, Kind, OpenerEvent},
     state::{BlastDoor, Warhead, WarheadInfo, WarheadPanel},
-    World,
+    World, V14,
 };
 use crate::plugins::Point;
 use sl_config::GameConfig;
@@ -13,7 +13,10 @@ use sl_core::{Server, RELIABLE};
 use sl_mirror::rpc::function_hash;
 use sl_plugin::api::Player;
 
-const DETONATE: &str = "System.Void AlphaWarheadController::RpcDetonate(System.Boolean)";
+const DETONATE: &str = if V14 { "System.Void AlphaWarheadController::RpcShake(System.Boolean)" } else { "System.Void AlphaWarheadController::RpcDetonate(System.Boolean)" };
+const LEVER_SOUND: &str = "System.Void AlphaWarheadNukesitePanel::RpcLeverSound()";
+/// How many frames the lever moves in 14.2.9, and nobody can pull it in the meantime.
+const LEVER_FRAMES: u8 = 25;
 const GRANTED: &str = "System.Void AlphaWarheadActivationPanel::RpcGranted()";
 const DENIED: &str = "System.Void AlphaWarheadActivationPanel::RpcDenied(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
 
@@ -36,7 +39,7 @@ impl WarheadInfo {
         Self {
             scenario: START
                 .iter()
-                .position(|&t| u32::from(t) <= seconds.unsigned_abs())
+                .position(|&t| if V14 { i32::from(t) == seconds } else { u32::from(t) <= seconds.unsigned_abs() })
                 .unwrap_or(0) as u8,
             ..Self::default()
         }
@@ -112,6 +115,8 @@ pub(crate) struct Controller {
     lever: Option<Panel>,
     surface: Option<Panel>,
     last_switch: f32,
+    /// 14.2.9: AlphaWarheadNukesitePanel._leverStatus, in frames.
+    lever_at: u8,
     last_denied: f32,
     pub(crate) blast_doors: Vec<(u32, usize, crate::layout::rigs::Mover)>,
 }
@@ -588,7 +593,7 @@ impl World {
 
     pub(crate) fn tick_deadman(&mut self, srv: &mut Server, dt: f32) {
         let Some(state) = self.warhead_state() else { return };
-        let automatic = self.auth.config.dms_enabled && self.waves.exhausted() && state.info.start == 0.;
+        let automatic = self.auth.config.dms_enabled && self.waves.exhausted() && (V14 || state.info.start == 0.);
         if (automatic || self.warhead.deadman_force_countdown)
             && !self.warhead.deadman_active && !self.warhead.detonated
         {
@@ -650,7 +655,7 @@ impl World {
                 continue;
             }
             let stats = self.stats_mut(id);
-            let floor = stats.max(Health) * (0.075 * full_waves as f32);
+            let floor = stats.max(Health) * if V14 { 0.3 } else { 0.075 * full_waves as f32 };
             stats.set(
                 Health,
                 stats.cur(Health).max(floor) + 250.,
@@ -694,11 +699,17 @@ impl World {
             (true, 2) => {
                 let delay = if enabled { 1. } else { 1.35 };
                 let by = Player(player);
-                if self.uptime - self.warhead.last_switch >= delay {
+                let ready = if V14 { matches!(self.warhead.lever_at, 0 | LEVER_FRAMES) } else { self.uptime - self.warhead.last_switch >= delay };
+                if ready {
                     let asked = ask!(self, srv, PlayerUsingWarheadLever { player: by, enabled: !enabled });
                     let Some(enabled) = asked.map(|e| e.enabled) else { return true };
                     self.warhead.last_switch = self.uptime;
-                    self.edit::<WarheadPanel>(target, panel.component, 1).enabled = enabled;
+                    if self.warhead_switch(false) != enabled || !V14 {
+                        self.edit::<WarheadPanel>(target, panel.component, 1).enabled = enabled;
+                    }
+                    if V14 {
+                        srv.send_rpc(target, panel.component as u8, function_hash(LEVER_SOUND), &[], RELIABLE, true);
+                    }
                     tell!(self, srv, PlayerUsedWarheadLever { player: by, enabled });
                     let state = if enabled { "True" } else { "False" };
                     let text = format!("{} set the Alpha Warhead status to {state}.", self.logged_name(player));
@@ -796,6 +807,10 @@ impl World {
             return;
         };
         let info = state.info;
+        if V14 {
+            let at = self.warhead.lever_at;
+            self.warhead.lever_at = if self.warhead_switch(false) { (at + 1).min(LEVER_FRAMES) } else { at.saturating_sub(1) };
+        }
         if info.start != 0. {
             let remaining = info.remaining(srv.local_time());
             if !self.warhead.blast_shut && remaining < 2. {
@@ -866,7 +881,7 @@ impl World {
                 continue;
             }
             // IWarheadImmuneRole.IsImmuneToWarhead.
-            if self.computer_warhead_immune(srv, id) {
+            if !V14 && self.computer_warhead_immune(srv, id) {
                 continue;
             }
             if self.deal_damage(srv, id, DamageHandler::warhead()) {
@@ -890,7 +905,7 @@ impl World {
     }
 
     pub(crate) fn update_warhead_outlines(&mut self, srv: &mut Server, dt: f32) {
-        if !self.warhead.detonated || self.warhead.outlined || !self.round_started() {
+        if V14 || !self.warhead.detonated || self.warhead.outlined || !self.round_started() {
             return;
         }
         self.warhead.post_time += dt;

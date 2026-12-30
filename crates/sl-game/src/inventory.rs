@@ -48,11 +48,15 @@ pub(crate) use search::{read_request as read_search, Request as SearchRequest, S
 pub(crate) const AUTOSYNC: &str = "InventorySystem.Items.Autosync.AutosyncMessage";
 const COIN_RATE_LIMIT: f32 = 0.6;
 
-pub const REFRESH_ITEMS: &str = "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.Identifiers.ItemIdentifier[])";
+pub const REFRESH_ITEMS: &str = if crate::V14 {
+    "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.ItemIdentifier[])"
+} else {
+    "System.Void InventorySystem.Inventory::TargetRefreshItems(InventorySystem.Items.Identifiers.ItemIdentifier[])"
+};
 pub const REFRESH_AMMO: &str =
     "System.Void InventorySystem.Inventory::TargetRefreshAmmo(System.Byte[],System.UInt16[])";
 /// Inventory component index on the player prefab.
-pub const INVENTORY: u8 = 19;
+pub const INVENTORY: u8 = 19 + crate::player::LATER as u8;
 /// Inventory.MaxSlots.
 pub const MAX_SLOTS: usize = 8;
 /// ItemCategory.Ammo.
@@ -146,7 +150,7 @@ pub(crate) fn prepare() {
 }
 pub(crate) fn template(item: ItemType) -> Option<&'static Template> {
     static DATA: OnceLock<HashMap<i32, Template>> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("../../../data/items.json")).unwrap())
+    DATA.get_or_init(|| serde_json::from_str(crate::data!("items.json")).unwrap())
         .get(&(item as i32))
 }
 
@@ -777,6 +781,13 @@ impl World {
             && self.throwable_allow_holster(id, serial, item.kind)
     }
 
+    /// Whether a player could put away what he holds, if it is anything.
+    pub(crate) fn could_holster(&self, id: u32) -> bool {
+        let serial = self.held_serial(id);
+        let item = self.inventory(id).and_then(|inv| inv.items.get(serial)).copied();
+        item.is_none_or(|item| self.item_allow_holster(id, serial, item))
+    }
+
     /// Inventory.UserCode_CmdSelectItem.
     pub(crate) fn cmd_select_item(&mut self, srv: &mut Server, id: u32, serial: u16) {
         if !self.has_block(id, crate::blockers::blocked::OPEN_INVENTORY) {
@@ -999,7 +1010,7 @@ mod tests {
 
     #[test]
     fn templates_and_loadouts() {
-        assert_eq!(function_hash(REFRESH_ITEMS), -865191047i32 as u16);
+        assert_eq!(function_hash(REFRESH_ITEMS), crate::by_version(924996253i32, -865191047) as u16);
         assert_eq!(function_hash(REFRESH_AMMO), 1974569553i32 as u16);
         assert_eq!(ItemType::from_i32(69), Some(ItemType::Scp021J));
         assert_eq!(ItemType::from_i32(70), None);
@@ -1130,7 +1141,7 @@ mod tests {
         assert_eq!(science, [7, 8]);
 
         // Light armor has no downsides: the modifiers stay neutral.
-        let sync = l.world.get::<Inventory>(a, 19).unwrap();
+        let sync = l.world.get::<Inventory>(a, crate::inventory::INVENTORY as usize).unwrap();
         assert_eq!(
             (sync.stamina, sync.movement, sync.sprint, sync.limit),
             (1., 1., 1., f32::MAX)
@@ -1145,17 +1156,17 @@ mod tests {
         // Selecting: armor refuses to equip, the gun is selected, an unknown
         // serial keeps it, zero holsters and removal clears CurItem.
         l.world.cmd_select_item(&mut l.server, a, 6);
-        assert_eq!(l.world.get::<Inventory>(a, 19).unwrap().item.1, 0);
+        assert_eq!(l.world.get::<Inventory>(a, crate::inventory::INVENTORY as usize).unwrap().item.1, 0);
         l.world.cmd_select_item(&mut l.server, a, 2);
-        let cur = &l.world.get::<Inventory>(a, 19).unwrap().item;
+        let cur = &l.world.get::<Inventory>(a, crate::inventory::INVENTORY as usize).unwrap().item;
         assert_eq!((cur.0, cur.1), (ItemType::GunFSP9 as i32, 2));
         l.world.cmd_select_item(&mut l.server, a, 999);
-        assert_eq!(l.world.get::<Inventory>(a, 19).unwrap().item.1, 2);
+        assert_eq!(l.world.get::<Inventory>(a, crate::inventory::INVENTORY as usize).unwrap().item.1, 2);
         l.world.cmd_select_item(&mut l.server, a, 0);
-        assert_eq!(l.world.get::<Inventory>(a, 19).unwrap().item.0, -1);
+        assert_eq!(l.world.get::<Inventory>(a, crate::inventory::INVENTORY as usize).unwrap().item.0, -1);
         l.world.cmd_select_item(&mut l.server, a, 3);
         l.world.server_remove_item(&mut l.server, a, 3);
-        assert_eq!(l.world.get::<Inventory>(a, 19).unwrap().item.1, 0);
+        assert_eq!(l.world.get::<Inventory>(a, crate::inventory::INVENTORY as usize).unwrap().item.1, 0);
 
         // Acquisition confirmation flags only trigger items.
         l.world
@@ -1179,7 +1190,7 @@ mod tests {
         let ids = l.world.hub_ids();
         l.world.update_inventories(&mut l.server, &ids);
         // Heavy armor on a foundation soldier: stamina usage ×1.2.
-        let sync = l.world.get::<Inventory>(a, 19).unwrap();
+        let sync = l.world.get::<Inventory>(a, crate::inventory::INVENTORY as usize).unwrap();
         assert_eq!((sync.stamina, sync.movement), (1.2, 1.));
         // A scientist feels the downsides 1.125× harder.
         l.world.server_set_role(
@@ -1192,7 +1203,7 @@ mod tests {
             },
         );
         l.world.update_inventories(&mut l.server, &ids);
-        let stamina = l.world.get::<Inventory>(a, 19).unwrap().stamina;
+        let stamina = l.world.get::<Inventory>(a, crate::inventory::INVENTORY as usize).unwrap().stamina;
         assert_eq!(stamina, (1.2f32 - 1.) * 1.125 + 1.);
 
         // Seven loadout items plus one: the ninth regular item is refused,
@@ -1223,7 +1234,7 @@ mod tests {
             (function_hash(REFRESH_AMMO), vec![1, 0, 0, 0, 0, 0, 0, 0]),
         ];
         assert_eq!(sent, expected);
-        let sync = l.world.get::<Inventory>(a, 19).unwrap();
+        let sync = l.world.get::<Inventory>(a, crate::inventory::INVENTORY as usize).unwrap();
         assert_eq!(sync.stamina, 1.);
     }
 

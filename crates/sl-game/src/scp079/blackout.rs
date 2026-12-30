@@ -433,9 +433,9 @@ mod tests {
         l.set_role(a, Role::Scp079);
         let pc = l.world.computers.get_mut(&a).unwrap();
         pc.xp = 520;
-        pc.aux = 160.;
+        pc.aux = 150.;
         cmd(&mut l, a, BLACKOUT_ZONE, vec![2]);
-        assert_eq!(l.world.computers[&a].aux, 160.);
+        assert_eq!(l.world.computers[&a].aux, 150.);
         let pc = l.world.computers.get_mut(&a).unwrap();
         pc.xp = 1020;
         pc.aux = 200.;
@@ -484,6 +484,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn landline_phones_answer_through_their_rooms_cameras() {
         let mut l = Lobby::new(1, Default::default()).await;
         l.world.generate_layout(&mut l.server, 1);

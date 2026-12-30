@@ -7,7 +7,10 @@ namespace VeloxSL.Bridge.Engine
     [On(typeof(Bounds))]
     internal static class CrossingPatches
     {
-        [Replace] static bool IntersectRayAABB(ref Ray ray, ref Bounds bounds, out float dist)
+#if V14
+        [Replace] static bool IntersectRayAABB(Ray ray, Bounds bounds, out float dist) => IntersectRayAABB(ref ray, ref bounds, out dist);
+#endif
+        [Replace, Newer] static bool IntersectRayAABB(ref Ray ray, ref Bounds bounds, out float dist)
         {
             float near = float.NegativeInfinity, far = float.PositiveInfinity;
             dist = 0;
@@ -32,7 +35,7 @@ namespace VeloxSL.Bridge.Engine
     [On(typeof(Quaternion))]
     internal static class QuaternionPatches
     {
-        [Replace] static Quaternion Internal_FromToRotation(ref Vector3 fromDirection, ref Vector3 toDirection)
+        [Replace, Newer] static Quaternion Internal_FromToRotation(ref Vector3 fromDirection, ref Vector3 toDirection)
         {
             float a = fromDirection.magnitude, b = toDirection.magnitude;
             if (a < 1e-6f || b < 1e-6f) return Quaternion.identity;
@@ -51,11 +54,11 @@ namespace VeloxSL.Bridge.Engine
             var s = (float)Math.Sqrt((1 + dot) * 2);
             return new Quaternion(axis.x / s, axis.y / s, axis.z / s, s * 0.5f);
         }
-        [Replace] static Quaternion Internal_Inverse(ref Quaternion rotation) => new Quaternion(-rotation.x, -rotation.y, -rotation.z, rotation.w);
-        [Replace] static Quaternion Internal_Slerp(ref Quaternion a, ref Quaternion b, float t) => Slerp(a, b, Mathf.Clamp01(t));
-        [Replace] static Quaternion Internal_SlerpUnclamped(ref Quaternion a, ref Quaternion b, float t) => Slerp(a, b, t);
-        [Replace] static Quaternion Internal_Lerp(ref Quaternion a, ref Quaternion b, float t) => Lerp(a, b, Mathf.Clamp01(t));
-        [Replace] static Quaternion Internal_LerpUnclamped(ref Quaternion a, ref Quaternion b, float t) => Lerp(a, b, t);
+        [Replace, Newer] static Quaternion Internal_Inverse(ref Quaternion rotation) => new Quaternion(-rotation.x, -rotation.y, -rotation.z, rotation.w);
+        [Replace, Newer] static Quaternion Internal_Slerp(ref Quaternion a, ref Quaternion b, float t) => Slerp(a, b, Mathf.Clamp01(t));
+        [Replace, Newer] static Quaternion Internal_SlerpUnclamped(ref Quaternion a, ref Quaternion b, float t) => Slerp(a, b, t);
+        [Replace, Newer] static Quaternion Internal_Lerp(ref Quaternion a, ref Quaternion b, float t) => Lerp(a, b, Mathf.Clamp01(t));
+        [Replace, Newer] static Quaternion Internal_LerpUnclamped(ref Quaternion a, ref Quaternion b, float t) => Lerp(a, b, t);
         private static Quaternion Slerp(Quaternion a, Quaternion b, float t)
         {
             var dot = Quaternion.Dot(a, b);
@@ -72,7 +75,7 @@ namespace VeloxSL.Bridge.Engine
             float p = 1 - t, q = t * sign;
             return Quaternion.Normalize(new Quaternion(a.x * p + b.x * q, a.y * p + b.y * q, a.z * p + b.z * q, a.w * p + b.w * q));
         }
-        [Replace] static Quaternion Internal_FromEulerRad(ref Vector3 euler)
+        [Replace, Newer] static Quaternion Internal_FromEulerRad(ref Vector3 euler)
         {
             float sx = (float)Math.Sin(euler.x * 0.5f), cx = (float)Math.Cos(euler.x * 0.5f);
             float sy = (float)Math.Sin(euler.y * 0.5f), cy = (float)Math.Cos(euler.y * 0.5f);
@@ -80,7 +83,7 @@ namespace VeloxSL.Bridge.Engine
             // Around Z, then X, then Y.
             return new Quaternion(cy * sx * cz + sy * cx * sz, sy * cx * cz - cy * sx * sz, cy * cx * sz - sy * sx * cz, cy * cx * cz + sy * sx * sz);
         }
-        [Replace] static Vector3 Internal_ToEulerRad(ref Quaternion rotation)
+        [Replace, Newer] static Vector3 Internal_ToEulerRad(ref Quaternion rotation)
         {
             var q = Quaternion.Normalize(rotation);
             // The parts of the matrix that say how the turns around Y, X and Z were combined.
@@ -93,14 +96,14 @@ namespace VeloxSL.Bridge.Engine
             return new Vector3(Positive(euler.x), Positive(euler.y), Positive(euler.z));
         }
         private static float Positive(float angle) => angle < -0.0001f ? angle + 2 * Mathf.PI : angle;
-        [Replace] static void Internal_ToAxisAngleRad(ref Quaternion q, out Vector3 axis, out float angle)
+        [Replace, Newer] static void Internal_ToAxisAngleRad(ref Quaternion q, out Vector3 axis, out float angle)
         {
             var n = Quaternion.Normalize(q);
             angle = 2 * (float)Math.Acos(Mathf.Clamp(n.w, -1, 1));
             var s = (float)Math.Sqrt(Math.Max(0, 1 - n.w * n.w));
             axis = s < 1e-4f ? Vector3.right : new Vector3(n.x / s, n.y / s, n.z / s);
         }
-        [Replace] static Quaternion Internal_AngleAxis(float angle, ref Vector3 axis)
+        [Replace, Newer] static Quaternion Internal_AngleAxis(float angle, ref Vector3 axis)
         {
             var length = axis.magnitude;
             if (length < 1e-6f) return Quaternion.identity;
@@ -108,7 +111,7 @@ namespace VeloxSL.Bridge.Engine
             var s = (float)Math.Sin(half) / length;
             return new Quaternion(axis.x * s, axis.y * s, axis.z * s, (float)Math.Cos(half));
         }
-        [Replace] static Quaternion Internal_LookRotation(ref Vector3 forward, ref Vector3 upwards)
+        [Replace, Newer] static Quaternion Internal_LookRotation(ref Vector3 forward, ref Vector3 upwards)
         {
             var length = forward.magnitude;
             if (length < 1e-6f) { Debug.Log("Look rotation viewing vector is zero"); return Quaternion.identity; }
@@ -119,6 +122,19 @@ namespace VeloxSL.Bridge.Engine
             var y = Vector3.Cross(z, x);
             return FromAxes(x, y, z);
         }
+#if V14
+        [Replace] static Quaternion FromToRotation(Vector3 fromDirection, Vector3 toDirection) => Internal_FromToRotation(ref fromDirection, ref toDirection);
+        [Replace] static Quaternion Inverse(Quaternion rotation) => Internal_Inverse(ref rotation);
+        [Replace("Slerp")] static Quaternion ClampedSlerp(Quaternion a, Quaternion b, float t) => Slerp(a, b, Mathf.Clamp01(t));
+        [Replace] static Quaternion SlerpUnclamped(Quaternion a, Quaternion b, float t) => Slerp(a, b, t);
+        [Replace("Lerp")] static Quaternion ClampedLerp(Quaternion a, Quaternion b, float t) => Lerp(a, b, Mathf.Clamp01(t));
+        [Replace] static Quaternion LerpUnclamped(Quaternion a, Quaternion b, float t) => Lerp(a, b, t);
+        [Replace] static Quaternion Internal_FromEulerRad(Vector3 euler) => Internal_FromEulerRad(ref euler);
+        [Replace] static Vector3 Internal_ToEulerRad(Quaternion rotation) => Internal_ToEulerRad(ref rotation);
+        [Replace] static void Internal_ToAxisAngleRad(Quaternion q, out Vector3 axis, out float angle) => Internal_ToAxisAngleRad(ref q, out axis, out angle);
+        [Replace] static Quaternion AngleAxis(float angle, Vector3 axis) => Internal_AngleAxis(angle, ref axis);
+        [Replace] static Quaternion LookRotation(Vector3 forward, Vector3 upwards) => Internal_LookRotation(ref forward, ref upwards);
+#endif
         public static Quaternion FromAxes(Vector3 x, Vector3 y, Vector3 z)
         {
             var trace = x.x + y.y + z.z;
@@ -150,14 +166,21 @@ namespace VeloxSL.Bridge.Engine
     [On(typeof(Matrix4x4))]
     internal static class MatrixPatches
     {
-        [Replace] static Matrix4x4 Internal_TRS(ref Vector3 pos, ref Quaternion q, ref Vector3 s)
+#if V14
+        [Replace] static Matrix4x4 TRS(Vector3 pos, Quaternion q, Vector3 s) => Internal_TRS(ref pos, ref q, ref s);
+        [Replace] static bool Inverse3DAffine(Matrix4x4 input, ref Matrix4x4 result) => Internal_Inverse3DAffine(ref input, ref result);
+        [Replace] static Matrix4x4 Inverse(Matrix4x4 m) => Internal_Inverse(ref m);
+        [Replace] static Matrix4x4 Transpose(Matrix4x4 m) => Internal_Transpose(ref m);
+        [Replace] static Matrix4x4 LookAt(Vector3 from, Vector3 to, Vector3 up) => TRS(from, Quaternion.LookRotation(to - from, up), Vector3.one);
+#endif
+        [Replace, Newer] static Matrix4x4 Internal_TRS(ref Vector3 pos, ref Quaternion q, ref Vector3 s)
         {
             Vector3 x = q * Vector3.right * s.x, y = q * Vector3.up * s.y, z = q * Vector3.forward * s.z;
             return new Matrix4x4(x, y, z, new Vector4(pos.x, pos.y, pos.z, 1));
         }
-        [Replace] static void Internal_SetTRS(ref Matrix4x4 m, ref Vector3 pos, ref Quaternion q, ref Vector3 s) => m = Internal_TRS(ref pos, ref q, ref s);
-        [Replace] static bool Internal_Inverse3DAffine(ref Matrix4x4 input, ref Matrix4x4 result) { result = Internal_Inverse(ref input); return Determinant(ref input) != 0; }
-        [Replace] static Matrix4x4 Internal_Inverse(ref Matrix4x4 m)
+        [Replace, Newer] static void Internal_SetTRS(ref Matrix4x4 m, ref Vector3 pos, ref Quaternion q, ref Vector3 s) => m = Internal_TRS(ref pos, ref q, ref s);
+        [Replace, Newer] static bool Internal_Inverse3DAffine(ref Matrix4x4 input, ref Matrix4x4 result) { result = Internal_Inverse(ref input); return Determinant(ref input) != 0; }
+        [Replace, Newer] static Matrix4x4 Internal_Inverse(ref Matrix4x4 m)
         {
             // Gauss and Jordan, with the largest number of each column.
             var a = new double[4, 8];
@@ -181,7 +204,7 @@ namespace VeloxSL.Bridge.Engine
             for (var i = 0; i < 4; i++) for (var j = 0; j < 4; j++) r[i, j] = (float)a[i, j + 4];
             return r;
         }
-        [Replace] static Matrix4x4 Internal_Transpose(ref Matrix4x4 m)
+        [Replace, Newer] static Matrix4x4 Internal_Transpose(ref Matrix4x4 m)
         {
             var r = new Matrix4x4();
             for (var i = 0; i < 4; i++) for (var j = 0; j < 4; j++) r[i, j] = m[j, i];
@@ -300,7 +323,7 @@ namespace VeloxSL.Bridge.Engine
             var r = (float)Math.Sqrt(Between(0, 1));
             output = new Vector2(r * (float)Math.Cos(a), r * (float)Math.Sin(a));
         }
-        [Replace] static Vector2 get_onUnitCircle() { var a = Between(0, 2 * Mathf.PI); return new Vector2((float)Math.Cos(a), (float)Math.Sin(a)); }
+        [Replace, Newer] static Vector2 get_onUnitCircle() { var a = Between(0, 2 * Mathf.PI); return new Vector2((float)Math.Cos(a), (float)Math.Sin(a)); }
         [Replace] static Quaternion get_rotation()
         {
             var q = new Quaternion(Between(-1, 1), Between(-1, 1), Between(-1, 1), Between(-1, 1));

@@ -3,7 +3,9 @@ using System;
 using InventorySystem.Items;
 using InventorySystem.Items.Pickups;
 using LabApi.Events.Arguments.Scp914Events;
+#if !V14
 using LabApi.Events.Handlers;
+#endif
 using Scp914;
 using Scp914.Processors;
 using VeloxSL.Bridge.Events;
@@ -24,7 +26,7 @@ namespace VeloxSL.Bridge.Acts
             Any = true;
             Table.Dirty = true;
         }
-        private static bool Own(InventorySystem.Items.ItemType type, out Scp914ItemProcessor processor)
+        private static bool Own(ItemType type, out Scp914ItemProcessor processor)
         {
             processor = null;
             return Any && Scp914Upgrader.TryGetProcessor(type, out processor) && processor.GetType().Assembly != typeof(Scp914ItemProcessor).Assembly;

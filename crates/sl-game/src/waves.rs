@@ -5,7 +5,7 @@ mod objectives;
 use crate::{HashMap, HashSet};
 use crate::{
     roles::{Faction, PlayerRoleManager, RoleChangeReason, RoleTypeId as Role, Team},
-    World,
+    World, V14,
 };
 use sl_core::{ConnId, Server, RELIABLE};
 use sl_mirror::{message_id, NetworkWriter};
@@ -19,7 +19,7 @@ const TOKENS: u8 = 8;
 const SPAWN: u8 = 16;
 const MAX: u8 = 32;
 const MILESTONES: [f32; 4] = [40., 80., 150., 200.];
-const ANIMATION: [f32; 4] = [14.1, 15.5, 17.95, 13.49];
+const ANIMATION: [f32; 4] = if V14 { [17.95, 13.49, 17.95, 13.49] } else { [14.1, 15.5, 17.95, 13.49] };
 const INTERVAL: [f32; 4] = [330., 330., 150., 150.];
 const WAVE_MSG: &str = "Respawning.WaveUpdateMessage";
 const INFLUENCE_MSG: &str = "Respawning.InfluenceUpdateMessage";
@@ -155,7 +155,9 @@ impl Manager {
             return self.units[255];
         }
         loop {
-            let unit = [rng.int(0, 26) as u8, rng.int(1, 20) as u8];
+            // Neither ZULU nor 19 ever comes in 14.2.9.
+            let less = i32::from(V14);
+            let unit = [rng.int(0, 26 - less) as u8, rng.int(1, 20 - less) as u8];
             if !self.units.contains(&unit) {
                 self.units.push(unit);
                 return unit;
@@ -366,7 +368,7 @@ impl World {
             for id in eligible {
                 let (since, previous) = self.waves.spectators.get(&id).copied().unwrap_or((self.uptime, Team::Dead));
                 let mut priority = rng.float(0., 0.25) + (self.uptime - since) / 15.;
-                if previous == team {
+                if if V14 { previous.faction() == team.faction() } else { previous == team } {
                     priority += 3.;
                 }
                 scores.push((id, priority));
@@ -422,6 +424,7 @@ impl World {
                 } else if i == 1 {
                     self.play_chaos_car();
                 }
+                self.play_arrival(i);
                 if i >= 2 {
                     self.begin_miniwave(if i == 2 {
                         Faction::FoundationStaff
@@ -584,8 +587,8 @@ impl World {
 
     pub(crate) fn wave_detonated(&mut self, srv: &mut Server) {
         for i in 0..4 {
-            if self.waves.waves[i].remaining() < 60. {
-                self.waves.waves[i].interval = 60.;
+            if V14 || self.waves.waves[i].remaining() < 60. {
+                self.waves.waves[i].interval = if V14 { 210. } else { 60. };
                 self.reset_timer(srv, i, false);
             }
         }
@@ -780,7 +783,7 @@ mod tests {
         assert_eq!(w.waves.waves[0].remaining(), 30.);
         assert_eq!(w.waves.waves[1].pause_until, w.uptime + 30.);
         w.wave_detonated(srv);
-        assert_eq!(w.waves.waves[0].remaining(), 60.);
+        assert_eq!(w.waves.waves[0].remaining(), crate::by_version(210., 60.));
     }
 
     #[tokio::test]
@@ -817,8 +820,9 @@ mod tests {
         );
         w.update_waves(srv, 0.);
         assert!(matches!(w.waves.queue, Queue::Spawning(0, _)));
-        w.uptime += 14.;
-        w.update_waves(srv, 14.);
+        let nearly = crate::by_version(17.9, 14.);
+        w.uptime += nearly;
+        w.update_waves(srv, nearly);
         assert_eq!(w.current_role(id).unwrap().role, Role::Spectator);
         w.uptime += 0.2;
         w.update_waves(srv, 0.2);

@@ -184,7 +184,7 @@ impl World {
 
     /// OutlineEffectExtensions.TryAddOutlineEffect: the new OutlineId.
     pub(crate) fn add_outline(&mut self, srv: &mut Server, target: u32, outline: Outline) -> Option<i32> {
-        if !self.movement.active(target) {
+        if crate::V14 || !self.movement.active(target) {
             return None;
         }
         let id = self.outlines.next;
@@ -314,6 +314,7 @@ mod tests {
     const REMOVE: &str = "Effects.Outlines.OutlineRemoveMessage";
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn hexed_players_glow_for_scp953_and_its_spectators() {
         let mut l = Lobby::new(4, Default::default()).await;
         l.world.spawn_host(&mut l.server);
@@ -355,6 +356,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn traumatized_ends_with_the_last_scp106() {
         let mut l = Lobby::new(2, Default::default()).await;
         l.world.spawn_host(&mut l.server);

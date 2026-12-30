@@ -319,7 +319,7 @@ impl World {
             let damage = peck_damage(role) * if scp { SCP_DAMAGE_MULTIPLIER } else { 1. };
             let h = DamageHandler::new(Kind::Scp1507, damage, self.footprint(id));
             result |= if !self.deal_damage(srv, target, h) {
-                8
+                super::combat::MISSED
             } else if self.is_dead(target) {
                 6
             } else {
@@ -336,7 +336,9 @@ impl World {
         f.triggered = false;
         f.result = result;
         f.peck.trigger(now, PECK_COOLDOWN);
-        self.sync_1507(srv, id, ATTACK_ABILITY, Recipients::Ready);
+        for _ in 0..super::combat::ATTACK_RPCS {
+            self.sync_1507(srv, id, ATTACK_ABILITY, Recipients::Ready);
+        }
     }
 
     /// Scp1507AttackAbility.TryAttackDoor.
@@ -564,7 +566,7 @@ mod tests {
         let attack = w.as_slice().to_vec();
         command(&mut l, a, ATTACK_ABILITY, attack.clone());
         assert_eq!(l.world.stats(b).unwrap().cur(StatId::Health), 75.);
-        assert_eq!(frames(&mut l, b, ATTACK_ABILITY), [vec![2]]);
+        assert_eq!(frames(&mut l, b, ATTACK_ABILITY), vec![vec![2]; crate::movement::combat::ATTACK_RPCS]);
         // Still cooling down.
         command(&mut l, a, ATTACK_ABILITY, attack.clone());
         assert_eq!(l.world.stats(b).unwrap().cur(StatId::Health), 75.);

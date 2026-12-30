@@ -54,8 +54,12 @@ fn empty() -> Text {
     Text(Some(String::new()))
 }
 
+/// The SyncVars of a component. The number after `v14` says how many of them 14.2.9 has.
 macro_rules! vars {
     ($(#[$meta:meta])* $name:ident { $($i:literal => $field:ident : $ty:ty = $default:expr),+ $(,)? }) => {
+        vars!($(#[$meta])* $name v14 64 { $($i => $field : $ty = $default),+ });
+    };
+    ($(#[$meta:meta])* $name:ident v14 $older:literal { $($i:literal => $field:ident : $ty:ty = $default:expr),+ $(,)? }) => {
         $(#[$meta])*
         pub(crate) struct $name { $(pub $field: $ty),+ }
         impl Default for $name {
@@ -63,7 +67,8 @@ macro_rules! vars {
         }
         impl Behaviour for $name {
             fn serialize(&self,w:&mut NetworkWriter,initial:bool,dirty:u64)->Result<()>{
-                sync::write_sync_vars(w,initial,0 $(| (1 << $i))+,dirty,|i,w|match i {
+                const FIELDS: u64 = (0 $(| (1 << $i))+) & if crate::V14 { u64::MAX >> (64 - $older) } else { u64::MAX };
+                sync::write_sync_vars(w,initial,FIELDS,dirty & FIELDS,|i,w|match i {
                     $($i=>self.$field.write_to(w),)+
                     _=>unreachable!(),
                 })
@@ -71,9 +76,41 @@ macro_rules! vars {
         }
     }
 }
-vars!(RoundStart {0=>timer:i16=-2,1=>timestamp:f64=0.});
+vars!(RoundStart v14 1 {0=>timer:i16=-2,1=>timestamp:f64=0.});
 vars!(Summary {0=>extra:i32=0,1=>targets:i32=0});
+#[cfg(not(feature = "v14"))]
 vars!(Decontamination {0=>text:Text=Text(None),1=>status:u8=0});
+// The clients of 14.2.9 have their own clock for it.
+#[cfg(feature = "v14")]
+vars!(Decontamination {0=>start:f64=0.,1=>text:Text=Text(None),2=>status:u8=0,3=>offset:f32=0.});
+impl Decontamination {
+    pub(crate) const TEXT: u64 = if crate::V14 { 2 } else { 1 };
+    pub(crate) const STATUS: u64 = if crate::V14 { 4 } else { 2 };
+}
+/// StructurePositionSync, which every structure of 14.2.9 has.
+pub(crate) struct StructurePosition {
+    /// _rotationY, in steps of ConversionRate.
+    turn: i8,
+    at: [f32; 3],
+}
+impl StructurePosition {
+    pub(crate) fn new(pose: crate::layout::geometry::Pose) -> Self {
+        let forward = pose.rotation * rapier3d::prelude::Vector::z();
+        let yaw = forward.x.atan2(forward.z).to_degrees().rem_euclid(360.);
+        Self { turn: (yaw / 5.625).round_ties_even() as i8, at: pose.translation.vector.into() }
+    }
+}
+impl Behaviour for StructurePosition {
+    fn serialize(&self, w: &mut NetworkWriter, initial: bool, dirty: u64) -> Result<()> {
+        sync::write_sync_vars(w, initial, 3, dirty, |i, w| {
+            match i {
+                0 => w.write_u8(self.turn as u8),
+                _ => w.write_vector3(self.at),
+            }
+            Ok(())
+        })
+    }
+}
 vars!(SqueakSpawner {0=>mouse:u8=0});
 vars!(Warhead {0=>info:WarheadInfo=WarheadInfo::default(),1=>cooldown:f64=0.});
 vars!(Alarm {0=>enabled:bool=false});
@@ -85,7 +122,7 @@ vars!(Workstation {0=>status:u8=0});
 vars!(Scp559Cake {0=>slices:u8=0,1=>spawned:bool=false,2=>pedestal:bool=false,3=>position:[f32;3]=[0.;3]});
 vars!(#[derive(Clone, Copy)] Scp956Pinata {0=>spawned:bool=false,1=>position:[f32;3]=[0.;3],2=>rotation:f32=0.,3=>flying:bool=false,4=>carpincho:u8=0});
 vars!(Snowpile {0=>position:[f32;3]=[0.;3],1=>rotation:[f32;4]=[0.;4],2=>uses:i32=0});
-vars!(RoomLight {0=>enabled:bool=true,1=>color:[f32;4]=[0.;4],2=>intensity:f32=1.});
+vars!(RoomLight v14 2 {0=>enabled:bool=true,1=>color:[f32;4]=[0.;4],2=>intensity:f32=1.});
 /// BaseLocker and the additional PedestalScpLocker SyncVar block.
 #[derive(Default)]
 pub(crate) struct LockerState {
@@ -178,6 +215,10 @@ const HOLIDAY_EFFECTS: [(usize, bool, bool); 17] = [
 ];
 /// IHolidayEffect.IsAvailable.
 pub(crate) fn effect_available(index: usize, holiday: crate::Holiday) -> bool {
+    // MouseLock, Hexed, Grappled, BarbedWire and Rappelling are new in 15.0.
+    if crate::V14 && matches!(index, 55..=58 | 60) {
+        return false;
+    }
     let Some(&(_, christmas, halloween)) = index.checked_sub(BASE_EFFECTS).and_then(|i| HOLIDAY_EFFECTS.get(i)) else {
         return index < BASE_EFFECTS;
     };
@@ -197,12 +238,19 @@ const VITALITY: usize = 31;
 const SPAWN_PROTECTED: usize = 35;
 /// Position of an available effect in PlayerEffectsController.AllEffects.
 pub(crate) fn effect_position(index: usize, holiday: crate::Holiday) -> usize {
+    // In 14.2.9 AntiScp207 comes right after Scp207, before all the others.
+    if crate::V14 && index == 59 {
+        return 23;
+    }
+    let index = index + usize::from(crate::V14 && index >= 23 && index < BASE_EFFECTS);
     let available = |i: &usize| effect_available(BASE_EFFECTS + i, holiday);
+    // The one it follows is one further back as well.
+    let after = |i: usize| HOLIDAY_EFFECTS[i].0 + usize::from(crate::V14);
     if index >= BASE_EFFECTS {
         let i = index - BASE_EFFECTS;
-        HOLIDAY_EFFECTS[i].0 + 1 + (0..i).filter(available).count()
+        after(i) + 1 + (0..i).filter(available).count()
     } else {
-        index + (0..HOLIDAY_EFFECTS.len()).filter(|&i| HOLIDAY_EFFECTS[i].0 < index).filter(available).count()
+        index + (0..HOLIDAY_EFFECTS.len()).filter(|&i| after(i) < index).filter(available).count()
     }
 }
 
@@ -265,9 +313,15 @@ impl PlayerEffectsController {
     /// StatusEffectBase.ServerSetState with addDuration: extends a running timer.
     /// ServerChangeDuration adds to Duration (the last total), not TimeLeft.
     pub(crate) fn add_duration(&mut self, index: usize, intensity: u8, duration: f32) {
-        let total = self.duration(index);
-        let running = self.values[index] != 0;
-        self.timed_state(index, intensity, if running && duration > 0. { total + duration } else { duration });
+        let (total, left) = (self.duration(index), self.time_left(index));
+        let longer = self.values[index] != 0 && duration > 0.;
+        self.timed_state(index, intensity, if longer { total + duration } else { duration });
+        // 14.2.9 adds to what is left.
+        if crate::V14 && longer {
+            if let Some(timer) = self.timed.iter_mut().find(|t| t.0 == index) {
+                timer.1 = left + duration;
+            }
+        }
     }
     /// StatusEffectBase.TimeLeft; 0 while untimed.
     pub(crate) fn time_left(&self, index: usize) -> f32 {
@@ -371,13 +425,21 @@ mod tests {
         let mut bytes = vec![
             250, 255, 255, 255, 9, 0, 0, 0, 0, 1, 0, 1, 0, 0, 5, 1, 0, 0, 0, 0, 69, 61, 0, 0, 0,
         ];
-        bytes.extend([0; 65]); // intensities and changesAhead
+        if crate::V14 {
+            // One component and five effects.
+            bytes.splice(..4, [251, 255, 255, 255, 1]);
+            let end = bytes.len();
+            bytes[end - 5..end - 3].copy_from_slice(&[64, 56]);
+        }
+        bytes.extend(vec![0; crate::by_version(60, 65)]); // intensities and changesAhead
         bytes.extend([
             14, 0, 0, 32, 65, 0, 0, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 2, 1, 0, 1,
             0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 1, 1,
         ]);
         let edge = bytes.len();
-        bytes.extend([4, 0, 0, 12, 66, 0, 22, 255, 255, 255, 255]);
+        bytes.extend([4, 0, 0, 12, 66, 0]);
+        bytes.extend(crate::by_version(&[0][..], &[])); // FastRoundRestartController
+        bytes.extend([22, 255, 255, 255, 255]);
         bytes.extend([0; 18]); // item serial and four modifier floats
         bytes.extend([4, 0, 0, 64, 64, 0, 0, 0]);
         assert_eq!(owner.as_slice(), bytes);
@@ -389,7 +451,8 @@ mod tests {
     #[test]
     fn holiday_effects_take_their_prefab_positions() {
         use crate::Holiday::*;
-        for (holiday, count) in [(None, 61), (Christmas, 67), (Halloween, 74)] {
+        let new = crate::by_version(5, 0);
+        for (holiday, count) in [(None, 61 - new), (Christmas, 67 - new), (Halloween, 74 - new)] {
             let mut order: Vec<usize> = (0..BASE_EFFECTS + HOLIDAY_EFFECTS.len())
                 .filter(|&i| effect_available(i, holiday))
                 .map(|i| effect_position(i, holiday))
@@ -397,12 +460,16 @@ mod tests {
             order.sort_unstable();
             assert_eq!(order, (0..count).collect::<Vec<_>>());
         }
-        // Ghostly follows Strangled and MarshmallowEffect, AntiScp207 follows them all.
-        assert_eq!([39, 59].map(|i| effect_position(i, None)), [39, 59]);
-        assert_eq!([39, 59].map(|i| effect_position(i, Halloween)), [40, 72]);
+        // Strangled, MarshmallowEffect, Ghostly. AntiScp207 follows them all, and in 14.2.9 Scp207 (22).
+        assert_eq!([22, 39, 59].map(|i| effect_position(i, None)), crate::by_version([22, 40, 23], [22, 39, 59]));
+        assert_eq!([38, 61, 39, 59].map(|i| effect_position(i, Halloween)), crate::by_version([39, 40, 41, 23], [38, 39, 40, 72]));
+        // Slowness, BecomingFlamingo, Blindness; HeavyFooted and what Halloween brings after it.
+        assert_eq!([42, 62, 43].map(|i| effect_position(i, Christmas)), crate::by_version([44, 45, 46], [43, 44, 45]));
+        assert_eq!([49, 66, 77, 50].map(|i| effect_position(i, Halloween)), crate::by_version([51, 52, 63, 64], [50, 51, 62, 63]));
         let mut fx = PlayerEffectsController { holiday: Halloween, ..Default::default() };
         fx.change(59, 1);
-        assert!(matches!(fx.changes[..], [ListOp::Set(72, 1)]));
+        let place = crate::by_version(23, 72);
+        assert!(matches!(fx.changes[..], [ListOp::Set(at, 1)] if at == place));
         // SugarRush does not exist outside Halloween.
         let mut fx = PlayerEffectsController::default();
         fx.timed_state(66, 1, 5.);
@@ -411,7 +478,7 @@ mod tests {
 
     #[test]
     fn protection_and_vitality_block_negative_effects() {
-        const HEXED: usize = 56;
+        const HEXED: usize = if crate::V14 { 9 } else { 56 };
         const SCP207: usize = 22;
         let mut fx = PlayerEffectsController::default();
         fx.change(SPAWN_PROTECTED, 1);

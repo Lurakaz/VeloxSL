@@ -62,13 +62,21 @@ namespace VeloxSL.Bridge.Server
             Game.Groups.Load();
             CommandList.Begin();
             Acts.Rules.Begin();
+#if !V14
             // The server counts its own outlines from 0 on.
             Effects.Outlines.OutlineEffect._serverIdCounter = 1 << 24;
+#endif
             Acts.Shared.Begin();
             Game.Own.Begin();
             PluginLoader.Initialize();
+#if V14
+            // LabAPI and plugins look for prefabs in the list of the network, which the game fills when it starts.
+            Game.PrefabPatches.Fill();
+            if (CustomNetworkManager.OnClientStarted != null) Game.Handlers.ToPlugins(CustomNetworkManager.OnClientStarted);
+#else
             // LabAPI looks for its prefabs when the game's network starts, and plugins can wait for that, too.
             LabApi.Features.Networking.SpawnablePrefabs.RegisterAllAndValidate();
+#endif
             Game.Gate.Plugins();
             // In the game the network, and with it the configs, starts after the plugins.
             ServerConsole.ReloadServerName();
@@ -105,7 +113,10 @@ namespace VeloxSL.Bridge.Server
         {
             "PlayerStatsSystem.DamageHandlers.PrepDictionaries", "PlayerRoles.PlayableScps.Scp079.Scp079InteractableBase.Init", "Interactables.Interobjects.RoomConnector.Init",
             "Interactables.Interobjects.DoorUtils.DoorVariant.Init", "MapGeneration.Distributors.SpawnableStructure.Init", "RelativePositioning.NetIdWaypoint.Init",
-            "MapGeneration.RoomConnectors.RoomConnectorDistributorSettings.Init", "UserSettings.ServerSpecific.ServerSpecificSettingsSync.Init", "DisplayKit.DisplayKitManager.Init",
+            "MapGeneration.RoomConnectors.RoomConnectorDistributorSettings.Init", "UserSettings.ServerSpecific.ServerSpecificSettingsSync.Init",
+#if !V14
+            "DisplayKit.DisplayKitManager.Init",
+#endif
         };
         private static void Ready()
         {
@@ -261,6 +272,9 @@ namespace VeloxSL.Bridge.Server
     [On(typeof(TranslationReader))]
     internal static class TranslationPatches
     {
+#if V14
+        [Before] static bool LoadPositions() => TranslationReader.CheckPath() != null;
+#endif
         /// <summary>A server does not need to have the texts of the game. The ones in its code are the same.</summary>
         [Replace] static string GetFallback(string keyName, int index, string defaultvalue) =>
             TranslationReader.Fallback.TryGetValue(keyName, out var all) && index >= 0 && index < all.Length && !string.IsNullOrWhiteSpace(all[index]) ? all[index] : null;

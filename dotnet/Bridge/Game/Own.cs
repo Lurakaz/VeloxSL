@@ -16,7 +16,6 @@ using InventorySystem.Items.Usables.Scp244;
 using VeloxSL.Bridge.Acts;
 using VeloxSL.Bridge.Events;
 using UnityEngine;
-using ItemType = InventorySystem.Items.ItemType;
 using P = Patina;
 
 namespace VeloxSL.Bridge.Game
@@ -43,7 +42,11 @@ namespace VeloxSL.Bridge.Game
             switch (thing)
             {
                 case JailbirdItem blade: return Strike(blade, blade._chargeDamage, blade._concussionDuration, blade._flashedDuration);
+#if V14
+                case Scp1509Item blade: return Strike(blade, blade.MeleeDamage / 2, 0, 0);
+#else
                 case Scp1509Item blade: return Strike(blade, blade._secondaryTargetDamage, 0, 0);
+#endif
                 case BodyArmor armor: return new[] { armor.HelmetEfficacy, armor.VestEfficacy, armor._staminaUseMultiplier, armor.CivilianClassDownsidesMultiplier };
                 case ExplosionGrenade grenade:
                     return Table.Power(grenade).Concat(Keys(grenade._playerDamageOverDistance)).Concat(Keys(grenade._effectDurationOverDistance)).Concat(Keys(grenade._doorDamageOverDistance)).ToArray();

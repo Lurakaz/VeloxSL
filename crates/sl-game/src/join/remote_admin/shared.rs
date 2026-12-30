@@ -36,7 +36,7 @@ pub(super) fn help(args: &[&str], commands: &[permissions::Node]) -> Result<Stri
     if let Some(commands) = &cmd.commands {
         text += &command_list(commands, "\nSubcommand list:");
     }
-    write!(text, "\nImplemented in: Northwood.SCPSL:{}", cmd.class).unwrap();
+    write!(text, "\nImplemented in: {}:{}", crate::ASSEMBLY, cmd.class).unwrap();
     Ok(text)
 }
 
@@ -303,10 +303,15 @@ fn help_walks_the_subcommands_of_each_handler() {
     let text = help(&["PM", "gr", "info", "x"], &handlers.ra).unwrap();
     assert_eq!(
         text,
-        "permissionsmanagement group info - Displays group info.\nImplemented in: Northwood.SCPSL:CommandSystem.Commands.RemoteAdmin.PermissionsManagement.Group.InfoCommand"
+        format!(
+            "permissionsmanagement group info - Displays group info.\nImplemented in: {}:CommandSystem.Commands.RemoteAdmin.PermissionsManagement.Group.InfoCommand",
+            crate::ASSEMBLY
+        )
     );
-    let text = help(&["outline"], &handlers.ra).unwrap();
-    assert!(text.starts_with("outline - Outline base command\nAliases: outlineeffect\nSubcommand list:\nadd - "));
+    if !crate::V14 {
+        let text = help(&["outline"], &handlers.ra).unwrap();
+        assert!(text.starts_with("outline - Outline base command\nAliases: outlineeffect\nSubcommand list:\nadd - "));
+    }
     assert!(help(&[], &handlers.console).unwrap().contains("\nseed - "));
     assert_eq!(help(&["seed"], &handlers.client).unwrap_err(), "Help for seed isn't available!");
 }

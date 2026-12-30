@@ -91,12 +91,20 @@ namespace VeloxSL.Bridge.Events
             }, ServerEvents.CommandExecuted);
 
             // These also keep the queue plugins see.
+#if V14
+            Add<P.AnnouncementQueuing>(Acts.Speech.Queuing);
+            Add<P.AnnouncementPlaying>(Acts.Speech.Playing);
+            Add<P.AnnouncementPlayed>(Acts.Speech.Played);
+            Add<P.AnnouncementFinished>(Acts.Speech.Finished);
+            Add<P.CassieCleared>(e => Acts.Speech.Cleared());
+#else
             Add<P.AnnouncementQueuing>(Acts.Speech.Queuing, ServerEvents.CassieQueuingAnnouncement);
             Add<P.AnnouncementQueued>(Acts.Speech.Queued, ServerEvents.CassieQueuedAnnouncement);
             Add<P.AnnouncementPlaying>(Acts.Speech.Playing, ServerEvents.CassiePlayingAnnouncement);
             Add<P.AnnouncementPlayed>(Acts.Speech.Played, ServerEvents.CassiePlayedAnnouncement);
             Add<P.AnnouncementFinished>(Acts.Speech.Finished, ServerEvents.CassieFinishedAnnouncement);
             Add<P.CassieCleared>(e => Acts.Speech.Cleared(), ServerEvents.CassieClearedQueue);
+#endif
             Also<P.AnnouncementQueuing>(() => true);
             Also<P.AnnouncementPlaying>(() => true);
             Also<P.AnnouncementPlayed>(() => true);

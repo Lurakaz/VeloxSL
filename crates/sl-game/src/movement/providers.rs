@@ -9,6 +9,7 @@ pub enum MovementEffect {
     Asphyxiated = 3,
     Scp1344 = 4,
     Concussed = 9,
+    Corroding = 10,
     PocketCorroding = 11,
     Disabled = 14,
     Ensnared = 15,
@@ -52,6 +53,10 @@ impl PlayerEffectsController {
             m.regen = 0.;
         }
         m.scp1344 |= active(Scp1344);
+        // Being eaten by SCP-106 takes the breath in 14.2.9.
+        if crate::V14 && active(Corroding) {
+            m.regen = 0.;
+        }
         if active(PocketCorroding) {
             m.speed *= 0.75;
             m.sprint_disabled = true;

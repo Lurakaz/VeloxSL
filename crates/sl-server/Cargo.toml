@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "SCP:SL dedicated server binary"
 
+[features]
+# For SCP:SL 14.2.9 instead of 15.0.
+v14 = ["sl-game/v14", "sl-auth/v14", "sl-config/v14", "sl-dotnet/v14"]
+
 [dependencies]
 sl-game = { path = "../sl-game" }
 sl-plugins = { path = "../sl-plugins" }

@@ -2,7 +2,6 @@
 use super::*;
 use crate::{
     dummies::keys::{Edge, Key, Listener},
-    voice_lines::assets,
 };
 
 /// Scp953QuickDisguiseAbility.KeyHoldThreshold.
@@ -146,7 +145,7 @@ impl World {
             a.delay -= dt;
             return;
         }
-        let lines = &assets().scp953;
+        let lines = crate::voice_lines::fox();
         let Some(&line) = lines.test.get(index) else {
             a.line = None;
             return;

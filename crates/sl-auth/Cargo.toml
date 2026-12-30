@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "SCP:SL preauthentication and central-server key handling"
 
+[features]
+# For SCP:SL 14.2.9 instead of 15.0.
+v14 = []
+
 [dependencies]
 sl-netlib = { path = "../sl-netlib" }
 thiserror = { workspace = true }

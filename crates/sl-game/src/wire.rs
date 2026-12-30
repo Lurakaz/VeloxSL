@@ -1,9 +1,9 @@
-//! NetworkServer.ReplaceHandler and weaver command registrations in build 78f82a89.
+//! NetworkServer.ReplaceHandler and weaver command registrations.
 use sl_mirror::{message_id, rpc::function_hash, NetworkWriter};
 
 pub const AUTH: &str = "CentralAuth.AuthenticationResponse";
 pub const ENVELOPE: &str = "EncryptedChannelManager+EncryptedMessageOutside";
-pub const VERSION: &str = "15.0.0-public-beta-2-78f82a89";
+pub const VERSION: &str = sl_config::GAME_VERSION;
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -26,10 +26,10 @@ pub fn command(component: u8, hash: u16) -> Option<Command> {
         (12,"System.Void CheaterReport::CmdReport(System.UInt32,System.String,System.Byte[],System.Boolean)",Command::Report),
         (17,"System.Void AspectRatioSync::CmdSetAspectRatio(System.Single)",Command::Aspect),
         (18,"System.Void Interactables.InteractionCoordinator::CmdServerInteract(Mirror.NetworkIdentity,System.Byte)",Command::Interact),
-        (19,"System.Void InventorySystem.Inventory::CmdSelectItem(System.UInt16)",Command::SelectItem),
-        (19,"System.Void InventorySystem.Inventory::CmdConfirmAcquisition(System.UInt16[])",Command::ConfirmAcquisition),
-        (19,"System.Void InventorySystem.Inventory::CmdDropItem(System.UInt16,System.Boolean)",Command::DropItem),
-        (19,"System.Void InventorySystem.Inventory::CmdDropAmmo(System.Byte,System.UInt16)",Command::DropAmmo),
+        (crate::inventory::INVENTORY,"System.Void InventorySystem.Inventory::CmdSelectItem(System.UInt16)",Command::SelectItem),
+        (crate::inventory::INVENTORY,"System.Void InventorySystem.Inventory::CmdConfirmAcquisition(System.UInt16[])",Command::ConfirmAcquisition),
+        (crate::inventory::INVENTORY,"System.Void InventorySystem.Inventory::CmdDropItem(System.UInt16,System.Boolean)",Command::DropItem),
+        (crate::inventory::INVENTORY,"System.Void InventorySystem.Inventory::CmdDropAmmo(System.Byte,System.UInt16)",Command::DropAmmo),
     ];
     COMMANDS
         .iter()
@@ -66,7 +66,7 @@ fn registrations_match_weaver() {
     let mut ids = crate::incoming::handlers();
     ids.sort();
     ids.dedup_by_key(|p| p.0);
-    assert_eq!(ids.len(), 31);
+    assert_eq!(ids.len(), crate::by_version(28, 31));
     assert_eq!(function_hash(REAL_ID), 295172299_i32 as u16);
     assert_eq!(function_hash(COMMAND_LIST), (-1693762298_i32) as u16);
     assert_eq!(&mute_message(0).as_slice()[2..], &[0]);

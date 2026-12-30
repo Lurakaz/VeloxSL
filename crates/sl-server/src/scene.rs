@@ -41,13 +41,17 @@ impl SceneProgress {
 
     /// `ServerOnClientConnected` hook.
     pub fn on_connected(&self, srv: &mut Server, conn: ConnId) {
+        // Clients of 14.2.9 don't know the message.
+        if sl_core::V14 {
+            return;
+        }
         let p = self.current(srv);
         srv.send(conn, &ServerSceneMessage { load_progress: p }, sl_core::RELIABLE);
     }
 
     /// `UpdateServer` (late update).
     pub fn update(&mut self, srv: &mut Server, realtime: f64) {
-        if realtime - self.last_sent_time < COOLDOWN {
+        if sl_core::V14 || realtime - self.last_sent_time < COOLDOWN {
             return;
         }
         let p = self.current(srv);

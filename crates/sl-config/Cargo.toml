@@ -5,5 +5,9 @@ edition.workspace = true
 license.workspace = true
 description = "SCP:SL dedicated server configuration and startup settings"
 
+[features]
+# For SCP:SL 14.2.9 instead of 15.0.
+v14 = []
+
 [dependencies]
 tracing.workspace = true

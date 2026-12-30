@@ -81,7 +81,7 @@ fn shapes() -> &'static HashMap<i64, Parts> {
     static DATA: OnceLock<HashMap<i64, Parts>> = OnceLock::new();
     DATA.get_or_init(|| {
         let raw: HashMap<i64, Vec<RawCollider>> =
-            serde_json::from_str(include_str!("../../../../data/pickup_colliders.json")).unwrap();
+            serde_json::from_str(crate::data!("pickup_colliders.json")).unwrap();
         raw.into_iter()
             .map(|(id, parts)| {
                 let (solid, triggers, all) = colliders(parts);
@@ -111,7 +111,7 @@ impl Body {
     pub(super) fn prefab_physics(&mut self, asset: u32) {
         static DATA: OnceLock<HashMap<u32, [f32; 3]>> = OnceLock::new();
         let bodies = DATA.get_or_init(|| {
-            serde_json::from_str(include_str!("../../../../data/pickup_bodies.json")).unwrap()
+            serde_json::from_str(crate::data!("pickup_bodies.json")).unwrap()
         });
         // PickupStandardPhysics.Initialize overrides mass with Info.WeightKg.
         if let Some(&[_, linear, angular]) = bodies.get(&asset) {

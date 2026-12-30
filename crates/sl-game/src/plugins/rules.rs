@@ -33,12 +33,12 @@ pub(crate) struct WaveRules {
 }
 impl Default for Rules {
     fn default() -> Self {
-        let wave = |shares, roles| WaveRules { shares, size: 0.25, roles, extra: 10. };
+        let wave = |shares, roles| WaveRules { shares, size: if crate::V14 { 0.2 } else { 0.25 }, roles, extra: 10. };
         Self {
             candies: 2,
             candy_cooldown: 0.1,
             pocket_delay: [90., 240.],
-            escape_zones: vec![([-22.08, 296., -71.8], [12.5; 3])],
+            escape_zones: vec![(if crate::V14 { [124., 289., 31.] } else { [-22.08, 296., -71.8] }, [12.5; 3])],
             waves: [
                 wave([0.125, 0.3], [Role::NtfSergeant, Role::NtfPrivate]),
                 wave([0.2, 0.3], [Role::ChaosMarauder, Role::ChaosRifleman]),

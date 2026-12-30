@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 /// The Surface room, the only one with an EscapeBarrier.
 pub(super) const ROOM: u32 = 391249;
 /// ChaosCarAnimPlayer.FixedUpdateSampleInterval of 0.02 s steps.
-const FRAME_TIME: f64 = 0.03999999910593033;
+pub(super) const FRAME_TIME: f64 = 0.03999999910593033;
 /// ChaosCarSynchronizer.
 const EVALUATION_DELAY: f64 = 0.15000000596046448;
 const MAX_QUEUED: usize = 7;
@@ -47,7 +47,7 @@ struct Range {
     half: Vec3,
 }
 /// Position and rotation of a ChaosCarFrame.
-type Frame = [f32; 7];
+pub(super) type Frame = [f32; 7];
 #[derive(Deserialize)]
 pub(super) struct Prefab {
     key: u32,
@@ -151,8 +151,9 @@ pub(super) struct Surface {
 }
 impl Surface {
     pub(super) fn place(&mut self, room: Pose, mut insert: impl FnMut(u32, Pose) -> Vec<ColliderHandle>) {
+        let Some(car) = &tables().chaos_car else { return };
         self.room = Some(room);
-        for (handles, bar) in self.bars.iter_mut().zip(&tables().chaos_car.bars) {
+        for (handles, bar) in self.bars.iter_mut().zip(&car.bars) {
             *handles = insert(bar.key, room * pose(bar.pose.0, bar.pose.1));
         }
     }
@@ -161,11 +162,11 @@ impl Surface {
     }
 }
 
-fn frame_pose(f: &Frame) -> Pose {
+pub(super) fn frame_pose(f: &Frame) -> Pose {
     pose([f[0], f[1], f[2]], [f[3], f[4], f[5], f[6]])
 }
 /// The local pose and speed ChaosCarDataReceiver.Apply gets out of two frames.
-fn blend(prev: &Frame, next: &Frame, t: f32) -> (Pose, f32) {
+pub(super) fn blend(prev: &Frame, next: &Frame, t: f32) -> (Pose, f32) {
     let (a, b) = (frame_pose(prev), frame_pose(next));
     let moved = (a.translation.vector - b.translation.vector).norm() / FIXED_STEP;
     let at = a.translation.vector.lerp(&b.translation.vector, t);
@@ -177,7 +178,7 @@ impl World {
     /// ChaosWaveAnimation.OnWaveTriggered: ChaosCarAnimPlayer.Play.
     pub(crate) fn play_chaos_car(&mut self) {
         let Some(room) = self.layout.surface.room else { return };
-        let car = &tables().chaos_car;
+        let car = tables().chaos_car();
         let handles = match self.layout.surface.playback.take() {
             Some((_, handles)) => handles,
             None => {
@@ -191,7 +192,7 @@ impl World {
     /// ChaosCarAnimPlayer.Update and ChaosCarSynchronizer.LateUpdate.
     pub(crate) fn update_chaos_cars(&mut self, now: f64, dt: f32) {
         let Some(room) = self.layout.surface.room else { return };
-        let car = &tables().chaos_car;
+        let car = tables().chaos_car();
         let parent = room * pose(car.parent.0, car.parent.1);
         if let Some((elapsed, handles)) = self.layout.surface.playback.as_mut() {
             *elapsed += f64::from(dt);
@@ -238,7 +239,7 @@ impl World {
             return;
         }
         let Some(room) = self.layout.surface.room else { return };
-        let car = &tables().chaos_car;
+        let car = tables().chaos_car();
         let at = room * pose(car.spawn.0, car.spawn.1);
         let handles = self.layout.scene.instantiate(car.key, at);
         self.layout.scene.drive(car.key, &handles, at, 1., false);
@@ -248,7 +249,7 @@ impl World {
 
     /// ChaosCarDataReceiver.SetScale.
     pub(crate) fn scale_chaos_car(&mut self, id: u32, scale: f32) {
-        let car = &tables().chaos_car;
+        let car = tables().chaos_car();
         if let Some(driven) = self.layout.surface.driven.get_mut(&id) {
             driven.scale = scale;
             self.layout.scene.drive(car.key, &driven.handles, driven.at, scale, false);
@@ -281,7 +282,7 @@ impl World {
         let (Some((net, component)), Some(room)) = (self.layout.surface.barrier, self.layout.surface.room) else {
             return;
         };
-        let car = &tables().chaos_car;
+        let car = tables().chaos_car();
         // CullingMath.TransformBounds.
         let range = &car.range;
         let at = room * pose(range.pose.0, range.pose.1);
@@ -341,10 +342,11 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn civilians_in_range_lift_the_barriers() {
         let mut l = surface(1).await;
         let id = l.players[0];
-        let range = &tables().chaos_car.range;
+        let range = &tables().chaos_car().range;
         let room = l.world.layout.surface.room.unwrap();
         let inside = room * pose(range.pose.0, range.pose.1) * Point::from(range.center);
         l.set_role(id, Role::ClassD);
@@ -365,6 +367,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn the_chaos_car_opens_both_gates_and_runs_players_over() {
         let mut l = surface(1).await;
         let count = |l: &Lobby| l.world.layout.scene.pit_centers().len();
@@ -383,16 +386,17 @@ mod tests {
         assert_eq!((opened, deadly), (vec![0, 1, 0, 2, 0], 1));
         assert!(l.world.layout.surface.playback.is_none());
         assert_eq!(count(&l), before);
-        assert_eq!(l.world.chaos_car_frame, tables().chaos_car.frames.len() - 2);
+        assert_eq!(l.world.chaos_car_frame, tables().chaos_car().frames.len() - 2);
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn a_driven_car_kills_with_its_front_bumper_only_when_fast() {
         let mut l = surface(2).await;
         let (driver, victim) = (l.players[0], l.players[1]);
         l.set_role(driver, Role::DrivableChaosCar);
         l.set_role(victim, Role::ClassD);
-        let car = &tables().chaos_car;
+        let car = tables().chaos_car();
         let run = |l: &mut Lobby, start: f64, step: f32| {
             let mut frame = car.frames[400];
             let mut hits = 0;

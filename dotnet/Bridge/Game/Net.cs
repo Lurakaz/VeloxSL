@@ -99,9 +99,38 @@ namespace VeloxSL.Bridge.Game
         }
     }
 
+#if !V14
     [On(typeof(LabApi.Features.Networking.SpawnablePrefabs))]
+#endif
     internal static class PrefabPatches
     {
+#if V14
+        /// <summary>The list of the network manager in the game's scene.</summary>
+        private static readonly uint[] listed =
+        {
+            1704345398, 858699872, 3613149668, 1306864341, 1321952889, 3956448839, 712426663, 3539746802, 3087007600, 359728307, 1824808402,
+            3375932423, 144958943, 2026969629, 1734743361, 162530276, 4046276968, 2332883846, 3938583646, 1891631329, 6069361,
+        };
+        /// <summary>What parts of the game add when its network starts.</summary>
+        public static void Fill()
+        {
+            var network = (CustomNetworkManager)NetworkManager.singleton;
+            Add(network.playerPrefab);
+            foreach (var asset in listed) if (Engine.Assets.Spawned(asset) is GameObject prefab) { network.spawnPrefabs.Add(prefab); Add(prefab); }
+            using (Handlers.Hush())
+            {
+                foreach (var part in new Action[]
+                {
+                    InventorySystem.InventoryItemLoader.RegisterPrefabs, InventorySystem.Items.ThrowableProjectiles.ThrowableNetworkHandler.RegisterProjectiles,
+                    MapGeneration.Distributors.SpawnablesDistributorSettings.RegisterSpawnables, MapGeneration.RoomConnectors.RoomConnectorDistributorSettings.RegisterSpawnables,
+                })
+                    try { part(); }
+                    catch (Exception e) { Log.Write(Log.Warn, "Plugins cannot find the prefabs of " + part.Method.DeclaringType.Name + ": " + e.Message); }
+            }
+            foreach (var ragdoll in PlayerRoles.Ragdolls.RagdollManager.AllRagdollPrefabs) Add(ragdoll.gameObject);
+            Cloud();
+        }
+#else
         /// <summary>The prefabs are only read from the game's files when a plugin wants one of them.</summary>
         [Before] static void get_List() => Fill();
         private static void Fill()
@@ -109,6 +138,11 @@ namespace VeloxSL.Bridge.Game
             if (NetworkClient.prefabs.Count > 0) return;
             foreach (var prefab in Engine.Assets.Spawnable()) Add(prefab);
             if (NetworkManager.singleton != null) Add(NetworkManager.singleton.playerPrefab);
+            Cloud();
+        }
+#endif
+        private static void Cloud()
+        {
             if (PlayerRoles.PlayerRoleLoader.TryGetRoleTemplate<PlayerRoles.PlayableScps.Scp939.Scp939Role>(PlayerRoles.RoleTypeId.Scp939, out var dog) &&
                 dog.SubroutineModule.TryGetSubroutine<PlayerRoles.PlayableScps.Scp939.Scp939AmnesticCloudAbility>(out var cloud) && cloud._instancePrefab != null) Add(cloud._instancePrefab.gameObject);
         }
@@ -190,7 +224,8 @@ namespace VeloxSL.Bridge.Game
             var taken = Acts.Shared.Written(component) || Copies.Hand(component);
             component.syncVarDirtyBits = 0;
             component.syncObjectDirtyBits = 0;
-            if (!taken && said.Add(component.GetType().Name)) Log.Write(Log.Warn, "A plugin writes a field of " + component.GetType().Name + ", which this server does not take over.");
+            // What a plugin has not spawned yet goes to the players as a whole when it does.
+            if (!taken && component.netId != 0 && said.Add(component.GetType().Name)) Log.Write(Log.Warn, "A plugin writes a field of " + component.GetType().Name + ", which this server does not take over.");
         }
     }
 }

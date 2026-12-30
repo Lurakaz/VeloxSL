@@ -11,9 +11,11 @@ const CONSOLE: usize = 16;
 /// RedirectCommand.ScheduleShutdown.
 const REDIRECT_SHUTDOWN: f32 = 5.;
 /// boot.config and the header of the serialized files.
-const BUILD_GUID: &str = "1f1ff6fa26f2440094665ec4f7770c8a";
-const UNITY_VERSION: &str = "6000.4.11f1";
-pub(crate) const BUILD_TIMESTAMP: &str = "2026-12-19 22:11:24Z";
+const BUILD_GUID: &str = if crate::V14 { "de44eb874b45405484d7379ec8f6a649" } else { "1f1ff6fa26f2440094665ec4f7770c8a" };
+const UNITY_VERSION: &str = if crate::V14 { "6000.0.43f1" } else { "6000.4.11f1" };
+pub(crate) const BUILD_TIMESTAMP: &str = if crate::V14 { "2026-11-04 22:12:14Z" } else { "2026-12-19 22:11:24Z" };
+/// GameCore.Version.BuildType.
+pub(crate) const BUILD_TYPE: &str = if crate::V14 { "Release" } else { "PublicBeta" };
 
 impl World {
     /// Commands of both RemoteAdminCommandHandler and GameConsoleCommandHandler.
@@ -139,14 +141,16 @@ impl World {
         Ok(format!("Players have been redirected to port {port}. Server will shutdown in a couple of seconds."))
     }
 
-    /// BuildInfoCommand.BuildInfoString of a public beta build. The server
+    /// BuildInfoCommand.BuildInfoString. The server
     /// guidelines call any change to the stock server a modification.
     fn build_info(&self) -> String {
+        let sl_auth::preauth::GameVersion { major, minor, revision } = sl_auth::preauth::VERSION;
+        let public_beta = if crate::V14 { "False" } else { "True" };
         format!(
-            "Build info:\nGame version: {}\nPreauth version: 15.0.0\nBackward compatibility: False\n\
-             Build timestamp: {BUILD_TIMESTAMP}\nBuild type: PublicBeta\nHoliday type: None\n\
+            "Build info:\nGame version: {}\nPreauth version: {major}.{minor}.{revision}\nBackward compatibility: False\n\
+             Build timestamp: {BUILD_TIMESTAMP}\nBuild type: {BUILD_TYPE}\nHoliday type: None\n\
              Always accept release builds: False\nBuild GUID: {BUILD_GUID}\nUnity version: {UNITY_VERSION}\n\n\
-             Private beta: False\nPublic beta: True\nRelease candidate: False\nStreaming allowed: True\n\
+             Private beta: False\nPublic beta: {public_beta}\nRelease candidate: False\nStreaming allowed: True\n\
              Headless: True\nModded: True",
             crate::wire::VERSION
         )
@@ -298,7 +302,7 @@ mod tests {
         assert!(console(&mut l, "itemlist").contains("ITEM#013 : GunCOM15\n"));
         assert!(!console(&mut l, "itemlist").contains("Snowball"));
         assert!(console(&mut l, "rolelist").contains("Role #001 : ClassD - \"Class-D Personnel\"\n"));
-        assert!(console(&mut l, "buildinfo").contains("\nBuild type: PublicBeta\n"));
+        assert!(console(&mut l, "buildinfo").contains(crate::by_version("\nBuild type: Release\n", "\nBuild type: PublicBeta\n")));
         assert!(console(&mut l, "perm").contains("\nServerConsoleCommands* (65536): YES"));
         l.world.smooth_delta = 1. / 59.7;
         assert_eq!(console(&mut l, "/tps"), "TPS#TPS: 60/60");

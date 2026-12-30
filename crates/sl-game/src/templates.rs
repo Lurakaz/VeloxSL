@@ -75,7 +75,7 @@ impl Template {
 
 fn templates() -> &'static HashMap<i8, Template> {
     static DATA: OnceLock<HashMap<i8, Template>> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("../../../data/roles.json")).unwrap())
+    DATA.get_or_init(|| serde_json::from_str(crate::data!("roles.json")).unwrap())
 }
 
 /// The loaded template, after VariantsModule.TryGetVariant for the active holiday. PlayerRoleLoader leaves out an IHolidayRole outside of its
@@ -133,7 +133,7 @@ mod tests {
         assert_eq!(d.cls, "HumanRole");
         assert_eq!(d.ragdoll.as_ref().unwrap().asset, 1548138668);
         let scp096 = template(R::Scp096, Holiday::None).unwrap();
-        assert_eq!(scp096.health, Some(2500.));
+        assert_eq!(scp096.health, Some(crate::by_version(3000., 2500.)));
         assert_eq!(scp096.ragdoll.as_ref().unwrap().asset, 149379640);
         assert_eq!(
             template(R::Scp096, Holiday::Halloween)
@@ -152,8 +152,10 @@ mod tests {
         ] {
             assert_eq!(scp096.subroutine(class), Some(index));
         }
-        let scp953 = template(R::Scp953, Holiday::None).unwrap();
-        assert_eq!(scp953.subroutine("Scp953DisguiseController"), Some(10));
+        assert_eq!(template(R::Scp953, Holiday::None).is_none(), crate::V14);
+        if let Some(scp953) = template(R::Scp953, Holiday::None) {
+            assert_eq!(scp953.subroutine("Scp953DisguiseController"), Some(10));
+        }
         assert!(template(R::Spectator, Holiday::None)
             .unwrap()
             .ragdoll

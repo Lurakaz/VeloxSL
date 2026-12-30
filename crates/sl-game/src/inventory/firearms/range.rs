@@ -283,7 +283,8 @@ async fn scp127_ranks_up_regenerates_and_shields_its_owner() {
     let stored = r.gun().stored();
     r.wait(1.5);
     assert_eq!(r.gun().stored(), stored);
-    r.wait(0.6);
+    // Two seconds. In 14.2.9 three.
+    r.wait(crate::by_version(1.6, 0.6));
     r.wait(1.);
     assert!(r.gun().stored() > stored);
     // The other owner starts over.

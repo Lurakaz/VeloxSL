@@ -402,8 +402,7 @@ impl Crowd {
         let (roles, shown) = (&knows.roles[..count], &knows.shown[..count]);
         let news = &mut self.news[..count];
         for i in 0..count {
-            let near = anywhere | (distance[i] < visibility::NORMAL)
-                | (viewer.surface & (distance[i] < visibility::SURFACE) & (height[i] < visibility::NORMAL));
+            let near = anywhere | visibility::near(distance[i], height[i], viewer.surface, visibility::NORMAL, visibility::SURFACE);
             let hidden = !near & hides & !scp[i] & (distance[i] > range * range);
             let looks = if hidden { number(Role::Spectator) } else { looks[i] };
             news[i] = near | special[i] | shown[i] | (looks != roles[i]);
@@ -780,7 +779,7 @@ impl World {
             };
             let mut modifiers = m
                 .effects
-                .inventory(self.get::<crate::state::Inventory>(id, 19).unwrap());
+                .inventory(self.get::<crate::state::Inventory>(id, crate::inventory::INVENTORY as usize).unwrap());
             modifiers.sprint_disabled |= m.inventory_sprint_lock;
             let (usage, exhausted) = self.patched_stamina(id);
             if let Some(usage) = usage {
@@ -1098,7 +1097,9 @@ impl World {
         match screen {
             // SpectatorRole.WritePrivateSpawnData writes the handler's death screen once.
             Some(screen) => {
-                w.write_u8(role.flags);
+                if !crate::V14 {
+                    w.write_u8(role.flags);
+                }
                 w.write_bytes(self.movement.spoofed.as_slice());
                 w.write_bytes(&screen);
             }
@@ -1197,9 +1198,7 @@ impl World {
                 (visible, resolved, self.cache_role(receiver, id, resolved))
             } else if plain && subject.plain {
                 let (distance, height) = (crowd.distance[slot], crowd.height[slot]);
-                let visible = anywhere
-                    || distance < visibility::NORMAL
-                    || (viewer.surface && distance < visibility::SURFACE && height < visibility::NORMAL);
+                let visible = anywhere || visibility::near(distance, height, viewer.surface, visibility::NORMAL, visibility::SURFACE);
                 let hidden = !visible && hides && !subject.scp && distance > range * range;
                 let resolved = if hidden { Role::Spectator } else { role.visible_role(false, viewer.gameplay) };
                 let known = &mut self.movement.views.rows[row].roles[slot];
@@ -1336,7 +1335,7 @@ pub(crate) mod tests {
             (Role::Scp096, &[2, 1, 0, 1, 32, 4, 4, 16, 0, 0][..]),
             (Role::Scp049, &[1, 18, 13, 33, 32, 0][..]),
             (Role::Scp0492, &[8, 0, 1, 13, 1][..]),
-            (Role::Scp106, &[22, 8, 1, 1, 13, 0, 0][..]),
+            (Role::Scp106, crate::by_version(&[21, 8, 1, 1, 13, 0, 0][..], &[22, 8, 1, 1, 13, 0, 0])),
         ] {
             l.set_role(actor, role);
             l.drain();
@@ -1359,7 +1358,7 @@ pub(crate) mod tests {
                 assert_eq!(packet.len(), 6 + usize::from(length));
             }
             if role == Role::Scp106 {
-                assert_eq!(&rpc[0][6..12], &[0, 0, 0, 0, 0, 255]);
+                assert_eq!(&rpc[0][6..12], &[0, 0, 0, 0, 0, crate::by_version(0, 255)]);
             }
             l.world
                 .position_message(&mut l.server, observer, &l.players);

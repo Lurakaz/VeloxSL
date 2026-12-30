@@ -94,12 +94,20 @@ namespace VeloxSL.Bridge.Game
         [On(typeof(BreakableDoor))]
         private static class Breakable
         {
+#if V14
+            [Before] static void add_OnDestroyedChanged(BreakableDoor self, Action value) => For(self, "broken", value, d => d.IsDestroyed, d => d.OnDestroyedChanged, (d, a, b) => Handlers.ToPlugins(d.OnDestroyedChanged));
+#else
             [Before] static void add_OnDestroyedChanged(BreakableDoor self, Action<bool> value) => For(self, "broken", value, d => d.IsDestroyed, d => d.OnDestroyedChanged, (d, a, b) => Handlers.ToPlugins(d.OnDestroyedChanged, b));
+#endif
         }
         [On(typeof(CheckpointDoor))]
         private static class Checkpoints
         {
+#if V14
+            [Before] static void add_OnDestroyedChanged(CheckpointDoor self, Action value) => For(self, "broken", value, d => d.IsDestroyed, d => d.OnDestroyedChanged, (d, a, b) => Handlers.ToPlugins(d.OnDestroyedChanged));
+#else
             [Before] static void add_OnDestroyedChanged(CheckpointDoor self, Action<bool> value) => For(self, "broken", value, d => d.IsDestroyed, d => d.OnDestroyedChanged, (d, a, b) => Handlers.ToPlugins(d.OnDestroyedChanged, b));
+#endif
             [Before] static void add_OnSequenceChanged(CheckpointDoor self, Action value) => For(self, "sequence", value, d => d.CurSequence, d => d.OnSequenceChanged, (d, a, b) => Handlers.ToPlugins(d.OnSequenceChanged));
         }
         [On(typeof(ElevatorChamber))]

@@ -110,7 +110,7 @@ impl World {
         let (influence, seconds) = match killed.1 {
             Role::Scp0492 => (0., -5.),
             r if r.team() == Team::Scps => (15., -10.),
-            _ => (2., -4.),
+            _ => (if crate::V14 { 1. } else { 2. }, -4.),
         };
         let event = ObjectiveCompleting { target: Some(Player(victim)), ..Self::objective(attacker.hub, KILL, faction, (influence, seconds)) };
         let Some((reward, event)) = self.ask_objective(srv, event) else { return };
@@ -285,6 +285,6 @@ mod tests {
         let gun = l.world.server_add_item(&mut l.server, b, ItemType::GunCOM15).unwrap();
         l.world.server_select_item(&mut l.server, b, gun);
         l.world.kill_objective(&mut l.server, b, &handler);
-        assert_eq!(l.world.wave_influence(Role::ClassD), 20.);
+        assert_eq!(l.world.wave_influence(Role::ClassD), crate::by_version(19., 20.));
     }
 }

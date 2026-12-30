@@ -57,6 +57,21 @@ fn show_round_summary_payload() {
 #[test]
 fn round_restart_message_encoding() {
     let id = const { message_id("RoundRestarting.RoundRestartMessage") }.to_le_bytes();
+    if V14 {
+        // FastRestart, then FullRestart with Reconnect, ExtendedReconnectionPeriod and TimeOffset.
+        for (msg, body) in [
+            (RoundRestartMessage::regular(), vec![1]),
+            (RoundRestartMessage::reboot(24.), vec![0, 1, 1, 0, 0, 192, 65]),
+            (RoundRestartMessage::redirect(7778, 3.), vec![2, 0x62, 0x1e, 0, 0, 0, 64, 64]),
+        ] {
+            let mut w = NetworkWriter::new();
+            msg.pack(&mut w).unwrap();
+            assert_eq!(&w.as_slice()[2..], body);
+            let read = RoundRestartMessage::unpack(&mut NetworkReader::new(w.as_slice())).unwrap();
+            assert_eq!((read.kind, read.new_port, read.reconnect_delay), (msg.kind, msg.new_port, msg.reconnect_delay));
+        }
+        return;
+    }
     let cases = [
         (RoundRestartMessage::regular(), vec![0]),
         (RoundRestartMessage::reboot(24.2), vec![1, 25]),
@@ -386,6 +401,7 @@ async fn kills_escapes_and_revives_feed_the_counters() {
 }
 
 #[tokio::test]
+#[cfg_attr(feature = "v14", ignore = "the rounds of 14.2.9 have their own test")]
 async fn full_round_ends_shows_summary_and_fast_restarts() {
     let mut f = Facility::new(2, round_config()).await;
     let old_host = f.host;
@@ -535,6 +551,10 @@ async fn rounds_limit_reboots_the_process() {
     assert_eq!(f.world.round.uptime_rounds, 1);
     f.world.take_round_events();
     f.messages(conn, 4);
+    if V14 {
+        // It only tells those who have loaded the map.
+        f.srv.set_client_ready(conn, &mut f.world);
+    }
     f.world.console_command(&mut f.srv, "/server_event restart");
     f.update(0.1);
     assert_eq!(
@@ -542,5 +562,96 @@ async fn rounds_limit_reboots_the_process() {
         [RoundEvent::RestartTriggered, RoundEvent::Output(22), RoundEvent::Quit { restart: true }]
     );
     let restart = f.messages(conn, 4);
-    assert_eq!(&restart[0][2..], [1, 13]);
+    // full_restart_rejoin_time, or how long it took to start.
+    assert_eq!(&restart[0][2..], crate::by_version(vec![0, 1, 1, 0, 0, 200, 65], vec![1, 13]));
+}
+
+/// The clients of 14.2.9 leave for a moment and come back, unless `enable_fast_round_restart` keeps them.
+#[cfg(feature = "v14")]
+#[tokio::test]
+async fn clients_leave_between_rounds_or_load_the_map_a_little_later() {
+    use sl_mirror::messages::SceneMessage;
+    for stay in [false, true] {
+        let mut f = Facility::new(2, GameConfig {
+            enable_fast_round_restart: stay,
+            fast_round_restart_delay: 2.,
+            ..round_config()
+        })
+        .await;
+        let conn = f.world.sessions[&f.players[0]].conn;
+        let user = f.world.sessions[&f.players[0]].user.clone().unwrap();
+        for _ in 0..4 {
+            f.update(1.);
+        }
+        assert!(f.world.round_in_progress());
+        f.messages(conn, RELIABLE);
+        f.world.console_command(&mut f.srv, "rr");
+        f.update(0.02);
+        assert_eq!(f.world.take_round_events().last(), Some(&RoundEvent::Restarted));
+        let sent = f.messages(conn, RELIABLE);
+        let mut restart = NetworkWriter::new();
+        // LastRestartTime begins with five seconds.
+        if stay { RoundRestartMessage::regular() } else { RoundRestartMessage::reboot(5.) }.pack(&mut restart).unwrap();
+        let place = |sent: &[Vec<u8>], id: u16| sent.iter().position(|m| m[..2] == id.to_le_bytes());
+        let told = sent.iter().position(|m| m == restart.as_slice()).unwrap();
+        let ready = place(&sent, NotReadyMessage::id()).unwrap();
+        assert!(told < ready);
+        // Those who stay load the map when fast_round_restart_delay is over.
+        assert_eq!(place(&sent, SceneMessage::id()).is_some(), !stay);
+        assert_eq!(f.world.auth.preauth.user_id_fast_reload.contains_key(&user), stay);
+        if stay {
+            f.update(1.9);
+            assert!(place(&f.messages(conn, RELIABLE), SceneMessage::id()).is_none());
+            f.update(0.2);
+            assert!(place(&f.messages(conn, RELIABLE), SceneMessage::id()).is_some());
+        }
+        assert!(f.world.sessions.is_empty() && !f.world.round_in_progress());
+        f.srv.set_client_ready(conn, &mut f.world);
+        f.world.on_add_player(&mut f.srv, conn);
+        assert_eq!(f.world.sessions.len(), 1);
+    }
+}
+
+/// LabAPI's `Round.Restart` says whether the clients stay, whatever the setting is.
+#[cfg(feature = "v14")]
+#[tokio::test]
+async fn a_plugin_decides_who_stays_for_one_restart() {
+    let mut f = Facility::new(1, round_config()).await;
+    let conn = f.world.sessions[&f.players[0]].conn;
+    for _ in 0..4 {
+        f.update(1.);
+    }
+    f.messages(conn, RELIABLE);
+    assert!(!f.world.auth.config.enable_fast_round_restart);
+    f.world.round.restart_fast = Some(true);
+    f.world.round.restart_pending = true;
+    f.update(0.02);
+    let mut restart = NetworkWriter::new();
+    RoundRestartMessage::regular().pack(&mut restart).unwrap();
+    assert!(f.messages(conn, RELIABLE).iter().any(|m| m == restart.as_slice()));
+    assert!(f.world.round.restart_fast.is_none() && !f.world.auth.config.enable_fast_round_restart);
+}
+
+/// `RoundSummary` of 14.2.9 looks at who escaped, too.
+#[cfg(feature = "v14")]
+#[test]
+fn who_leads_depends_on_who_escaped() {
+    use LeadingTeam::*;
+    let list = |f: fn(&mut SumInfo)| {
+        let mut l = SumInfo::default();
+        f(&mut l);
+        l
+    };
+    for (l, class_d, scientists, expected) in [
+        (list(|l| l.mtf_and_guards = 1), 0, 0, FacilityForces),
+        (list(|l| l.mtf_and_guards = 1), 2, 1, Draw),
+        (list(|l| l.scps_except_zombies = 1), 0, 0, Anomalies),
+        (list(|l| l.scps_except_zombies = 1), 2, 0, ChaosInsurgency),
+        (list(|l| l.scps_except_zombies = 1), 0, 1, Draw),
+        (list(|l| l.class_ds = 1), 1, 1, ChaosInsurgency),
+        (list(|l| l.chaos_insurgents = 1), 0, 1, Draw),
+        (list(|_| {}), 0, 0, Draw),
+    ] {
+        assert_eq!(older_leader(&l, class_d, scientists), expected, "{l:?} {class_d} {scientists}");
+    }
 }

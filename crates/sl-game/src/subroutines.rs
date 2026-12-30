@@ -490,13 +490,16 @@ mod tests {
         expected.extend(now.to_le_bytes());
         assert_eq!(l.outgoing(a, MESSAGE), [expected]);
 
+        if crate::V14 {
+            return;
+        }
         let mut role = crate::roles::PlayerRoleManager {
             role: Role::Scp953,
             disguise: Some(Role::ClassD),
             ..Default::default()
         };
         l.world.fox_role_change(a, &mut role);
-        *l.world.edit::<crate::roles::PlayerRoleManager>(a, 23, 0) = role;
+        *l.world.edit::<crate::roles::PlayerRoleManager>(a, crate::roles::MANAGER, 0) = role;
         let conn = l.conn(a);
         l.world.sync_953(&mut l.server, a, "Scp953DisguiseController", Recipients::Conn(conn));
         let mut expected = vec![id[0], id[1], 10, player, Role::Scp953 as u8, 6];

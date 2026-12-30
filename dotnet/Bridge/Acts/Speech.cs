@@ -57,6 +57,64 @@ namespace VeloxSL.Bridge.Acts
             try { action(); }
             catch (Exception e) { UnityEngine.Debug.LogException(e); }
         }
+
+        /// <summary>What plugins say about an announcement.</summary>
+        private static class Ask
+        {
+#if V14
+            // LabAPI has no events for them yet. Plugins patch the method that puts one into the queue.
+            private static CassieAnnouncement asked, passed;
+            /// <summary>Whether an announcement in the game's method is only there for its patches.</summary>
+            public static bool Past(CassieAnnouncement announcement)
+            {
+                if (asked == null) return false;
+                (asked, passed) = (null, announcement);
+                return true;
+            }
+            public static bool Queuing(ref CassieAnnouncement announcement, bool servers)
+            {
+                if (!servers || !Patched.Is(typeof(CassieAnnouncementDispatcher), nameof(CassieAnnouncementDispatcher.AddToQueue))) return true;
+                (asked, passed) = (announcement, null);
+                try { CassieAnnouncementDispatcher.AddToQueue(announcement); }
+                finally { (announcement, asked, passed) = (passed, null, null); }
+                return announcement != null;
+            }
+            public static void Queued(CassieAnnouncement announcement) { }
+            public static bool Playing(ref CassieAnnouncement announcement) => true;
+            public static void Played(CassieAnnouncement announcement) { }
+            public static void Finished(CassieAnnouncement announcement) { }
+            public static bool Cancelling(CassieAnnouncement announcement) => true;
+            public static void Cancelled(CassieAnnouncement announcement) { }
+            public static void Cleared() { }
+#else
+            public static bool Past(CassieAnnouncement announcement) => false;
+            public static bool Queuing(ref CassieAnnouncement announcement, bool servers)
+            {
+                var a = new CassieQueuingAnnouncementEventArgs(announcement);
+                ServerEvents.OnCassieQueuingAnnouncement(a);
+                announcement = a.Announcement;
+                return a.IsAllowed && announcement != null;
+            }
+            public static void Queued(CassieAnnouncement announcement) => ServerEvents.OnCassieQueuedAnnouncement(new CassieQueuedAnnouncementEventArgs(announcement));
+            public static bool Playing(ref CassieAnnouncement announcement)
+            {
+                var a = new CassiePlayingAnnouncementEventArgs(announcement);
+                ServerEvents.OnCassiePlayingAnnouncement(a);
+                announcement = a.Announcement;
+                return a.IsAllowed && announcement != null;
+            }
+            public static void Played(CassieAnnouncement announcement) => ServerEvents.OnCassiePlayedAnnouncement(new CassiePlayedAnnouncementEventArgs(announcement));
+            public static void Finished(CassieAnnouncement announcement) => ServerEvents.OnCassieFinishedAnnouncement(new CassieFinishedAnnouncementEventArgs(announcement));
+            public static bool Cancelling(CassieAnnouncement announcement)
+            {
+                var a = new CassieCancellingAnnouncementEventArgs(announcement);
+                ServerEvents.OnCassieCancellingAnnouncement(a);
+                return a.IsAllowed;
+            }
+            public static void Cancelled(CassieAnnouncement announcement) => ServerEvents.OnCassieCancelledAnnouncement(new CassieCancelledAnnouncementEventArgs(announcement));
+            public static void Cleared() => ServerEvents.OnCassieClearedQueue();
+#endif
+        }
         private static CassieAnnouncement Make(P.AnnouncementQueuing e)
         {
             CassieAnnouncement made;
@@ -84,10 +142,8 @@ namespace VeloxSL.Bridge.Acts
         public static void Queuing(P.AnnouncementQueuing e)
         {
             var made = Make(e);
-            var a = new CassieQueuingAnnouncementEventArgs(made);
-            ServerEvents.OnCassieQueuingAnnouncement(a);
-            var chosen = a.Announcement;
-            if (!(e.Allowed = a.IsAllowed && chosen != null)) return;
+            var chosen = made;
+            if (!(e.Allowed = Ask.Queuing(ref chosen, true))) return;
             known[(uint)e.Id] = chosen;
             CassieAnnouncementDispatcher.AllAnnouncements.Add(chosen);
             e.Other = !ReferenceEquals(chosen, made);
@@ -95,16 +151,14 @@ namespace VeloxSL.Bridge.Acts
         }
         public static void Queued(P.AnnouncementQueued e)
         {
-            if (known.TryGetValue((uint)e.Id, out var announcement)) ServerEvents.OnCassieQueuedAnnouncement(new CassieQueuedAnnouncementEventArgs(announcement));
+            if (known.TryGetValue((uint)e.Id, out var announcement)) Ask.Queued(announcement);
         }
         public static void Playing(P.AnnouncementPlaying e)
         {
             if (!known.TryGetValue((uint)e.Id, out var announcement)) known[(uint)e.Id] = announcement = new CassieAnnouncement(Read(e.Payload), e.Priority, e.Glitch);
             CassieAnnouncementDispatcher.AllAnnouncements.Remove(announcement);
-            var a = new CassiePlayingAnnouncementEventArgs(announcement);
-            ServerEvents.OnCassiePlayingAnnouncement(a);
-            var chosen = a.Announcement;
-            if (!(e.Allowed = a.IsAllowed && chosen != null)) { known.Remove((uint)e.Id); return; }
+            var chosen = announcement;
+            if (!(e.Allowed = Ask.Playing(ref chosen))) { known.Remove((uint)e.Id); return; }
             known[(uint)e.Id] = chosen;
             e.Other = !ReferenceEquals(chosen, announcement);
             // What the game's own kinds do now, the server does.
@@ -121,7 +175,7 @@ namespace VeloxSL.Bridge.Acts
             announcement.Payload = Read(e.Payload);
             CassieAnnouncementDispatcher.CurrentAnnouncement = announcement;
             (CassieAnnouncementDispatcher.AnnouncementFinishTime, CassieAnnouncementDispatcher.NextAnnouncementTime) = (e.Finish, e.Next);
-            ServerEvents.OnCassiePlayedAnnouncement(new CassiePlayedAnnouncementEventArgs(announcement));
+            Ask.Played(announcement);
         }
         public static void Finished(P.AnnouncementFinished e)
         {
@@ -129,14 +183,14 @@ namespace VeloxSL.Bridge.Acts
             known.Remove((uint)e.Id);
             if (ReferenceEquals(CassieAnnouncementDispatcher.CurrentAnnouncement, announcement)) CassieAnnouncementDispatcher.CurrentAnnouncement = null;
             if (Theirs((uint)e.Id, announcement, nameof(announcement.OnFinishedPlaying))) Do(announcement.OnFinishedPlaying);
-            ServerEvents.OnCassieFinishedAnnouncement(new CassieFinishedAnnouncementEventArgs(announcement));
+            Ask.Finished(announcement);
         }
         public static void Cleared()
         {
             var gone = CassieAnnouncementDispatcher.AllAnnouncements.ToArray();
             Reset();
             foreach (var announcement in gone) if (!Lives.IsGames(announcement.GetType())) Do(announcement.OnCancelled);
-            ServerEvents.OnCassieClearedQueue();
+            Ask.Cleared();
         }
         /// <summary>Kinds of plugins hear of every frame they wait or are said in.</summary>
         public static void Frame()
@@ -160,25 +214,22 @@ namespace VeloxSL.Bridge.Acts
             [Replace] static bool AddToQueue(CassieAnnouncement announcement)
             {
                 if (Handlers.Quiet || announcement == null || CassieAnnouncementDispatcher.AllAnnouncements.Contains(announcement)) return false;
-                var a = new CassieQueuingAnnouncementEventArgs(announcement);
-                ServerEvents.OnCassieQueuingAnnouncement(a);
-                if (!a.IsAllowed || a.Announcement == null) return false;
-                Give(a.Announcement);
-                ServerEvents.OnCassieQueuedAnnouncement(new CassieQueuedAnnouncementEventArgs(a.Announcement));
+                if (Ask.Past(announcement)) return true;
+                if (!Ask.Queuing(ref announcement, false)) return false;
+                Give(announcement);
+                Ask.Queued(announcement);
                 return true;
             }
             [Replace] static bool Cancel(CassieAnnouncement announcement)
             {
                 var id = Number(announcement);
                 if (id == 0 || !CassieAnnouncementDispatcher.AllAnnouncements.Contains(announcement)) return false;
-                var a = new CassieCancellingAnnouncementEventArgs(announcement);
-                ServerEvents.OnCassieCancellingAnnouncement(a);
-                if (!a.IsAllowed) return false;
+                if (!Ask.Cancelling(announcement)) return false;
                 known.Remove(id);
                 CassieAnnouncementDispatcher.AllAnnouncements.Remove(announcement);
                 if (!Lives.IsGames(announcement.GetType())) Do(announcement.OnCancelled);
                 Act.Do(Act.CancelAnnouncement, w => w.UInt(id));
-                ServerEvents.OnCassieCancelledAnnouncement(new CassieCancelledAnnouncementEventArgs(announcement));
+                Ask.Cancelled(announcement);
                 return true;
             }
             [Replace] static void ClearAll() => P.Cassie.Clear();

@@ -467,6 +467,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn the_fox_lists_disguises_and_voice_lines() {
         let (mut l, n) = dummy(1, Role::Scp953).await;
         assert_eq!(names(&l, n, "Available Disguises").unwrap().len(), 16);

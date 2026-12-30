@@ -229,6 +229,7 @@ namespace VeloxSL.Bridge.Game
             return connection;
         }
     }
+#if !V14
     [On(typeof(CustomNetworkManager))]
     internal static class ManagerPatches
     {
@@ -241,4 +242,5 @@ namespace VeloxSL.Bridge.Game
             P.Wire.Ask(Native.Op.Admit, w);
         }
     }
+#endif
 }

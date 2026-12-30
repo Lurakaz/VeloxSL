@@ -314,6 +314,9 @@ mod tests {
         assert!(l.outgoing(viewer, super::super::OVERRIDE).is_empty());
         l.set_role(actor, Role::Spectator);
         assert!(!l.world.override_position(&mut l.server, actor, dest));
+        if crate::V14 {
+            return;
+        }
         l.set_role(actor, Role::DrivableChaosCar);
         l.drain();
         assert!(l

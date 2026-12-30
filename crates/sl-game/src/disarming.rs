@@ -3,8 +3,8 @@ use crate::HashMap;
 use crate::{
     blockers::blocked,
     inventory::{template, ItemType, INVENTORY},
-    roles::{Faction, RoleTypeId as Role},
-    World,
+    roles::{Faction, RoleTypeId as Role, Team},
+    World, V14,
 };
 use sl_core::{ConnId, Server, RELIABLE};
 use sl_mirror::{message_id, NetworkWriter};
@@ -87,6 +87,13 @@ impl World {
 
     /// DisarmedPlayers.ValidateDisarmament.
     fn validate_disarmament(&self, by: u32, target: u32) -> bool {
+        if V14 {
+            // AllowDisarming of HumanRole and Scp3114Role.
+            let skeleton = self.current_role(target).is_some_and(|r| r.role == Role::Scp3114);
+            let by = self.current_role(by).map(|r| r.role.team().faction());
+            return by.zip(self.disarming_faction(target)).is_some_and(|(a, b)| a != b)
+                && (skeleton || !self.has_block(target, blocked::BE_DISARMED));
+        }
         let (Some(a), Some(b)) = (self.disarming_faction(by), self.disarming_faction(target)) else {
             return false;
         };
@@ -140,6 +147,46 @@ impl World {
         {
             self.set_disarmed(srv, target, None);
             tell!(self, srv, PlayerUncuffed { player: Some(by), target: prisoner });
+        }
+    }
+
+    /// The same in 14.2.9, where nobody can be tied up or released while he holds something valuable.
+    pub(crate) fn receive_older_disarm(&mut self, srv: &mut Server, id: u32, target: u32, disarm: bool) {
+        let last = self.disarmed.cooldowns.get(&id).copied().unwrap_or_default();
+        if self.uptime < last + COOLDOWN {
+            return;
+        }
+        self.disarmed.cooldowns.insert(id, self.uptime);
+        let known = self.current_role(target).is_some();
+        if known
+            && (Self::distance_squared(srv, id, target).is_none_or(|d| d.is_nan() || d > REQUEST_RANGE)
+                || self.held_kind(target).and_then(template).is_some_and(|t| t.rarity != 0 || t.flags != 0))
+        {
+            return;
+        }
+        let tied = known && self.is_disarmed(target);
+        let (by, prisoner) = (Player(id), Player(target));
+        if tied && !disarm {
+            if self.is_disarmed(id) {
+                return self.sync_disarmed(srv);
+            }
+            let scp = self.current_role(id).is_some_and(|r| r.role.team() == Team::Scps);
+            if !allowed!(self, srv, PlayerUncuffing { player: Some(by), target: prisoner }) || scp {
+                return;
+            }
+            self.set_disarmed(srv, target, None);
+            tell!(self, srv, PlayerUncuffed { player: Some(by), target: prisoner });
+        } else if known && !tied && disarm && self.can_start_disarming(id, target) {
+            if !self.could_holster(target) {
+                return self.sync_disarmed(srv);
+            }
+            if allowed!(self, srv, PlayerCuffing { player: by, target: prisoner }) {
+                self.set_disarmed(srv, target, Some(id));
+                self.achievements_disarmed(srv, id, target);
+                tell!(self, srv, PlayerCuffed { player: by, target: prisoner });
+            }
+        } else if let Some(conn) = self.sessions.get(&id).map(|s| s.conn) {
+            self.send_disarmed(srv, conn);
         }
     }
 

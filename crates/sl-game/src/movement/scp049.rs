@@ -6,6 +6,7 @@ use crate::{
     layout::{geometry, settings},
     state::PlayerEffectsController,
     subroutines::{AbilityCooldown, Recipients},
+    V14,
 };
 use rapier3d::prelude::Vector;
 use sl_core::Server;
@@ -236,7 +237,9 @@ impl World {
         };
         let lost = doc.target.take();
         doc.sense.trigger(srv.local_time(), 25.);
-        doc.tracking.clear();
+        if !V14 {
+            doc.tracking.clear();
+        }
         self.sync_doctor(srv, id, SENSE, Recipients::Ready);
         if let Some(target) = lost {
             tell!(self, srv, Scp049LostTarget { player: Player(id), target: Player(target) });
@@ -467,7 +470,7 @@ impl World {
         let b = &mut m.bloodlust;
         let turned = std::mem::replace(&mut b.looking, looking) != looking;
         b.timer = (b.timer + if looking { dt } else { -dt }).clamp(0., 5.);
-        if b.timer > 0.3 {
+        if b.timer > if V14 { 1. } else { 0.3 } {
             b.active = true;
         } else if b.timer == 0. {
             b.active = false;
@@ -477,7 +480,12 @@ impl World {
             b.speed_timer = 0.;
             let speeds = settings(Role::Scp0492).unwrap().speeds;
             let speed =
-                (m.speeds[2] + if b.active { 0.125 } else { -0.25 }).clamp(speeds[2], speeds[3]);
+                (m.speeds[2] + match b.active {
+                    true if V14 => 0.05,
+                    true => 0.125,
+                    false if V14 => -0.1,
+                    false => -0.25,
+                }).clamp(speeds[2], speeds[3]);
             m.speeds[2..4].fill(speed);
         }
         if turned {

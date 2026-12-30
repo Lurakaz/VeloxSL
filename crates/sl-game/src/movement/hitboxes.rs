@@ -116,7 +116,7 @@ fn data() -> &'static Data {
     static DATA: OnceLock<Data> = OnceLock::new();
     DATA.get_or_init(|| {
         let raw: Raw =
-            serde_json::from_str(include_str!("../../../../data/hitboxes.json")).unwrap();
+            serde_json::from_str(crate::data!("hitboxes.json")).unwrap();
         Data {
             roles: raw.roles,
             roots: raw.roots,
@@ -419,6 +419,9 @@ mod tests {
             if matches!(role, Role::Spectator | Role::Scp079 | Role::Overwatch | Role::Filmmaker | Role::Destroyed | Role::CustomRole) {
                 continue;
             }
+            if crate::V14 && matches!(role, Role::Scp953 | Role::DrivableChaosCar) {
+                continue;
+            }
             let m = model(role, Holiday::None).unwrap_or_else(|| panic!("{role:?}"));
             assert!(!m.boxes.is_empty() && m.reach > 0.3 && m.reach < 2.5, "{role:?} {}", m.reach);
         }
@@ -429,7 +432,7 @@ mod tests {
 
     #[tokio::test]
     async fn models_change_pose_size_and_height_with_their_state() {
-        for role in [Role::Scp096, Role::Scp939, Role::Scp953] {
+        for role in [Role::Scp096, Role::Scp939, Role::Scp953].into_iter().take(crate::by_version(2, 3)) {
             for pose in ["enraged", "charge", "cry", "focus", "hunt"] {
                 let key = format!("{}@{pose}", model_name(role, Holiday::None).unwrap());
                 let expected = matches!(

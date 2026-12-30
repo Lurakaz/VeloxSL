@@ -5,7 +5,7 @@ use crate::{
     damage::{translations, DamageHandler, Kind},
     roles::{Faction, RoleChangeReason, RoleTypeId as Role, Team},
     state::{CharacterClassManager, RoundStart, Summary},
-    World,
+    World, V14,
 };
 use sl_core::{ConnId, Server, RELIABLE};
 use sl_mirror::{rpc::function_hash, NetworkMessage, NetworkReader, NetworkWriter};
@@ -112,6 +112,24 @@ fn sides(list: &SumInfo, extra_targets: i32) -> (usize, LeadingTeam) {
     (sides, leading)
 }
 
+/// Who leads once the round of 14.2.9 ends. There it counts who escaped, too.
+fn older_leader(list: &SumInfo, class_d: i32, scientists: i32) -> LeadingTeam {
+    let scps = list.scps_except_zombies;
+    let (won, leader) = if list.mtf_and_guards + list.scientists > 0 {
+        (scientists >= class_d, LeadingTeam::FacilityForces)
+    } else if scps + list.zombies > 0 {
+        if class_d > scps {
+            return LeadingTeam::ChaosInsurgency;
+        }
+        (scps > scientists, LeadingTeam::Anomalies)
+    } else if list.chaos_insurgents + list.class_ds > 0 {
+        (class_d >= scientists, LeadingTeam::ChaosInsurgency)
+    } else {
+        (list.flamingos > 0, LeadingTeam::Flamingos)
+    };
+    if won { leader } else { LeadingTeam::Draw }
+}
+
 /// `RpcShowRoundSummary` arguments.
 #[allow(clippy::too_many_arguments)]
 pub fn summary_payload(
@@ -134,13 +152,13 @@ pub fn summary_payload(
     w
 }
 
-/// `RoundRestarting.RoundRestartType`.
+/// `RoundRestarting.RoundRestartType`. In 14.2.9 the first two are FastRestart and FullRestart, the other way around.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoundRestartType {
-    RegularRestart,
-    ServerRebootRestart,
-    RedirectRestart,
+    RegularRestart = V14 as u8,
+    ServerRebootRestart = !V14 as u8,
+    RedirectRestart = 2,
 }
 
 /// `RoundRestarting.RoundRestartMessage`.
@@ -182,16 +200,24 @@ impl<'a> NetworkMessage<'a> for RoundRestartMessage {
             RoundRestartType::RedirectRestart => w.write_u16(self.new_port),
             RoundRestartType::ServerRebootRestart => {}
         }
+        if V14 {
+            // Reconnect, ExtendedReconnectionPeriod and TimeOffset.
+            let reboot = self.kind == RoundRestartType::ServerRebootRestart;
+            if reboot {
+                w.write_bool(true);
+            }
+            w.write_bool(reboot);
+            w.write_f32(self.reconnect_delay);
+            return Ok(());
+        }
         w.write_u8(self.reconnect_delay.clamp(0., 255.).ceil() as u8);
         Ok(())
     }
     fn read(r: &mut NetworkReader<'a>) -> sl_mirror::Result<Self> {
-        let kind = match r.read_u8()? {
-            0 => RoundRestartType::RegularRestart,
-            1 => RoundRestartType::ServerRebootRestart,
-            2 => RoundRestartType::RedirectRestart,
-            _ => return Err(sl_mirror::Error::Invalid("restart type")),
-        };
+        use RoundRestartType::*;
+        let kind = r.read_u8()?;
+        let kind = [RegularRestart, ServerRebootRestart, RedirectRestart].into_iter().find(|&k| k as u8 == kind);
+        let kind = kind.ok_or(sl_mirror::Error::Invalid("restart type"))?;
         let mut msg = Self {
             kind,
             reconnect_delay: 0.,
@@ -201,6 +227,14 @@ impl<'a> NetworkMessage<'a> for RoundRestartMessage {
             RoundRestartType::RegularRestart => return Ok(msg),
             RoundRestartType::RedirectRestart => msg.new_port = r.read_u16()?,
             RoundRestartType::ServerRebootRestart => {}
+        }
+        if V14 {
+            if kind == ServerRebootRestart && !r.read_bool()? {
+                return Err(sl_mirror::Error::Invalid("restart without a return"));
+            }
+            r.read_bool()?;
+            msg.reconnect_delay = r.read_f32()?;
+            return Ok(msg);
         }
         msg.reconnect_delay = f32::from(r.read_u8()?);
         Ok(msg)
@@ -332,6 +366,12 @@ pub(crate) struct RoundControl {
     pub idle: bool,
     /// `RoundRestart._bootupTime`.
     pub bootup_time: Option<f32>,
+    /// 14.2.9: `RoundRestart.LastRestartTime` in milliseconds, how long the clients stay away between two rounds.
+    pub restart_time: Option<i32>,
+    /// 14.2.9: seconds until those who kept their connection load the map.
+    pub scene_in: Option<f32>,
+    /// 14.2.9: whether the clients keep their connection in the restart a plugin asked for.
+    pub restart_fast: Option<bool>,
     /// A command asked for `RoundRestart.ServerRestartRound`; it runs on the next update so
     /// no handler loses its hub mid-message.
     pub restart_pending: bool,
@@ -350,6 +390,9 @@ impl RoundControl {
             quit_in: self.quit_in,
             idle: self.idle,
             bootup_time: self.bootup_time,
+            restart_time: self.restart_time,
+            scene_in: self.scene_in,
+            restart_fast: None,
             restart_pending: false,
             events: std::mem::take(&mut self.events),
             summary: None,
@@ -627,6 +670,13 @@ impl World {
             self.server_restart_round(srv);
             return;
         }
+        if let Some(remaining) = self.round.scene_in.take() {
+            if remaining > dt {
+                self.round.scene_in = Some(remaining - dt);
+            } else {
+                srv.announce_scene();
+            }
+        }
         if let Some(remaining) = self.round.quit_in.take() {
             if remaining > dt {
                 self.round.quit_in = Some(remaining - dt);
@@ -731,7 +781,10 @@ impl World {
         let extra = self.extra_targets();
         let summary = self.round.summary.as_mut().unwrap();
         summary.surviving_scps = list.scps_except_zombies;
-        let (sides, leading) = sides(&list, extra);
+        let (sides, mut leading) = sides(&list, extra);
+        if V14 {
+            leading = older_leader(&list, summary.escaped_class_d, summary.escaped_scientists);
+        }
         let mut can_end = sides <= 1 || std::mem::take(&mut summary.forced);
         if self.wants::<RoundEndCheck>() {
             let mut check = RoundEndCheck { can_end };
@@ -796,8 +849,12 @@ impl World {
                         "Restarting the server (RestartNextRound command was used)..."
                     }
                 );
-                let delay = self.round.bootup_time.unwrap_or(DEFAULT_BOOTUP);
-                srv.send_to_all(&RoundRestartMessage::reboot(delay), 4, false);
+                let delay = if V14 {
+                    self.auth.config.full_restart_rejoin_time as f32
+                } else {
+                    self.round.bootup_time.unwrap_or(DEFAULT_BOOTUP)
+                };
+                srv.send_to_all(&RoundRestartMessage::reboot(delay), 4, V14);
                 self.round.events.push(RoundEvent::Quit { restart: true });
                 return;
             }
@@ -807,11 +864,14 @@ impl World {
                 let port = self.round.redirect_port;
                 if port != 0 {
                     info!("Redirecting players to port {port}...");
-                    srv.send_to_all(&RoundRestartMessage::redirect(port, 0.), 4, false);
+                    srv.send_to_all(&RoundRestartMessage::redirect(port, if V14 { 0.1 } else { 0. }), 4, V14);
                 }
                 self.round.events.push(RoundEvent::Quit { restart: port != 0 });
                 return;
             }
+        }
+        if V14 {
+            return self.older_restart(srv);
         }
         // Fast restart: ready clients stay connected and reload; everyone else retries.
         let mut retry: HashSet<ConnId> = srv.connection_ids().into_iter().collect();
@@ -837,6 +897,39 @@ impl World {
         self.reset_round();
         // FinishLoadScene spawns the scene objects; the host player is added again.
         self.spawn_host(srv);
+        info!("Waiting for players...");
+        self.waiting_for_players(srv);
+        self.round.events.push(RoundEvent::Restarted);
+    }
+
+    /// The next round of 14.2.9. Unless `enable_fast_round_restart` is set, the clients leave and come back.
+    fn older_restart(&mut self, srv: &mut Server) {
+        let began = std::time::Instant::now();
+        let stay = self.round.restart_fast.take().unwrap_or(self.auth.config.enable_fast_round_restart);
+        let time = self.round.restart_time.unwrap_or(5000);
+        if stay {
+            for user in self.sessions.values().filter_map(|s| s.user.clone()) {
+                self.auth.preauth.user_id_fast_reload.insert(user, ());
+            }
+            srv.send_to_all(&RoundRestartMessage::regular(), RELIABLE, false);
+        } else {
+            srv.send_to_all(&RoundRestartMessage::reboot(time as f32 / 1000.), RELIABLE, false);
+        }
+        self.plugins_round_restarted(srv);
+        self.destroy_all_dummies(srv);
+        self.round.uptime_rounds += 1;
+        srv.set_all_clients_not_ready();
+        srv.await_scene_reload();
+        if stay {
+            self.round.scene_in = Some(self.auth.config.fast_round_restart_delay);
+        } else {
+            srv.announce_scene();
+        }
+        srv.unload_scene(self);
+        self.reset_round();
+        self.spawn_host(srv);
+        // A client that is told to stay away for no time at all does not come back.
+        self.round.restart_time = Some(((time + began.elapsed().as_millis() as i32) / 2).max(1000));
         info!("Waiting for players...");
         self.waiting_for_players(srv);
         self.round.events.push(RoundEvent::Restarted);

@@ -353,14 +353,14 @@ async fn inventory_actions_use_serials_and_teleport_and_scale_only_act_on_the_ta
         .1
         .contains("KeycardScientist"));
     assert!(run(&mut l, "forceequip", &["2.", "1."]).0);
-    assert_eq!(l.world.get::<Inventory>(b, 19).unwrap().item.0, 1);
+    assert_eq!(l.world.get::<Inventory>(b, crate::inventory::INVENTORY as usize).unwrap().item.0, 1);
     // IHolidayItem templates are not loaded outside of their holidays.
     let missing = run(&mut l, "give", &["2.", "56."]).1;
     assert!(missing.ends_with("Could not add Snowball. Inventory is full or the item is not defined."), "{missing}");
     let missing = run(&mut l, "removeitem", &["2.", "56."]).1;
     assert!(missing.ends_with("The given key 'Snowball' was not present in the dictionary."), "{missing}");
     assert!(run(&mut l, "removeitem", &["2.", "1."]).0);
-    assert_eq!(l.world.get::<Inventory>(b, 19).unwrap().item.1, 0);
+    assert_eq!(l.world.get::<Inventory>(b, crate::inventory::INVENTORY as usize).unwrap().item.1, 0);
     assert_eq!(l.world.inventory(b).unwrap().items.len(), 1);
     assert!(run(&mut l, "scalechange", &["2.", "1", "1.2", "1"]).0);
     assert_eq!(l.server.identity(b).unwrap().scale, [1., 1.2, 1.]);

@@ -16,7 +16,11 @@ public class SelfTest : Plugin
     public override string Description => "Checks";
     public override string Author => "VeloxSL";
     public override Version Version => new Version(1, 0);
+#if V14
+    public override Version RequiredApiVersion => new Version(1, 0);
+#else
     public override Version RequiredApiVersion => new Version(2, 0);
+#endif
     static int good, bad;
     static void Check(string what, bool ok) { if (ok) good++; else { bad++; Logger.Error("FAILED " + what); } }
     static bool Near(Vector3 a, Vector3 b, float by = 1e-3f) => (a - b).magnitude < by;
@@ -85,15 +89,19 @@ public class SelfTest : Plugin
         Check("find", parent.transform.Find("child") == child.transform && GameObject.Find("parent/child") == child && child.transform.root == parent.transform && parent.transform.childCount == 1);
         var probe = child.AddComponent<Probe>(); Check("component", child.GetComponent<Probe>() == probe && parent.GetComponentInChildren<Probe>() == probe && child.TryGetComponent(out Probe p) && p == probe && child.GetComponentsInParent<Transform>().Length == 2);
         Check("woken", Probe.Said.Count == 2 && Probe.Said[0] == "Awake");
-        var watch = new GameObject("watch").AddComponent<Watch>(); watch.Probe = probe;
+        var watch = new GameObject("watch").AddComponent<Watch>(); watch.Probe = probe; Object.DontDestroyOnLoad(parent); Object.DontDestroyOnLoad(watch.gameObject);
         var copy = Object.Instantiate(parent); Check("copy", copy.name == "parent(Clone)" && copy.transform.childCount == 1 && copy.GetComponentInChildren<Probe>() != probe); Object.DestroyImmediate(copy); Check("copy gone", copy == null); Probe.Said.Clear(); Probe.Said.Add("Awake"); Probe.Said.Add("OnEnable");
 
-        { var t = Type.GetType("Steam.SteamServerInfo, SteamUtils"); Logger.Info("STEAM " + t.Assembly.Location + " " + string.Join(" | ", t.GetMethods().Select(m => m.ToString()))); foreach (var mm in t.GetMethods()) if (mm.Name == "set_Version") { foreach (var qq in mm.GetParameters()) Logger.Info("STEAM " + qq.ParameterType.AssemblyQualifiedName + " " + (qq.ParameterType == typeof(string))); } }
         var watch2 = System.Diagnostics.Stopwatch.StartNew();
         var items = InventorySystem.InventoryItemLoader.AvailableItems.Values; Logger.Info(items.Count + " items after " + watch2.ElapsedMilliseconds + " ms: " + string.Join(", ", items.Select(i => i.ItemTypeId + "=" + i.GetType().Name + (i.PickupDropModel == null ? "!" : ""))));
         var roles = PlayerRoles.PlayerRoleLoader.AllRoles.Values; Logger.Info(roles.Count + " roles after " + watch2.ElapsedMilliseconds + " ms: " + string.Join(", ", roles.Select(r => r.RoleTypeId + "=" + r.GetType().Name)));
         var player = Assets.With(typeof(ReferenceHub), "sharedassets0.assets", "resources.assets", "sharedassets1.assets", "sharedassets2.assets"); Logger.Info("player after " + watch2.ElapsedMilliseconds + " ms: " + player?.name + " " + (player == null ? "" : string.Join(", ", player.GetComponents<Component>().Select(x => x.GetType().Name))));
-        var prefabs = FastResources.NetworkedFastResourceDatabase.GetAll(); Logger.Info(prefabs.Count + " prefabs after " + watch2.ElapsedMilliseconds + " ms: " + string.Join(", ", prefabs.Select(x => x.name + "=" + x.assetId)));
+#if V14
+        var prefabs = Mirror.NetworkClient.prefabs.Select(x => (name: x.Value.name, assetId: x.Key)).ToList();
+#else
+        var prefabs = FastResources.NetworkedFastResourceDatabase.GetAll();
+#endif
+        Logger.Info(prefabs.Count + " prefabs after " + watch2.ElapsedMilliseconds + " ms: " + string.Join(", ", prefabs.Select(x => x.name + "=" + x.assetId)));
         Logger.Info(Assets.Count + " components read; " + Assets.Odd.Count + " kinds with another size:"); foreach (var odd in Assets.Odd) Logger.Info("  " + odd.Key + ": " + odd.Value);
         Check("layers " + string.Join(",", LayerPatches.Names.Where(n => !string.IsNullOrEmpty(n))), LayerMask.NameToLayer("Default") == 0 && LayerMask.NameToLayer("Player") > 0);
     }

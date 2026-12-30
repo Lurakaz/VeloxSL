@@ -71,7 +71,9 @@ namespace VeloxSL.Bridge.Game
         private static void Begin(SpawnableWaveBase wave)
         {
             WaveManager.State = WaveQueueState.WaveSpawning;
+#if !V14
             if (WaveManager.OnWaveAnimationStart != null) Handlers.ToPlugins(WaveManager.OnWaveAnimationStart, wave);
+#endif
             if (WaveManager.OnWaveTrigger != null) Handlers.ToPlugins(WaveManager.OnWaveTrigger, wave);
             // Nothing else comes meanwhile. Nobody sees anything of this one, so it does not take longer than what it says.
             var time = wave is IAnimatedWave animated ? animated.AnimationDuration : 1;

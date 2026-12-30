@@ -152,7 +152,7 @@ impl ServerLogs {
         for text in [
             "Started logging.".into(),
             format!("Game version: {}.", crate::wire::VERSION),
-            "Build type: PublicBeta.".into(),
+            format!("Build type: {}.", crate::join::BUILD_TYPE),
             format!("Build timestamp: {}.", crate::join::BUILD_TIMESTAMP),
             "Headless: True.".into(),
         ] {

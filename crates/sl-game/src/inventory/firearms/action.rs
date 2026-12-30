@@ -487,7 +487,12 @@ impl Equipped {
             MODE => {
                 if let Some(single) = first {
                     c.edit().single_shot = single != 0;
-                    c.others(MODE, &[u8::from(single != 0)]);
+                    let mode = [u8::from(single != 0)];
+                    if crate::V14 {
+                        c.send(MODE, &mode);
+                    } else {
+                        c.others(MODE, &mode);
+                    }
                     let (player, item, _) = c.handles();
                     lab_tell!(c.world, c.srv, DisruptorModeChanged { player, item, single: single != 0 });
                 }
@@ -504,7 +509,8 @@ impl Equipped {
 
     /// IReloadUnloadValidatorModule.ValidateReload and ValidateUnload.
     fn validate(&self, c: &mut Ctx, unload: bool) -> bool {
-        if c.param(21) > 0. || c.world.effects_prevent_reload(c.srv, c.id) || c.blocked(ITEM_PRIMARY_ACTION) {
+        // Nothing asks for AttachmentParam.PreventReload in 14.2.9.
+        if !crate::V14 && (c.param(21) > 0. || c.world.effects_prevent_reload(c.srv, c.id)) || c.blocked(ITEM_PRIMARY_ACTION) {
             return false;
         }
         let gun = c.gun();
@@ -1027,7 +1033,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use crate::{
-        inventory::{firearms::definition, ItemType, AUTOSYNC}, movement::ballistics::INDICATOR, roles::RoleTypeId as Role,
+        inventory::{firearms::{definition, part}, ItemType, AUTOSYNC}, movement::ballistics::INDICATOR, roles::RoleTypeId as Role,
         stats::StatId, test_support::Lobby,
     };
 
@@ -1109,15 +1115,15 @@ mod tests {
         assert_eq!((gun.mag, gun.flags), (29, 17));
         let damage = hp - l.world.stats(b).unwrap().cur(StatId::Health);
         assert!((damage - 22.3).abs() < 0.001, "{damage}");
-        // The tracer and the blood come from ImpactEffectsModule (index 9).
+        // The tracer and the blood come from ImpactEffectsModule (index 9, 8 in 14.2.9).
         let sent = |l: &mut Lobby, id| {
-            let (impacts, rest): (Vec<_>, Vec<_>) = l.outgoing(id, AUTOSYNC).into_iter().partition(|m| m[6] == 9);
+            let (impacts, rest): (Vec<_>, Vec<_>) = l.outgoing(id, AUTOSYNC).into_iter().partition(|m| m[6] == part(9));
             assert_eq!(impacts.iter().map(|m| m[7]).collect::<Vec<_>>(), [1, 3]);
             rest
         };
         let owner = sent(&mut l, a);
         assert_eq!(owner.len(), 3);
-        assert_eq!(&owner[0][2..], &[2, 0, 23, 7, 11, 2, 0, 29, 0, 0, 0]);
+        assert_eq!(&owner[0][2..], &[2, 0, 23, 7, part(11), 2, 0, 29, 0, 0, 0]);
         assert_eq!(&owner[1][2..], &[2, 0, 23, 3, 0, 1, 17]);
         assert_eq!(&owner[2][2..], &[2, 0, 23, 6, 0, 2, 9, 1, 255, 255]);
         let remote = sent(&mut l, b);
@@ -1252,10 +1258,10 @@ mod tests {
         let (mut l, a, b) = guard().await;
         l.world.update_firearms(&mut l.server, &[a], 1.4);
         l.drain();
-        l.world.process_autosync(&mut l.server, a, 2, 23, &[10, 1]);
+        l.world.process_autosync(&mut l.server, a, 2, 23, &[part(10), 1]);
         l.world.update_firearms(&mut l.server, &[a], 0.3);
         let messages = l.outgoing(b, AUTOSYNC);
-        let mut expected = vec![2, 0, 23, 5, 10];
+        let mut expected = vec![2, 0, 23, 5, part(10)];
         expected.extend((1f32 / 0.28).to_le_bytes());
         assert_eq!(&messages[0][2..], expected);
         for i in 0..5 {

@@ -198,6 +198,8 @@ pub(crate) struct Config {
     sequence: (f32, f32),
     /// PryableDoor _pryAnimDuration, _openOnPrying, _blockPryingMask, _preventedRoles.
     pry: Option<(f32, u8, u16, Vec<i8>)>,
+    /// TimeMark and SmartOpen of a Timed173PryableDoor, which 15.0 does not have.
+    timed: Option<(f32, bool)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -578,6 +580,8 @@ pub(crate) struct Doors {
     pub(crate) bypass: HashSet<u32>,
     /// LockdownCommand._lockdownHandle: seconds left and the zone filter.
     pub(crate) lockdown: Option<(f32, u8)>,
+    /// The doors that open some time after the round started, and how long that still takes.
+    timed: Vec<(usize, f32, bool)>,
 }
 impl Doors {
     pub(super) fn reset(&mut self) {
@@ -937,6 +941,26 @@ impl World {
         for (i, r) in doors.releases.iter().enumerate() {
             if r.component == 0 {
                 doors.targets.insert(r.net, Target::Release(i));
+            }
+        }
+        doors.timed = (0..doors.len()).filter_map(|i| doors.list[i].cfg.timed.map(|(after, open)| (i, after, open))).collect();
+        for t in 0..self.doors.timed.len() {
+            self.door_change_lock(self.doors.timed[t].0, lock::SPECIAL_DOOR_FEATURE, true);
+        }
+    }
+    /// Timed173PryableDoor.Update: the gate of SCP-173 stays shut for the first seconds of the round.
+    fn update_timed_doors(&mut self, dt: f32) {
+        if self.doors.timed.is_empty() || !self.round_started() {
+            return;
+        }
+        for t in &mut self.doors.timed {
+            t.1 -= dt;
+        }
+        while let Some(t) = self.doors.timed.iter().position(|t| t.1 <= 0.) {
+            let (door, _, open) = self.doors.timed.swap_remove(t);
+            self.door_change_lock(door, lock::SPECIAL_DOOR_FEATURE, false);
+            if open && self.hub_ids().into_iter().any(|id| self.current_role(id).is_some_and(|r| r.role == crate::roles::RoleTypeId::Scp173)) {
+                self.door_set_target(door, true);
             }
         }
     }
@@ -1366,7 +1390,7 @@ impl World {
             let gate = d.name().is_some_and(|n| n.contains("GATE"));
             match event {
                 OpenerEvent::WarheadStart => {
-                    if surface {
+                    if surface && !crate::V14 {
                         continue;
                     }
                     if isolate && kind == Kind::Checkpoint {
@@ -1652,6 +1676,7 @@ impl World {
                 }
             }
         }
+        self.update_timed_doors(dt);
         // Who was at rest may be woken by another door along the way.
         for i in 0..self.doors.len() {
             if self.doors.list.awake(i) {

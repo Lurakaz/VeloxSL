@@ -5,7 +5,7 @@ use crate::{
     inventory::{ItemType, INVENTORY},
     roles::{RoleTypeId as Role, Team},
     state::Inventory,
-    World,
+    World, V14,
 };
 use serde::Deserialize;
 use sl_core::Server;
@@ -21,7 +21,7 @@ pub(crate) mod flags {
     pub const CONTAINMENT_1: u16 = 0x10;
     pub const ARMORY_1: u16 = 0x80;
     pub const SCP_OVERRIDE: u16 = 0x400;
-    pub const ALL: u16 = 0x7ff;
+    pub const ALL: u16 = if crate::V14 { u16::MAX } else { 0x7ff };
 }
 
 /// KeycardLevels.Permissions with clamped levels.
@@ -55,7 +55,7 @@ struct ItemPermissions {
 fn items() -> &'static HashMap<i32, ItemPermissions> {
     static DATA: OnceLock<HashMap<i32, ItemPermissions>> = OnceLock::new();
     DATA.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../../../data/items.json")).unwrap()
+        serde_json::from_str(crate::data!("items.json")).unwrap()
     })
 }
 
@@ -145,11 +145,16 @@ impl World {
         if self.bypass_effect(player).is_some_and(|perms| policy.check(perms)) {
             return (true, None);
         }
-        if self
-            .role_permissions(player, door)
-            .is_some_and(|perms| policy.check(perms))
-        {
-            return (true, None);
+        if let Some(perms) = self.role_permissions(player, door) {
+            let open = policy.check(perms);
+            // Such a role alone decides in 14.2.9.
+            if V14 {
+                let card = self.current_role(player).filter(|r| r.disguise.is_some());
+                return (open, card.and_then(|_| self.item_permissions(player, door)).map(|(_, kind, serial)| (kind, serial)));
+            }
+            if open {
+                return (true, None);
+            }
         }
         match self.item_permissions(player, door) {
             Some((perms, kind, serial)) => (policy.check(perms), Some((kind, serial))),
@@ -207,6 +212,14 @@ impl World {
         if self.current_role(player).is_some_and(|r|
             r.role != Role::Scp079
                 && (self.team_of(player) == Some(Team::Scps) || crate::movement::visibility::flamingo(r.role))) {
+            // Such a role alone decides in 14.2.9. A disguised SCP-3114 has what its card gives.
+            if V14 {
+                let disguised = self.current_role(player).is_some_and(|r| r.disguise.is_some());
+                return match self.held_item(player).filter(|&(kind, _)| disguised && crate::inventory::is_keycard(kind)) {
+                    Some((kind, serial)) => (flags | self.card_permissions(serial, kind), Some((kind, serial))),
+                    None => (flags | flags::SCP_OVERRIDE, None),
+                };
+            }
             flags |= flags::SCP_OVERRIDE;
         }
         let Some((kind, serial)) = self.held_item(player) else { return (flags, None) };

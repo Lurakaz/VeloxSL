@@ -79,9 +79,11 @@ mod tests {
         assert!(l.world.has_block(a, ITEM_PRIMARY_ACTION) && l.world.has_block(a, ITEM_USAGE));
         assert!(!l.world.has_block(a, GENERAL) && !l.world.has_block(a, GRAB_ITEMS));
         l.world.server_set_effect(a, 38, 0);
-        l.world.server_set_effect(a, 57, 1);
-        assert!(l.world.has_block(a, GENERAL) && l.world.has_block(a, ITEM_CONSUMPTION));
-        l.world.server_set_effect(a, 57, 0);
+        if !crate::V14 {
+            l.world.server_set_effect(a, 57, 1);
+            assert!(l.world.has_block(a, GENERAL) && l.world.has_block(a, ITEM_CONSUMPTION));
+            l.world.server_set_effect(a, 57, 0);
+        }
         l.set_role(a, Role::Scp3114);
         assert!(l.world.has_block(a, GRAB_ITEMS) && !l.world.has_block(a, ITEM_PRIMARY_ACTION));
     }

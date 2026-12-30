@@ -17,6 +17,7 @@ using InventorySystem.Items.Radio;
 using InventorySystem.Items.Scp1509;
 using InventorySystem.Items.ThrowableProjectiles;
 using InventorySystem.Items.Usables;
+using LabApi.Events;
 using LabApi.Events.Arguments.Interfaces;
 using LabApi.Events.Arguments.ObjectiveEvents;
 using LabApi.Events.Arguments.PlayerEvents;
@@ -107,6 +108,7 @@ namespace VeloxSL.Bridge.Events
             After(ScpEvents.HumeShieldBroken, (P.HumeShieldBroken e) => new(Of.Hub(e.Player)));
             Before(Scp173Events.PlayingSound, (P.PeanutSounding e) => new(Of.Hub(e.Player), (Scp173AudioPlayer.Scp173SoundId)e.Sound), (a, e) => e.Sound = (int)a.SoundId);
             After(Scp173Events.PlayedSound, (P.PeanutSounded e) => new(Of.Hub(e.Player), (Scp173AudioPlayer.Scp173SoundId)e.Sound));
+#if !V14
             Before(Scp096Events.AttackingPlayer, (P.Scp096Attacking e) => { var (tracked, kind) = More(Slap); return new(Of.Hub(e.Player), Of.Hub(e.Target), tracked, kind); }, (a, e) =>
             {
                 if (a.IsTracked != More(Slap).Item1) Give(w => w.Bool(a.IsTracked));
@@ -117,6 +119,7 @@ namespace VeloxSL.Bridge.Events
             After(Scp096Events.AttackedDoor, (P.DoorAttacked e) => Of.Door(e.Door) is Interactables.Interobjects.BreakableDoor door ? new(Of.Hub(e.Player), door, Hand(e.Hand)) : null);
             Before(Scp096Events.AttackingWindow, (P.WindowAttacking e) => new(Of.Hub(e.Player), Of.Window(e.Window), Hand(e.Hand)));
             After(Scp096Events.AttackedWindow, (P.WindowAttacked e) => new(Of.Hub(e.Player), Of.Window(e.Window), Hand(e.Hand)));
+#endif
 
             // Objectives.
             Add<P.ObjectiveCompleting>(Completing, ObjectiveEvents.Completing, ObjectiveEvents.KillingEnemyCompleting, ObjectiveEvents.EscapingCompleting, ObjectiveEvents.ActivatingGeneratorCompleting, ObjectiveEvents.DamagingScpCompleting, ObjectiveEvents.PickingScpItemCompleting);
@@ -218,8 +221,10 @@ namespace VeloxSL.Bridge.Events
                 (a, e) => (e.Revived, e.Role) = (Of.To(a.RevivedPlayer), (P.RoleTypeId)(int)a.RespawnRole));
             After(PlayerEvents.Scp1509Resurrected, (P.Resurrected e) => new(Of.Hub(e.Player), Of.Item<Scp1509Item>(e.Item), Of.Hub(e.Victim), Of.Hub(e.Revived), (RoleTypeId)(int)e.Role));
             After(PlayerEvents.CheckedHitmarker, (P.HitmarkerChecked e) => Damages.Read(Extra, e.Damage) is AttackerDamageHandler hit ? new(Of.Hub(e.Player), hit, Of.Hub(e.Victim), e.Result) : null);
+#if !V14
             Before(ServerEvents.ThrownKeycardInteractingDoor, (P.ThrownCardUsing e) => new(Of.Door(e.Door), Of.Pickup(e.Pickup) as KeycardPickup, e.CanOpen), (a, e) => e.CanOpen = a.CanOpen);
             After(ServerEvents.ThrownKeycardInteractedDoor, (P.ThrownCardUsed e) => new(Of.Door(e.Door), Of.Pickup(e.Pickup) as KeycardPickup));
+#endif
             Before(Scp127Events.Talking, (P.GunTalking e) => new(Of.Item<Firearm>(e.Item), (Scp127VoiceLinesTranslation)e.Line, (Scp127VoiceTriggerBase.VoiceLinePriority)e.Priority),
                 (a, e) => (e.Line, e.Priority) = ((byte)a.VoiceLine, (byte)a.Priority));
             After(Scp127Events.Talked, (P.GunTalked e) => new(Of.Item<Firearm>(e.Item), (Scp127VoiceLinesTranslation)e.Line, (Scp127VoiceTriggerBase.VoiceLinePriority)e.Priority));
@@ -252,6 +257,7 @@ namespace VeloxSL.Bridge.Events
             After(ServerEvents.CassieQueuedScpTermination, (P.TerminationQueued e) => new(Of.Hub(e.Player), e.Text, Parts(e.Parts), Damages.Read(Extra, e.Damage)));
             Before(ServerEvents.CheckpointDoorSequenceChanging, (P.CheckpointChanging e) => new(Of.Door(e.Door) as CheckpointDoor, (CheckpointDoor.SequenceState)e.Old, (CheckpointDoor.SequenceState)e.Sequence),
                 (a, e) => e.Sequence = (byte)a.NewSequence);
+#if !V14
             Add<P.LiftPassenger>(e =>
             {
                 var lift = Of.Lift(e.Lift);
@@ -280,11 +286,12 @@ namespace VeloxSL.Bridge.Events
                     else ServerEvents.OnWaypointToyPickupRemoved(new(toy, pickup));
                 }
             }, ServerEvents.WaypointToyPlayerAdded, ServerEvents.WaypointToyPlayerRemoved, ServerEvents.WaypointToyPickupAdded, ServerEvents.WaypointToyPickupRemoved);
+#endif
             Before(PlayerEvents.RequestingRaPlayerList, (P.AdminListAsking e) => new(Senders.Of(e.Player), new StringBuilder(e.Text), e.Descending, (RaPlayerList.PlayerSorting)e.Sorting, e.Local, e.Global),
                 (a, e) => (e.Descending, e.Sorting, e.Local, e.Global, e.Text) = (a.IsDescending, (byte)a.Sorting, a.ViewHiddenLocalBadges, a.ViewHiddenGlobalBadges, a.ListBuilder.ToString()));
         }
         private static Scp096DamageHandler.AttackType Hand(int hand) => hand == 2 ? Scp096DamageHandler.AttackType.Charge : Scp096DamageHandler.AttackType.SlapLeft;
-        private static bool Allows<A>(LabApi.Events.LabEvent<A> of, A a) where A : EventArgs, ICancellableEvent
+        private static bool Allows<A>(LabEvent<A> of, A a) where A : EventArgs, ICancellableEvent
         {
             of.Invoke(a);
             return a.IsAllowed;

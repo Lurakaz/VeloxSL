@@ -22,7 +22,7 @@ fn main() {
         lab_folder: std::path::Path::new(&args[1]).join("LabAPI"),
         config_folder: std::path::Path::new(&args[1]).join("config").join("7777"),
         port: 7777,
-        game_version: "15.0.0".into(),
+        game_version: if cfg!(feature = "v14") { "14.2.9" } else { "15.0.0" }.into(),
         veloxsl: "test".into(),
         uptime: 0.,
     };

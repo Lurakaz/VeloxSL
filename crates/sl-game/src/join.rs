@@ -18,7 +18,7 @@ pub use reports::{Report, ReportReply, ReportRequest};
 pub use password::Login;
 pub(crate) use password::Guesses;
 mod remote_admin;
-pub(crate) use remote_admin::{attachment_name, require, role_name, DrawableLines, Stripdown, BUILD_TIMESTAMP};
+pub(crate) use remote_admin::{attachment_name, require, role_name, DrawableLines, Stripdown, BUILD_TIMESTAMP, BUILD_TYPE};
 pub use remote_admin::parse_color;
 
 pub(crate) struct Session {
@@ -772,7 +772,7 @@ impl World {
                 }
             }
             self.publish_password(n);
-            let inventory = self.edit::<Inventory>(n, 19, 0b11110);
+            let inventory = self.edit::<Inventory>(n, crate::inventory::INVENTORY as usize, 0b11110);
             inventory.stamina = 1.;
             inventory.limit = f32::MAX;
             inventory.movement = 1.;
@@ -1065,7 +1065,7 @@ impl Game for World {
         self.afk_added(n);
         srv.send_bytes(c, self.deadman_message().as_slice(), sl_core::RELIABLE);
         self.sync_waves(srv,c,true);
-        if self.decon_id.is_some() {
+        if !crate::V14 && self.decon_id.is_some() {
             srv.send_bytes(c, self.decon.elapsed_message().as_slice(), sl_core::RELIABLE);
         }
         self.ff_joined(n);
@@ -1158,6 +1158,7 @@ impl Game for World {
             (Some(n), Incoming::Autosync { serial, kind, payload }) => {
                 self.process_autosync(srv, n, serial, kind, payload)
             }
+            (Some(n), Incoming::Disarm(player, disarm)) if crate::V14 => self.receive_older_disarm(srv, n, player, disarm),
             (Some(n), Incoming::Disarm(player, disarm)) => {
                 let hubs = self.hub_ids();
                 if let Some(target) = hubs.into_iter().find(|&id| self.player_id(id) == Some(player as i32)) {
@@ -1312,6 +1313,7 @@ impl Game for World {
         self.update_lights(dt);
         self.update_stations(srv, srv.local_time());
         self.update_landlines(srv, dt);
+        self.drain_dropped_radios(dt);
         self.update_generators(srv, dt);
         self.update_recontainer(dt);
         self.update_pocket(srv, dt);
@@ -1322,6 +1324,7 @@ impl Game for World {
         self.update_tree(srv, dt);
         self.update_doors(srv, dt);
         self.update_chaos_cars(srv.local_time(), dt);
+        self.update_arrivals(dt);
         self.update_blast_doors(dt);
         self.update_followers(srv, dt);
         self.update_setting_abilities(srv, dt);
@@ -1380,7 +1383,7 @@ mod tests {
             let conn = l.conn(id);
             l.server.connection_mut(conn).unwrap().ip_override = Some(address.into());
         }
-        let kicked = |l: &Lobby, id| l.server.connection(l.conn(id)).is_none_or(|c| !c.is_ready);
+        let kicked = |l: &Lobby, id| l.server.connection(l.conn(id)).is_none_or(|c| c.is_leaving());
         for id in l.players.clone() {
             let conn = l.conn(id);
             l.server.connection_mut(conn).unwrap().is_ready = true;
@@ -1454,7 +1457,7 @@ mod tests {
         assert!(srv.connection(2).unwrap().is_ready);
         w.sessions.get_mut(&sender).unwrap().permissions = 2;
         w.process_query(&mut srv, sender, cmd);
-        assert!(!srv.connection(2).unwrap().is_ready && !srv.connection(3).unwrap().is_ready);
+        assert!(srv.connection(2).unwrap().is_leaving() && srv.connection(3).unwrap().is_leaving());
         assert!(w.auth.moderation.as_ref().unwrap().banned("42@steam"));
         let store = BanHandler::open(&dir).unwrap();
         let user = store.query(BanType::UserId, "42@steam").unwrap();
@@ -1580,7 +1583,7 @@ mod tests {
             assert!(srv.connection(1).unwrap().is_ready);
         }
         w.process_query(&mut srv, n, &format!("ban {player}. 0 reason"));
-        assert!(!srv.connection(1).unwrap().is_ready);
+        assert!(srv.connection(1).unwrap().is_leaving());
         w.refresh_local(&mut srv, n, true);
         assert_eq!(w.sessions[&n].hidden, Some((false, "Moderator".into())));
         let role = w.get::<ServerRoles>(n, 0).unwrap();
@@ -1590,6 +1593,7 @@ mod tests {
 
     #[tokio::test]
     async fn host_offline_join_and_online_timeout() {
+        const INVENTORY: usize = crate::inventory::INVENTORY as usize;
         let (net, _events) = NetManager::start(NetConfig {
             port: 0,
             bind_v4: std::net::Ipv4Addr::LOCALHOST,
@@ -1656,7 +1660,7 @@ mod tests {
         Game::on_add_player(&mut w, &mut srv, 2);
         let n = srv.connection(2).unwrap().identity.unwrap();
         assert!(w.sessions[&n].challenge.is_none());
-        assert!(!w.has_changes(n, 19));
+        assert!(!w.has_changes(n, INVENTORY));
         srv.connection_mut(2).unwrap().is_ready = false;
         w.update(&mut srv, 0.5);
         assert!(w.sessions[&n].challenge.is_none());
@@ -1667,22 +1671,22 @@ mod tests {
         assert!(w.pending_start.is_empty());
         for id in [n, host] {
             let mut delta = NetworkWriter::new();
-            w.serialize(id, 19, &mut delta, false).unwrap();
+            w.serialize(id, INVENTORY, &mut delta, false).unwrap();
             let mut reader = NetworkReader::new(delta.as_slice());
             assert_eq!(reader.read_u64().unwrap(), 0);
             assert_eq!(reader.read_u64().unwrap(), 30);
             for expected in [1., f32::MAX, 1., 1.] {
                 assert_eq!(reader.read_f32().unwrap(), expected);
             }
-            w.clear_changes(id, 19);
+            w.clear_changes(id, INVENTORY);
         }
         srv.connection_mut(2).unwrap().is_ready = true;
         w.update(&mut srv, 1.5);
-        assert!(!w.has_changes(n, 19));
+        assert!(!w.has_changes(n, INVENTORY));
         assert!(w.sessions[&n].challenge.is_some());
         assert!(srv.connection(2).unwrap().is_ready);
         w.update(&mut srv, 0.1);
-        assert!(!srv.connection(2).unwrap().is_ready);
+        assert!(srv.connection(2).unwrap().is_leaving());
         assert_eq!(w.edit::<ServerTime>(host, 14, 0).seconds, 2);
         net.stop();
     }

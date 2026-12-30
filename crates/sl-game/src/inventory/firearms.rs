@@ -795,7 +795,9 @@ impl World {
         };
         self.inventory.guns.instances.insert(serial, Instance { owner: id, personal, ..Default::default() });
         let mut c = Ctx { world: self, srv, id, serial, def };
-        c.others(MODE, &[gun.single_shot.into()]);
+        if !crate::V14 {
+            c.others(MODE, &[gun.single_shot.into()]);
+        }
         c.apply_code(def.validate(code));
         // The attachments of a new instance start disabled, and enabling one lights it.
         for (attachment, sync) in def.attachments_of(FLASHLIGHT) {
@@ -1260,6 +1262,12 @@ impl World {
     }
 }
 
+/// The number of a part of the FSP-9: the one that would be the sixth came with 15.0.
+#[cfg(test)]
+pub(super) fn part(newer: u8) -> u8 {
+    newer - u8::from(crate::V14 && newer > 5)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1303,22 +1311,22 @@ mod tests {
             bodies,
             [
                 &[2, 0, 23, 3, 0, 1, 0][..],
-                &[2, 0, 23, 7, 11, 2, 0, 1, 0, 0, 0],
-                &[2, 0, 23, 7, 11, 2, 0, 31, 0, 0, 0],
+                &[2, 0, 23, 7, part(11), 2, 0, 1, 0, 0, 0],
+                &[2, 0, 23, 7, part(11), 2, 0, 31, 0, 0, 0],
             ]
         );
         assert_eq!(&l.outgoing(b, CODE)[0][2..], &[2, 0, 0x49, 0x14, 0, 0]);
-        l.world.process_autosync(&mut l.server, b, 2, 23, &[6]);
-        l.world.process_autosync(&mut l.server, a, 2, 20, &[6]);
+        l.world.process_autosync(&mut l.server, b, 2, 23, &[part(6)]);
+        l.world.process_autosync(&mut l.server, a, 2, 20, &[part(6)]);
         l.world.process_autosync(&mut l.server, a, 2, 23, &[254]);
         assert!(l.outgoing(b, AUTOSYNC).is_empty());
-        l.world.process_autosync(&mut l.server, a, 2, 23, &[6]);
-        assert_eq!(&l.outgoing(b, AUTOSYNC)[0][2..], &[2, 0, 23, 2, 6, 1]);
+        l.world.process_autosync(&mut l.server, a, 2, 23, &[part(6)]);
+        assert_eq!(&l.outgoing(b, AUTOSYNC)[0][2..], &[2, 0, 23, 2, part(6), 1]);
         l.world.cmd_select_item(&mut l.server, a, 2);
         l.world.cmd_select_item(&mut l.server, a, 0);
         let messages = l.outgoing(b, AUTOSYNC);
-        assert_eq!(&messages[0][2..], &[2, 0, 23, 7, 11, 2, 0, 31, 0, 0, 0]);
-        assert_eq!(&messages[1][2..], &[2, 0, 23, 2, 6, 2]);
+        assert_eq!(&messages[0][2..], &[2, 0, 23, 7, part(11), 2, 0, 31, 0, 0, 0]);
+        assert_eq!(&messages[1][2..], &[2, 0, 23, 2, part(6), 2]);
         let conn = l.conn(b);
         l.world.send_firearms(&mut l.server, conn);
         assert_eq!(
@@ -1349,7 +1357,7 @@ mod tests {
         for serial in [0, 2, 0] {
             l.world.cmd_select_item(&mut l.server, a, serial);
             l.world.update_inventories(&mut l.server, &[a]);
-            let inv = l.world.get::<crate::state::Inventory>(a, 19).unwrap();
+            let inv = l.world.get::<crate::state::Inventory>(a, crate::inventory::INVENTORY as usize).unwrap();
             assert_eq!(inv.sprint, if serial == 0 { 1. } else { gun.penalty.0 });
         }
         assert!(gun.penalty.0 < 1. && gun.penalty.1 > 1.);

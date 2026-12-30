@@ -4,7 +4,7 @@ use crate::{
     layout::geometry::VISION,
     roles::RoleTypeId as Role,
     subroutines::Recipients,
-    voice_lines::{assets, random_item, Candidate, Preventers},
+    voice_lines::{fox, random_item, Candidate, Preventers},
     World,
 };
 use rapier3d::prelude::Vector;
@@ -38,7 +38,7 @@ pub(super) struct Voice {
 impl Voice {
     /// SpawnObject of every trigger.
     pub fn new() -> Self {
-        let lines = &assets().scp953;
+        let lines = fox();
         let interactions = lines.teammates.iter();
         Self {
             spawn: lines.spawn_delay,
@@ -88,7 +88,7 @@ impl World {
     /// ServerSendVoiceLine with Scp953VoiceLinePrevalidator.
     fn fox_say(&mut self, srv: &mut Server, id: u32, trigger: &str, line: u16) {
         let now = srv.local_time();
-        let lines = &assets().scp953;
+        let lines = fox();
         let pain = trigger == "Scp953PainTrigger";
         if !pain && !self.fox_can_speak(id, now) {
             return;
@@ -105,7 +105,7 @@ impl World {
     }
     /// VoiceLineManagerSubroutine.ServerSendVoiceLine; returns the take.
     pub(super) fn fox_line(&mut self, srv: &mut Server, id: u32, trigger: &str, line: u16) -> u8 {
-        let lines = &assets().scp953;
+        let lines = fox();
         let take = self.movement.den.lines.preventers.take(line);
         self.server_send_rpc(srv, id, MANAGER_CLASS, Recipients::Ready, |w| {
             w.write_u8(lines.trigger(trigger));
@@ -140,7 +140,7 @@ impl World {
     /// OnWaveFinishedPlaying, for NtfSpawnWave and NtfMiniWave.
     pub(crate) fn foxes_ntf_announced(&mut self, srv: &mut Server) {
         for id in self.fox_ids() {
-            if !self.movement.foxes[&id].voice.ntf_played && self.fox_comment(srv, id, &assets().scp953.ntf) {
+            if !self.movement.foxes[&id].voice.ntf_played && self.fox_comment(srv, id, &fox().ntf) {
                 self.movement.foxes.get_mut(&id).unwrap().voice.ntf_played = true;
             }
         }
@@ -148,13 +148,13 @@ impl World {
     /// OnScpAnnouncementFinishedPlaying.
     pub(crate) fn foxes_termination_announced(&mut self, srv: &mut Server) {
         for id in self.fox_ids() {
-            self.fox_comment(srv, id, &assets().scp953.termination);
+            self.fox_comment(srv, id, &fox().termination);
         }
     }
 
     /// Scp953GrappleTrigger.OnPounceStateChanged.
     pub(super) fn fox_grappled(&mut self, srv: &mut Server, id: u32) {
-        let lines = &assets().scp953.grapple;
+        let lines = &fox().grapple;
         let next = &mut self.movement.den.lines.grapple;
         let line = lines[*next % lines.len()];
         *next += 1;
@@ -173,7 +173,7 @@ impl World {
         let item = self.held_item(victim).map_or(-1, |i| i.0 as i32);
         for id in self.fox_ids() {
             let mut found = Vec::new();
-            for candidate in assets().scp953.kill.iter().filter(|c| c.matches(role, item, kind)) {
+            for candidate in fox().kill.iter().filter(|c| c.matches(role, item, kind)) {
                 found.push(candidate);
                 if crate::chance::Chance.gen::<f32>() < candidate.prevent {
                     break;
@@ -207,15 +207,15 @@ impl World {
         let warhead = self.warhead_announced(srv.local_time());
         let f = self.movement.foxes.get_mut(&id).unwrap();
         if warhead && !std::mem::replace(&mut f.voice.warhead_played, true) {
-            let line = self.next_line(&assets().scp953.warhead);
+            let line = self.next_line(&fox().warhead);
             self.fox_say(srv, id, "Scp953CassieAnnouncementTrigger", line);
-            self.movement.den.lines.next.remove(&assets().scp953.warhead[0]);
+            self.movement.den.lines.next.remove(&fox().warhead[0]);
         }
         let f = self.movement.foxes.get_mut(&id).unwrap();
         if f.voice.spawn > 0. {
             f.voice.spawn -= dt;
             if f.voice.spawn <= 0. {
-                let line = random_item(&assets().scp953.spawn).unwrap();
+                let line = random_item(&fox().spawn).unwrap();
                 self.fox_say(srv, id, "Scp953RoundStartTrigger", line);
             }
         }
@@ -225,11 +225,11 @@ impl World {
     fn fox_sees(&self, srv: &Server, id: u32, camera: Vector<f32>, hub: u32) -> Option<f32> {
         let target = self.camera_pose(srv, hub)?.0;
         let distance = (camera - target).norm();
-        let range = assets().scp953.radius;
+        let range = fox().radius;
         self.vision(srv, id, target, 0., range, false, Some(VISION), false).then_some(distance)
     }
     fn fox_teammates(&mut self, srv: &mut Server, id: u32, dt: f32, ids: &[u32]) {
-        let lines = &assets().scp953;
+        let lines = fox();
         let Some((camera, _)) = self.camera_pose(srv, id) else {
             return;
         };
@@ -260,7 +260,7 @@ impl World {
     fn fox_greet(&mut self, srv: &mut Server, id: u32, interaction: usize, camera: Vector<f32>, ids: &[u32]) {
         let now = srv.local_time();
         let f = &self.movement.foxes[&id];
-        if !self.fox_can_speak(id, now) || now - f.voice.last_damage < assets().scp953.damage_cooldown {
+        if !self.fox_can_speak(id, now) || now - f.voice.last_damage < fox().damage_cooldown {
             return;
         }
         let human = |hub: u32| self.current_role(hub).is_some_and(|r| r.role.is_human());
@@ -281,16 +281,17 @@ mod tests {
     use crate::damage::Kind;
 
     fn say(l: &mut crate::test_support::Lobby, id: u32, trigger: &str) -> Vec<u16> {
-        let index = assets().scp953.trigger(trigger);
+        let index = fox().trigger(trigger);
         let sent = frames(l, id, MANAGER_CLASS);
         assert!(sent.iter().all(|f| f.len() == 5 && f[0] == index && f[1] == 0), "{sent:?}");
         sent.iter().map(|f| u16::from_le_bytes([f[2], f[3]])).collect()
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn scp953_speaks_after_the_spawn_delay_and_once_per_cooldown() {
         let (mut l, a, b) = hunt(&[Role::Scp953, Role::Spectator]).await;
-        let lines = &assets().scp953;
+        let lines = fox();
         l.drain();
         tick(&mut l, a, lines.spawn_delay - 0.1);
         assert!(say(&mut l, b, "Scp953RoundStartTrigger").is_empty());
@@ -314,6 +315,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn scp953_comments_on_slash_kills_but_not_on_grapples() {
         let (mut l, a, b) = hunt(&[Role::Scp953, Role::ClassD]).await;
         for (kind, expected) in [(GRAPPLED, 0), (SLASH, 1)] {
@@ -326,6 +328,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn scp953_greets_a_visible_teammate_once() {
         let (mut l, a, b) = hunt(&[Role::Scp953, Role::Scp049]).await;
         let voice = &mut l.world.movement.foxes.get_mut(&a).unwrap().voice;
@@ -337,7 +340,7 @@ mod tests {
             tick(&mut l, a, 0.1);
         }
         let sent = say(&mut l, b, "Scp953TeammateInteractionTrigger");
-        let (_, lines) = assets().scp953.teammates.iter().find(|t| t.0 == Role::Scp049 as i8).unwrap();
+        let (_, lines) = fox().teammates.iter().find(|t| t.0 == Role::Scp049 as i8).unwrap();
         assert!(sent.len() == 1 && lines.contains(&sent[0]), "{sent:?}");
     }
 }

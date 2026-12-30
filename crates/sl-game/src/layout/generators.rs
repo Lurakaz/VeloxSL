@@ -8,6 +8,7 @@ use crate::{
     damage::{translations::RECONTAINED, DamageHandler, Footprint},
     roles::{RoleTypeId as Role, Team},
     state::Generator,
+    V14,
 };
 use rapier3d::prelude::Point;
 use serde::Deserialize;
@@ -15,7 +16,11 @@ use sl_core::{Server, RELIABLE};
 use sl_mirror::{rpc::function_hash, NetworkReader};
 use sl_plugin::api::{self, Player};
 
-const DENIED: &str = "System.Void MapGeneration.Distributors.GeneratorBase::RpcDenied(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)";
+const DENIED: &str = if V14 {
+    "System.Void MapGeneration.Distributors.Scp079Generator::RpcDenied(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)"
+} else {
+    "System.Void MapGeneration.Distributors.GeneratorBase::RpcDenied(Interactables.Interobjects.DoorUtils.DoorPermissionFlags)"
+};
 const UNLOCKED: u8 = 2;
 const OPEN: u8 = 4;
 const ACTIVATING: u8 = 8;
@@ -108,6 +113,9 @@ impl Controller {
         {
             if full && self.flags & ENGAGED == 0 {
                 self.flags |= ENGAGED;
+                if V14 {
+                    self.flags &= !ACTIVATING;
+                }
                 return (remaining, true);
             }
             self.current = (self.current + dt).min(self.total);
@@ -291,6 +299,18 @@ impl World {
                 g.flags ^= ACTIVATING;
                 g.lever_at = now;
                 g.config.toggle
+            }
+            // The cancel button of 14.2.9.
+            2 if V14 => {
+                if g.flags & ACTIVATING != 0 && g.flags & ENGAGED == 0 {
+                    if !allowed!(self, srv, PlayerDeactivatingGenerator { player: by, generator }) {
+                        return true;
+                    }
+                    let g = &mut self.layout.generators[i];
+                    g.last_activator = Footprint::default();
+                    g.flags &= !ACTIVATING;
+                }
+                self.layout.generators[i].config.unlock
             }
             _ => 1.,
         };
@@ -541,7 +561,7 @@ mod tests {
 
     #[test]
     fn generated_fields_and_denied_rpc_match_the_weaver() {
-        assert_eq!(function_hash(DENIED), -1104737267i32 as u16);
+        assert_eq!(function_hash(DENIED), crate::by_version(1988689264i32, -1104737267) as u16);
         let state = Generator {
             activation: 125.,
             deactivation: 125.,
@@ -609,7 +629,7 @@ mod tests {
         w.update_recontainer(0.02);
         assert_eq!(
             w.get::<Generator>(net, c).unwrap().flags,
-            UNLOCKED | OPEN | ACTIVATING | ENGAGED
+            UNLOCKED | OPEN | ENGAGED | crate::by_version(0, ACTIVATING)
         );
         for name in GATES {
             let d = &w.doors.list[w.doors.named(name).unwrap()];
@@ -663,6 +683,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn emergency_is_unlocked_on_detonation_and_cannot_lose_progress() {
         let mut l = Lobby::new(1, Default::default()).await;
         let (w, srv) = (&mut l.world, &mut l.server);

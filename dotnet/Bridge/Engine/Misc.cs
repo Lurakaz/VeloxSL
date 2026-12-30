@@ -14,10 +14,33 @@ namespace VeloxSL.Bridge.Engine
     internal static class DebugPatches
     {
         [Replace] static void Internal_Log(LogType level, LogOption options, string msg, Object obj) => Say(level, msg, Environment.StackTrace);
-        [Replace] static void Internal_LogException(Exception ex, Object obj) => Say(LogType.Exception, ex == null ? "null" : ex.GetType().Name + ": " + ex.Message, ex == null ? "" : ex.InnerException == null ? ex.StackTrace ?? "" : ex.ToString());
-        private static void Say(LogType level, string text, string trace)
+        [Replace] static void Internal_LogException(Exception ex, Object obj)
         {
-            Log.Write(level == LogType.Log ? Log.Info : level == LogType.Warning ? Log.Warn : Log.Error, level == LogType.Exception ? text + "\n" + trace : text);
+            if (ex == null) { Say(LogType.Exception, "null", ""); return; }
+            var trace = ex.InnerException == null ? ex.StackTrace ?? "" : ex.ToString();
+            var text = ex.GetType().Name + ": " + ex.Message;
+            var show = New(ex.GetType().Name + trace, out var more);
+            Say(LogType.Exception, text, trace, show, more == 0 ? "" : "\n  This came " + more + " more times since it was here last.");
+        }
+        /// <summary>When an error was in the console last, and how often it came since then. The official server writes such errors to a file. Here they are to be
+        /// seen, but one that comes in every frame would be all there is to see.</summary>
+        private static readonly Dictionary<string, (DateTime At, int More)> known = new Dictionary<string, (DateTime, int)>();
+        private static bool New(string error, out int more)
+        {
+            lock (known)
+            {
+                var now = DateTime.UtcNow;
+                var before = known.TryGetValue(error, out var last);
+                more = before ? last.More : 0;
+                if (before && (now - last.At).TotalSeconds < 60) { known[error] = (last.At, more + 1); return false; }
+                if (known.Count > 1000) known.Clear();
+                known[error] = (now, 0);
+                return true;
+            }
+        }
+        private static void Say(LogType level, string text, string trace, bool show = true, string after = "")
+        {
+            if (show) Log.Write(level == LogType.Log ? Log.Info : level == LogType.Warning ? Log.Warn : Log.Error, level == LogType.Exception ? text + "\n" + trace + after : text);
             try { Application.CallLogCallback(text, trace, level, Loop.OnMainThread); }
             catch (Exception e) { Log.Write(Log.Error, "A listener of the engine's log failed: " + e); }
         }

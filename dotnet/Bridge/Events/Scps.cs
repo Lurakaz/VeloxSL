@@ -49,15 +49,21 @@ namespace VeloxSL.Bridge.Events
             After(Scp049Events.SenseKilledTarget, (P.Scp049KilledTarget e) => new(Of.Hub(e.Player), Of.Hub(e.Target)));
             Before(Scp0492Events.ConsumingCorpse, (P.CorpseFinishing e) => new(Of.Hub(e.Player), Of.Ragdoll(e.Ragdoll), e.Heal), (a, e) =>
                 (e.Heal, e.Add, e.Again) = (a.HealAmount, a.AddToConsumedRagdollList, a.HealIfAlreadyConsumed));
+#if !V14
             After(Scp0492Events.StareTimeUpdated, (P.StareChanged e) => new(Of.Hub(e.Player), e.Looking));
+#endif
             After(Scp0492Events.ConsumedCorpse, (P.Scp0492ConsumedCorpse e) => new(Of.Hub(e.Player), Of.Ragdoll(e.Ragdoll)));
 
             Before(Scp079Events.ChangingCamera, (P.Scp079ChangingCamera e) => new(Of.Hub(e.Player), Of.Camera(e.Camera)), (a, e) => e.Camera = a.Camera == null ? e.Camera : new P.Camera(a.Camera.Base.SyncId));
+#if V14
+            After(Scp079Events.ChangedCamera, (P.Scp079ChangedCamera e) => new(Of.Hub(e.Player), Of.Camera(e.Camera)));
+#else
             Add<P.Scp079ChangedCamera>(e =>
             {
                 Speaker(Of.Hub(e.Player), Of.Camera(e.Camera));
                 Scp079Events.OnChangedCamera(new(Of.Hub(e.Player), Of.Camera(e.Camera)));
             }, Scp079Events.ChangedCamera, Scp079Events.SpeakerChanged);
+#endif
             Before(Scp079Events.GainingExperience, (P.Scp079GainingExperience e) => { var (reason, subject) = More(Gain); return new(Of.Hub(e.Player), e.Amount, reason, subject); }, (a, e) =>
             {
                 e.Amount = Math.Max(0, (int)a.Amount);
@@ -73,8 +79,13 @@ namespace VeloxSL.Bridge.Events
             Before(Scp079Events.LockingDownRoom, (P.Scp079LockingRoom e) => new(Of.Hub(e.Player), Of.Room(e.Room)), (a, e) => Other(Copies.Number(a.Room?.Base), e.Room.Id));
             After(Scp079Events.LockedDownRoom, (P.Scp079LockedRoom e) => new(Of.Hub(e.Player), Of.Room(e.Room)));
             After(Scp079Events.CancelledRoomLockdown, (P.Scp079UnlockedRoom e) => new(Of.Hub(e.Player), Of.Room(e.Room)));
+#if !V14
             Before(Scp079Events.BlackingOutRoom, (P.Scp079BlackingOutRoom e) => new(Of.Hub(e.Player), Lamp(e.Room)), (a, e) => Other(Map.To(a.LightsController?.Base), More(Number)));
             After(Scp079Events.BlackedOutRoom, (P.Scp079BlackedOutRoom e) => new(Of.Hub(e.Player), Lamp(e.Room)));
+#else
+            Before(Scp079Events.BlackingOutRoom, (P.Scp079BlackingOutRoom e) => new(Of.Hub(e.Player), Of.Room(e.Room)));
+            After(Scp079Events.BlackedOutRoom, (P.Scp079BlackedOutRoom e) => new(Of.Hub(e.Player), Of.Room(e.Room)));
+#endif
             Before(Scp079Events.BlackingOutZone, (P.Scp079BlackingOutZone e) => new(Of.Hub(e.Player), (FacilityZone)(int)e.Zone), (a, e) =>
             {
                 if (a.Zone != (FacilityZone)(int)e.Zone) Give(w => w.Byte((byte)a.Zone));
@@ -91,6 +102,7 @@ namespace VeloxSL.Bridge.Events
             After(Scp079Events.Pinged, (P.Scp079Pinged e) => new(Of.Hub(e.Player), e.Position, More(Vector), (byte)(int)e.Ping));
             Before(Scp079Events.Recontaining, (P.Scp079Recontaining e) => new(Of.Hub(e.Player), Of.Hub(e.Activator)));
             After(Scp079Events.Recontained, (P.Scp079Recontained e) => new(Of.Hub(e.Player), Of.Hub(e.Activator)));
+#if !V14
             Before(Scp079Events.LostSignalChanging, (P.Scp079LosingSignal e) => { var (lamp, lost) = More(Shattered); return new(Of.Hub(e.Player), lamp, lost, e.Seconds); }, (a, e) => e.Seconds = a.LockoutDuration);
             After(Scp079Events.LostSignalChanged, (P.Scp079LostSignal e) => { var (lamp, lost) = More(Shattered); return new(Of.Hub(e.Player), lamp, lost, e.Seconds); });
             After(Scp079Events.ScanStarted, (P.Scp079StartedScan e) => { var (teams, zones) = More(Scan); return new(Of.Hub(e.Player), teams, zones); });
@@ -111,6 +123,7 @@ namespace VeloxSL.Bridge.Events
                 if (Of.Hub(e.Target) is ReferenceHub target) Scp079Events.OnScanSuccessful(new(Of.Hub(e.Player), teams, zones, target));
                 else Scp079Events.OnScanFailed(new(Of.Hub(e.Player), teams, zones));
             }, Scp079Events.ScanSuccessful, Scp079Events.ScanFailed);
+#endif
 
             Before(Scp096Events.AddingTarget, (P.Scp096AddingTarget e) => new(Of.Hub(e.Player), Of.Hub(e.Target), e.Looking));
             After(Scp096Events.AddedTarget, (P.Scp096AddedTarget e) => new(Of.Hub(e.Player), Of.Hub(e.Target), e.Looking));
@@ -125,11 +138,13 @@ namespace VeloxSL.Bridge.Events
             After(Scp096Events.TriedNotToCry, (P.Scp096TriedNotToCry e) => new(Of.Hub(e.Player)));
             After(Scp096Events.StartedCrying, (P.Scp096StartedCrying e) => new(Of.Hub(e.Player)));
 
+#if !V14
             Before(Scp106Events.Attacking, (P.Scp106Attacking e) => { var (traumatized, corroding) = More(Two); return new(Of.Hub(e.Player), Of.Hub(e.Target), traumatized, corroding); }, (a, e) =>
             {
                 if ((a.IsTraumatized, a.IsCorroding) != More(Two)) Give(w => { w.Bool(a.IsTraumatized); w.Bool(a.IsCorroding); });
             });
             After(Scp106Events.Attacked, (P.Scp106Attacked e) => { var (traumatized, corroding) = More(Two); return new(Of.Hub(e.Player), Of.Hub(e.Target), traumatized, corroding); });
+#endif
             Before(Scp106Events.TeleportingPlayer, (P.Scp106Teleporting e) => new(Of.Hub(e.Player), Of.Hub(e.Target)));
             After(Scp106Events.TeleportedPlayer, (P.Scp106Teleported e) => new(Of.Hub(e.Player), Of.Hub(e.Target)));
             Before(Scp106Events.ChangingStalkMode, (P.Scp106ChangingStalk e) => new(Of.Hub(e.Player), e.Active));
@@ -166,12 +181,14 @@ namespace VeloxSL.Bridge.Events
             After(Scp939Events.Focused, (P.Scp939Focused e) => new(Of.Hub(e.Player), e.Focused));
             Before(Scp939Events.CreatingAmnesticCloud, (P.Scp939PlacingCloud e) => new(Of.Hub(e.Player)));
             After(Scp939Events.CreatedAmnesticCloud, (P.Scp939PlacedCloud e) => Of.Hazard(e.Hazard) is Scp939AmnesticCloudInstance cloud ? new(Of.Hub(e.Player), cloud) : null);
+#if !V14
             Add<P.CloudWanting>(e =>
             {
                 var a = new Scp939RequestAmnesticCloudEventArgs(Of.Hub(e.Player), e.Wanted);
                 Scp939Events.OnRequestAmnesticCloud(a);
                 e.Wanted = a.TargetState;
             }, Scp939Events.RequestAmnesticCloud);
+#endif
             Before(Scp939Events.MimickingEnvironment, (P.SoundImitating e) => new(Of.Hub(e.Player), (byte)e.Sound, e.Cooldown), (a, e) => (e.Sound, e.Cooldown) = (a.SelectedSequence, a.CooldownTime));
             After(Scp939Events.MimickedEnvironment, (P.SoundImitated e) => new(Of.Hub(e.Player), (byte)e.Sound));
             Before(Scp3114Events.Disguising, (P.Scp3114Disguising e) => new(Of.Hub(e.Player), Of.Ragdoll(e.Ragdoll)));
@@ -208,10 +225,12 @@ namespace VeloxSL.Bridge.Events
         private static readonly Team[] teams = { Team.ClassD, Team.Scientists, Team.FoundationForces, Team.ChaosInsurgency };
         private static List<Team> Teams(int bits) => teams.Where((_, i) => (bits & 1 << i) != 0).ToList();
         private static List<FacilityZone> Zones(int bits) => Enumerable.Range(0, 6).Where(i => (bits & 1 << i) != 0).Select(i => (FacilityZone)i).ToList();
+#if !V14
         /// <summary>SCP-079 speaks through the speaker next to its camera.</summary>
         private static void Speaker(ReferenceHub hub, PlayerRoles.PlayableScps.Scp079.Cameras.Scp079Camera camera)
         {
             if (hub != null && camera != null && Any(Scp079Events.SpeakerChanged) && Scp079Speaker.TryGetSpeaker(camera, out var speaker)) Scp079Events.OnSpeakerChanged(new(hub, speaker));
         }
+#endif
     }
 }

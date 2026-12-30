@@ -11,7 +11,9 @@ use crate::{
     subroutines::{AbilityCooldown, Recipients, TolerantAbilityCooldown},
     templates::{evaluate, Curve},
     world::{Behaviour, Component},
+    V14,
 };
+use super::combat::{ATTACK_RPCS, MISSED};
 use rapier3d::prelude::Vector;
 use sl_core::{Identity, Server, RELIABLE};
 use sl_mirror::{rpc::function_hash, sync, NetworkReader, NetworkWriter, Result};
@@ -26,11 +28,11 @@ const FOCUS_RESEND: f64 = 1.5;
 const FOCUS_TIME_TOLERANCE: f32 = 3.5;
 const FOCUS_TOLERANCE_OFFSET: f32 = 0.13;
 const SOUNDTRACK_MUTE: usize = 34;
-// Scp939ClawAbility (prefab: _detectionRadius 0.93, _detectionOffset 0.74).
+// Scp939ClawAbility (prefab: _detectionRadius and _detectionOffset).
 const CLAW_DAMAGE: f32 = 40.;
 const CLAW_COOLDOWN: f64 = 0.72;
-const CLAW_RADIUS: f32 = 0.93;
-const CLAW_OFFSET: f32 = 0.74;
+const CLAW_RADIUS: f32 = if V14 { 1. } else { 0.93 };
+const CLAW_OFFSET: f32 = if V14 { 0.8 } else { 0.74 };
 // Scp939LungeAbility prefab fields.
 const HARSH_LANDING: f32 = 0.9;
 const LUNGE_ANGLE: f32 = 45.;
@@ -69,7 +71,8 @@ const REMOVED_BY_USER: u8 = 26;
 const DESTROYED_BY_DISTANCE: u8 = 27;
 const ENVIRONMENTAL_COOLDOWN: f64 = 1.5;
 // MimicryRecorder.AssistDuration.
-const ASSIST_DURATION: f64 = 5.;
+/// 14.2.9 compares whole seconds.
+const ASSIST_DURATION: f64 = if V14 { 6. } else { 5. };
 
 fn curve(keys: &[(f32, f32, f32)]) -> Curve {
     keys.iter().map(|&(t, v, s)| (t, v, Some(s), Some(s))).collect()
@@ -223,7 +226,7 @@ impl Cloud {
             overall: AbilityCooldown::default(),
             individual: Vec::new(),
             height: CLOUD_HEIGHT,
-            offset: [0.; 3],
+            offset: [0., if V14 { -0.2 } else { 0. }, 0.],
             speed: None,
             pause: PAUSE_DURATION as f32,
             amnesia: AMNESIA_DURATION,
@@ -597,14 +600,14 @@ impl World {
             let Some((target, damage)) = self.dog_attack(srv, id, target, damage) else {
                 continue;
             };
-            result |= 8;
+            result |= MISSED;
             let kind = Kind::Scp939 {
                 kind: 14,
                 rotation: 0,
                 hit: SpawnPoint::default(),
             };
             if self.deal_damage(srv, target, DamageHandler::new(kind, damage, self.footprint(id))) {
-                result &= !8;
+                result &= !MISSED;
                 result |= 2;
                 if self.is_dead(target) {
                     result |= 4;
@@ -615,9 +618,11 @@ impl World {
         let d = self.movement.dogs.get_mut(&id).unwrap();
         d.claw_result = result;
         d.claw.trigger(now, CLAW_COOLDOWN);
-        self.sync_939(srv, id, CLAW, Recipients::Ready);
+        for _ in 0..ATTACK_RPCS {
+            self.sync_939(srv, id, CLAW, Recipients::Ready);
+        }
         // Scp939AmnesticCloudInstance.OnAttacked.
-        if result != 0 && result & 8 == 0 {
+        if result != 0 && result & MISSED == 0 {
             self.pause_clouds(id);
         }
     }
@@ -677,6 +682,18 @@ impl World {
             (255. * m.yaw(&self.layout).rem_euclid(360.) / 360.) as u8
         });
         let mut hit = false;
+        // 14.2.9 puts whoever is jumped at in front of SCP-939 until he is hurt, and leaves a body there.
+        let before = srv.identity(target).filter(|_| V14).map(|i| (i.position, i.rotation));
+        let target_pos = before.map_or(target_pos, |(at, _)| at.into());
+        if before.is_some() {
+            let yaw = self.movement.motors.get(&id).map_or(0., |m| m.yaw(&self.layout)) + 180.;
+            let (s, c) = (yaw.to_radians() * 0.5).sin_cos();
+            if let Some(i) = srv.identity_mut(target) {
+                (i.position, i.rotation) = ([position.x, target_pos.y, position.z], [0., s, 0., c]);
+            }
+        }
+        let victim = target;
+        let mut refused = false;
         if !self
             .layout
             .scene
@@ -692,7 +709,17 @@ impl World {
                 if hit {
                     self.dog_attacked(srv, id, target, damage);
                 }
+            } else {
+                refused = true;
             }
+        }
+        if let Some((at, turned)) = before.filter(|_| !hit || !self.is_dead(victim)) {
+            if let Some(i) = srv.identity_mut(victim) {
+                (i.position, i.rotation) = (at, turned);
+            }
+        }
+        if V14 && refused {
+            return;
         }
         let center = Vector::new(position.x, target_pos.y, position.z);
         let own_point = self
@@ -1090,8 +1117,11 @@ impl World {
         for (&dog, d) in self.movement.dogs.iter_mut() {
             d.recent.retain(|(_, t)| now - t <= ASSIST_DURATION);
             let recent = d.recent.iter().any(|(v, _)| *v == victim);
-            let valid = (recent && pocket)
-                || (h.kind.has_attacker() && !h.friendly_fire && h.attacker.hub == Some(dog));
+            let valid = if V14 {
+                matches!(h.kind, Kind::Scp939 { .. }) && h.attacker.hub == Some(dog)
+            } else {
+                (recent && pocket) || (h.kind.has_attacker() && !h.friendly_fire && h.attacker.hub == Some(dog))
+            };
             if recordable && valid {
                 d.recent.retain(|(v, _)| *v != victim);
                 d.recent.push((victim, now));
@@ -1114,7 +1144,10 @@ impl World {
     /// MimicryRecorder OnAnyPlayerDied (OnKillAssist).
     pub(crate) fn recorders_died(&mut self, srv: &mut Server, victim: u32, h: &DamageHandler) {
         let now = srv.local_time();
-        let by_scp = self.killed_by_scp(srv, victim, h);
+        let mut by_scp = self.killed_by_scp(srv, victim, h);
+        if V14 {
+            by_scp &= self.can_be_recorded(victim) && self.current_role(victim).is_some_and(|r| r.role.is_human());
+        }
         let dogs: Vec<u32> = self.movement.dogs.keys().copied().collect();
         for dog in dogs {
             let d = self.movement.dogs.get_mut(&dog).unwrap();

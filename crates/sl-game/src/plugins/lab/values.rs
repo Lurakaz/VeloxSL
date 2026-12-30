@@ -75,6 +75,8 @@ impl World {
                 self.respawns_left().into(),
                 on(self.scp_overflow.is_some()),
                 self.scp_overflow.unwrap_or(self.plugins.lab.overflow).into(),
+                // Only 14.2.9 has a setting for it.
+                on(crate::V14 && self.auth.config.enable_fast_round_restart),
             ],
         );
         for i in 0..self.doors.len() {
@@ -114,7 +116,9 @@ impl World {
         let machine = [f64::from(self.knob() as u8), knob, duration, close, upgrade, open, on(self.scp914_state().0), 0.];
         show(kind::MACHINE, 0, &machine);
         show(kind::INTERCOM, 0, &[self.intercom.state.into(), self.intercom.next]);
-        show(kind::DECONTAMINATION, 0, &[self.decon_status().into()]);
+        // Only DecontaminationController of 14.2.9 has a TimeOffset.
+        let gas = [self.decon_status().into(), self.decon_offset().into()];
+        show(kind::DECONTAMINATION, 0, if crate::V14 { &gas } else { &gas[..1] });
         for (i, exit) in self.pocket.teleports.iter().enumerate() {
             let [x, y, z] = exit.position.map(f64::from);
             show(kind::EXIT, i as u32, &[x, y, z, on(exit.exit)]);
@@ -295,6 +299,7 @@ impl World {
                     self.plugins.lab.overflow = value as f32;
                     self.scp_overflow = self.scp_overflow.map(|_| value as f32);
                 }
+                15 if crate::V14 => self.auth.config.enable_fast_round_restart = yes,
                 _ => {
                     let sum = self.round.summary.as_mut()?;
                     match field {
@@ -332,6 +337,7 @@ impl World {
                 0 => self.set_intercom_state(srv, value as u8),
                 _ => self.intercom.next = value,
             },
+            kind::DECONTAMINATION if crate::V14 && field == 1 => self.offset_decon(value as f32),
             kind::DECONTAMINATION => self.override_decon(srv, value as u8),
             kind::SERVER => return self.set_server_value(field, value),
             kind::EXIT if field == 3 => self.set_teleport(i, yes),

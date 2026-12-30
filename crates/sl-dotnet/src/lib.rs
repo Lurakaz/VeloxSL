@@ -30,7 +30,15 @@ pub fn collect_in_steps() {
 
 /// The two .NET files of this repository, built by `dotnet/build.sh`.
 static WEAVER: &[u8] = include_bytes!("../../../dotnet/bin/VeloxSL.Weaver.exe");
+#[cfg(not(feature = "v14"))]
 static BRIDGE: &[u8] = include_bytes!("../../../dotnet/bin/VeloxSL.Bridge.dll");
+#[cfg(feature = "v14")]
+static BRIDGE: &[u8] = include_bytes!("../../../dotnet/bin/14.2.9/VeloxSL.Bridge.dll");
+/// Whether this is the program for 14.2.9.
+const V14: bool = cfg!(feature = "v14");
+/// The library with the game's own code.
+const GAME: &str = if V14 { "Assembly-CSharp.dll" } else { "Northwood.SCPSL.dll" };
+const UNITY: &str = if V14 { "6000.0.43f1" } else { "6000.4.11f1" };
 /// The bridge. Tests can use one that is not in the repository yet.
 fn bridge() -> std::borrow::Cow<'static, [u8]> {
     #[cfg(debug_assertions)]
@@ -38,6 +46,16 @@ fn bridge() -> std::borrow::Cow<'static, [u8]> {
         return std::fs::read(path).expect("VELOXSL_BRIDGE names a file").into();
     }
     BRIDGE.into()
+}
+/// Says so if a folder has the dedicated server of the version this program is not for.
+pub fn other_version(install: &Path) -> Option<String> {
+    let managed = install.join("SCPSL_Data").join("Managed");
+    // The game's own code moved to this library with 15.0.
+    let newer = managed.join("Northwood.SCPSL.dll").is_file();
+    let (own, kind, program) = if V14 { ("14.2.9", "a newer", "sl-server") } else { ("15.0", "an older", "sl-server-14.2.9") };
+    (managed.join("LabApi.dll").is_file() && newer == V14).then(|| {
+        format!("this program is for SCP:SL {own}, and {} has {kind} dedicated server: start it with overseer, or with {program}", install.display())
+    })
 }
 /// The argument that makes the program of the server prepare the game's files instead of being one.
 pub const PREPARE: &str = "--prepare-labapi";
@@ -221,7 +239,10 @@ impl Dotnet {
     /// Starts the runtime, prepares the game's files if that was not done yet, and loads LabAPI with its plugins.
     pub fn start(options: &Options, server: &mut dyn Caller) -> Result<Self, String> {
         let managed = options.managed();
-        for needed in ["Northwood.SCPSL.dll", "LabApi.dll", "UnityEngine.CoreModule.dll", "mscorlib.dll"] {
+        if let Some(other) = other_version(&options.install) {
+            return Err(other);
+        }
+        for needed in [GAME, "LabApi.dll", "UnityEngine.CoreModule.dll", "mscorlib.dll"] {
             if !managed.join(needed).is_file() {
                 return Err(format!("{} has no {needed}", managed.display()));
             }
@@ -252,7 +273,7 @@ impl Dotnet {
             options.app_folder.to_string_lossy().into_owned(),
             options.config_folder.to_string_lossy().into_owned(),
             &options.game_version,
-            "6000.4.11f1",
+            UNITY,
             &options.veloxsl,
             options.port,
             options.uptime,

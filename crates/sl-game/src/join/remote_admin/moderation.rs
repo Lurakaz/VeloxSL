@@ -1056,6 +1056,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn outlines_are_added_and_removed_by_id() {
         let mut l = admins(2).await;
         l.world.spawn_host(&mut l.server);

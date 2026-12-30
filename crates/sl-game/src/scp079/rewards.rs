@@ -11,8 +11,8 @@ use crate::{
 use sl_plugin::api::Player;
 
 const TIER: &str = "Scp079TierManager";
-/// Scp079TierManager.AbsoluteThresholds: `_levelupThresholds` [100, 170, 250, 500] accumulated.
-pub(super) const ABSOLUTE_THRESHOLDS: [u32; 4] = [100, 270, 520, 1020];
+/// Scp079TierManager.AbsoluteThresholds: `_levelupThresholds` [100, 170, 250, 500] accumulated. The first two are 80 and 130 in 14.2.9.
+pub(super) const ABSOLUTE_THRESHOLDS: [u32; 4] = if crate::V14 { [80, 210, 460, 960] } else { [100, 270, 520, 1020] };
 /// Scp079RewardManager.MarkDuration.
 const MARK_DURATION: f64 = 12.;
 
@@ -516,7 +516,8 @@ mod tests {
         l.set_role(scp, Role::Scp173);
         let (w, srv) = (&mut l.world, &mut l.server);
         assert!(!w.experience_command(srv, scp, "setlevel", 5));
-        for (level, total) in [(1, 0), (2, 100), (5, 1020), (9, 1020)] {
+        let last = crate::by_version(960, 1020);
+        for (level, total) in [(1, 0), (2, crate::by_version(80, 100)), (5, last), (9, last)] {
             assert!(w.experience_command(srv, pc, "setlevel", level));
             assert_eq!(w.computers[&pc].xp, total);
         }

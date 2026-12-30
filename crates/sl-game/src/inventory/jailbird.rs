@@ -316,7 +316,8 @@ impl World {
         }
         j.play_audio = swing.play_audio.unwrap_or(j.play_audio);
         let audio = j.play_audio;
-        self.jailbird_rpc(srv, serial, msg::ATTACK_PERFORMED, &[any.into(), audio.into()]);
+        let told = [any.into(), audio.into()];
+        self.jailbird_rpc(srv, serial, msg::ATTACK_PERFORMED, if crate::V14 { &told[..1] } else { &told });
         self.jailbird_recheck(srv, serial);
         if charging {
             let broken = self.inventory.jailbirds.get_mut(&serial).is_some_and(|j| {
@@ -413,7 +414,7 @@ pub(super) mod tests {
         assert_eq!((j.damage, j.wear), (50., 0));
         let sent = l.outgoing(b, AUTOSYNC);
         let payloads: Vec<_> = sent.iter().map(|m| m[6..].to_vec()).collect();
-        assert_eq!(payloads, [vec![3], vec![4, 1, 1], vec![0, 0]]);
+        assert_eq!(payloads, [vec![3], crate::by_version(vec![4, 1], vec![4, 1, 1]), vec![0, 0]]);
     }
 
     #[tokio::test]
@@ -430,7 +431,7 @@ pub(super) mod tests {
         l.world.process_autosync(&mut l.server, a, serial, kind, &[msg::CHARGE_STARTED]);
         assert!(l.world.jailbird_charging(serial));
         l.world.update_inventories(&mut l.server, &[a]);
-        let inv = l.world.get::<crate::state::Inventory>(a, 19).unwrap();
+        let inv = l.world.get::<crate::state::Inventory>(a, crate::inventory::INVENTORY as usize).unwrap();
         assert_eq!((inv.limit, inv.movement), (17., 100.));
         // The server attacks by itself 0.4 s after the reset time.
         l.world.inventory.jailbirds.get_mut(&serial).unwrap().reset -= 2.;

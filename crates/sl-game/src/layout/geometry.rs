@@ -639,7 +639,7 @@ pub(crate) fn prepare() {
 fn library() -> &'static Library {
     static DATA: OnceLock<Library> = OnceLock::new();
     DATA.get_or_init(|| {
-        let mut r = Reader(include_bytes!("../../../../data/geometry.bin"));
+        let mut r = Reader(crate::data_bytes!("geometry.bin"));
         assert_eq!(r.take(), *b"SLG4", "unsupported collider format");
         let [contact_offset] = r.floats();
         assert!(contact_offset.is_finite() && contact_offset > 0.);
@@ -772,7 +772,7 @@ pub(crate) fn surface(layer: usize, material: usize) -> sl_physics::Surface {
         collisions: [u32; 32],
     }
     let data = DATA.get_or_init(|| {
-        let raw: Raw = serde_json::from_str(include_str!("../../../../data/physics.json")).unwrap();
+        let raw: Raw = serde_json::from_str(crate::data!("physics.json")).unwrap();
         let material = |(dynamic_friction, static_friction, bounciness, friction_combine, bounce_combine)| {
             sl_physics::Material { dynamic_friction, static_friction, bounciness, friction_combine, bounce_combine }
         };
@@ -1573,6 +1573,9 @@ impl Layout {
         if let Some(room) = self.rooms.iter().find(|r| r.key == super::surface::ROOM) {
             self.surface.place(room.pose(), |key, at| scene.movable(key, at));
         }
+        if let Some(room) = self.rooms.iter().find(|r| super::tables().arrivals.as_ref().is_some_and(|a| a.room == r.key)) {
+            self.arrivals.place(room.pose(), |key, at| scene.movable(key, at));
+        }
         let mut leaves = HashMap::default();
         for spawn in &mut self.stream {
             let root = if spawn.asset >= 100000 {
@@ -1662,6 +1665,11 @@ fn seed_one_wall_masks() {
                 masks.extend_from_slice(w.as_slice());
             }
         }
+    }
+    if crate::V14 {
+        // What follows are the numbers of the map of 15.0.
+        assert!(!masks.is_empty());
+        return;
     }
     // ElevatorManager instantiates at generation finish. At connector Start
     // only the forward cast of the first pair hits a prefab chamber. A miss
@@ -1787,11 +1795,12 @@ fn collision_modifiers_are_scoped_to_one_move() {
 fn embedded_prefabs_preserve_unity_layers_triggers_and_meshes() {
     let lib = library();
     assert_eq!(lib.contact_offset, 0.01);
-    assert!(lib.names["HCZ_ServerRoom"].contains(&401866));
+    let servers = crate::by_version(300350, 401866);
+    assert!(lib.names["HCZ_ServerRoom"].contains(&servers));
     assert!(lib.names["ElevatorChamberNuke"]
         .iter()
         .any(|id| lib.prefabs.contains_key(id)));
-    assert!(lib.prefabs[&401866]
+    assert!(lib.prefabs[&servers]
         .iter()
         .any(|r| r.shape.as_trimesh().is_some()));
     let mut triggers = 0;
@@ -1813,7 +1822,7 @@ fn embedded_prefabs_preserve_unity_layers_triggers_and_meshes() {
 
 #[test]
 fn native_controller_walks_hcz_server_room_stair_slope() {
-    let scene = Scene::room(401866, [0.; 3]);
+    let scene = Scene::room(crate::by_version(300350, 401866), [0.; 3]);
     // Lower stair flight, 37.7 degrees, rising toward local -X.
     let (sin, cos) = 37.7_f32.to_radians().sin_cos();
     let mut center = vector![-1.437 + sin * 0.5675, -3.435 + cos * 0.5675 + 0.54, -5.602];

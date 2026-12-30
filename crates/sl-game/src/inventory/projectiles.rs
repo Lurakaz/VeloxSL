@@ -13,6 +13,7 @@ use crate::{
     roles::{RoleTypeId as Role, Team},
     stats::StatId,
     templates::evaluate,
+    V14,
 };
 use crate::plugins::Point;
 use rapier3d::prelude::{Ball, Vector};
@@ -389,7 +390,7 @@ impl World {
                 if !watched {
                     self.destroy_pickup(srv, net);
                 }
-                if let Some(settings) = projectile(live.kind).and_then(|p| p.flash.as_ref()).filter(|_| live.owner.team() != Team::Scps) {
+                if let Some(settings) = projectile(live.kind).and_then(|p| p.flash.as_ref()).filter(|_| V14 || live.owner.team() != Team::Scps) {
                     let own = if let Some(w) = &mut written {
                         let [blind, surface, blur, minimal] = w.numbers();
                         let numbers = Flash { blind: blind.max(0.), surface: surface.max(1e-3), blur, minimal, ..Default::default() };
@@ -716,7 +717,7 @@ impl World {
             }
             // IFlashbangImmunityRole: SCP-106 while stalking and SCP-953 while
             // its essence does not regenerate.
-            if (role == Role::Scp106 && self.motor_stalking(id))
+            if (!V14 && role == Role::Scp106 && self.motor_stalking(id))
                 || (role == Role::Scp953 && !self.essence_regen_allowed(id))
             {
                 continue;
@@ -764,7 +765,7 @@ impl World {
             let flashed = self
                 .get::<crate::state::PlayerEffectsController>(id, 2)
                 .is_some_and(|e| e.values[FLASHED] != 0);
-            if blinding > settings.minimal && !flashed {
+            if blinding > settings.minimal && (V14 || !flashed) {
                 hits += 1;
                 self.enable_effect(id, FLASHED, blinding * blind_time);
                 self.log_flash(id, "flashed", owner);
@@ -830,7 +831,7 @@ impl World {
         kind: ItemType,
         lockdown: Option<f32>,
     ) {
-        if owner.is_set && owner.role.team() == Team::Scps {
+        if !V14 && owner.is_set && owner.role.team() == Team::Scps {
             return;
         }
         let Some(room) = self.layout.room_at(position.into()) else {
@@ -879,7 +880,7 @@ impl World {
             if mode & (CAN_CLOSE | SCP_OVERRIDE) != 0 {
                 self.door_change_lock(door, LOCKDOWN_2176, true);
                 self.unlock_later(door, lockdown, LOCKDOWN_2176);
-                if !in_progress || locks & WARHEAD == 0 {
+                if !in_progress || !V14 && locks & WARHEAD == 0 {
                     self.door_set_target(door, false);
                 }
             }
@@ -1276,7 +1277,9 @@ mod tests {
             l.world.update_pickups(&mut l.server, 0.02);
         }
         let damage = health - l.world.window_health(window);
-        assert!((9. ..10.5).contains(&damage), "{damage}");
+        // The grenade has two colliders, and each of them counts. The glass of 15.0 is gone after the first.
+        let expected = crate::by_version(20., 10.);
+        assert!((expected - 1. ..expected + 0.5).contains(&damage), "{damage}");
     }
 
     #[tokio::test]
@@ -1352,7 +1355,7 @@ mod tests {
             .unwrap();
         assert_eq!(own.values[FLASHED], 0);
         assert_eq!(l.outgoing(a, "Hitmarker+HitmarkerMessage").len(), 1);
-        // SCP owners never flash anyone.
+        // SCP owners never flash anyone in 15.0.
         owner.role = Role::Scp173;
         let projectile = spawn(&mut l, ItemType::GrenadeFlash, at);
         let live = l
@@ -1374,7 +1377,7 @@ mod tests {
             .get::<crate::state::PlayerEffectsController>(b, 2)
             .unwrap()
             .values;
-        assert_eq!(fx[FLASHED], 0);
+        assert_eq!(fx[FLASHED], crate::by_version(1, 0));
     }
 
     #[tokio::test]
@@ -1423,7 +1426,7 @@ mod tests {
         let (mut l, a, _, _) = holding(ItemType::GrenadeHE).await;
         // HczTesla from sharedassets2, with the same mesh and layers used by the map.
         let origin = l.server.identity(a).unwrap().position;
-        l.world.layout.scene = crate::layout::geometry::Scene::room(429455, origin);
+        l.world.layout.scene = crate::layout::geometry::Scene::room(crate::by_version(322328, 429455), origin);
         let at = Vector::from(origin) + Vector::y() * 1.6;
         let he = spawn(&mut l, ItemType::GrenadeHE, at);
         let flash = spawn(&mut l, ItemType::GrenadeFlash, at);

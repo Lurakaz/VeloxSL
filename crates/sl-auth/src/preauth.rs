@@ -26,7 +26,11 @@ pub struct GameVersion {
     pub revision: u8,
 }
 
-pub const VERSION: GameVersion = GameVersion { major: 15, minor: 0, revision: 0 };
+pub const VERSION: GameVersion = if cfg!(feature = "v14") {
+    GameVersion { major: 14, minor: 2, revision: 9 }
+} else {
+    GameVersion { major: 15, minor: 0, revision: 0 }
+};
 
 /// `Version.CompatibilityCheck`.
 pub fn compatibility_check(s: GameVersion, c_major: u8, c_minor: u8, c_rev: u8, c_backward: bool, c_backward_rev: u8) -> bool {
@@ -901,7 +905,7 @@ mod tests {
     }
 
     fn header(w: &mut NetDataWriter, rev: u8) {
-        w.put_u8(0).put_u8(15).put_u8(0).put_u8(rev).put_bool(false);
+        w.put_u8(0).put_u8(VERSION.major).put_u8(VERSION.minor).put_u8(VERSION.revision + rev).put_bool(false);
     }
 
     #[test]

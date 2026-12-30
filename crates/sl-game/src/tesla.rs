@@ -6,7 +6,7 @@ use crate::{
     damage::{DamageHandler, Footprint, Kind},
     roles::RoleTypeId as Role,
     world::Behaviour,
-    World,
+    World, V14,
 };
 use sl_core::{Server, RELIABLE};
 use sl_mirror::{rpc::function_hash, sync, NetworkWriter, Result};
@@ -22,8 +22,8 @@ pub(crate) const COOLDOWN_TIME: f32 = 1.0;
 
 pub(crate) const DO_IDLE: &str = "System.Void TeslaGate::RpcDoIdle()";
 pub(crate) const DONE_IDLING: &str = "System.Void TeslaGate::RpcDoneIdling()";
-pub(crate) const PLAY_ANIMATION: &str = "System.Void TeslaGate::RpcPlayAnimation(TeslaGate/TriggerReason)";
-pub(crate) const INSTANT_BURST: &str = "System.Void TeslaGate::RpcInstantBurst(TeslaGate/TriggerReason)";
+pub(crate) const PLAY_ANIMATION: &str = if V14 { "System.Void TeslaGate::RpcPlayAnimation()" } else { "System.Void TeslaGate::RpcPlayAnimation(TeslaGate/TriggerReason)" };
+pub(crate) const INSTANT_BURST: &str = if V14 { "System.Void TeslaGate::RpcInstantBurst()" } else { "System.Void TeslaGate::RpcInstantBurst(TeslaGate/TriggerReason)" };
 
 /// TeslaGate.TriggerReason.
 #[allow(dead_code)]
@@ -99,8 +99,8 @@ impl World {
     fn tesla_rpc(&self, srv: &mut Server, index: usize, name: &str, reason: Option<TriggerReason>) {
         let gate = &self.teslas.gates[index];
         let payload: &[u8] = match reason {
-            Some(r) => &[r as u8],
-            None => &[],
+            Some(r) if !V14 => &[r as u8],
+            _ => &[],
         };
         srv.send_rpc(gate.net_id, gate.component as u8, function_hash(name), payload, RELIABLE, true);
     }

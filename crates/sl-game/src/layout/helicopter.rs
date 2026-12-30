@@ -213,7 +213,7 @@ impl Rope {
         let end = self.nodes[SEGMENTS];
         let look = spawnpoint - end;
         let turn = rapier3d::na::UnitQuaternion::from_axis_angle(&Vector::y_axis(), look.x.atan2(look.z));
-        let grab = turn * Vector::from(tables().helicopter.grab);
+        let grab = turn * Vector::from(tables().helicopter().grab);
         let at = self.sample(self.anchor.y - end.y - grab.y);
         Vector::new(at.x - grab.x, end.y, at.z - grab.z)
     }
@@ -294,7 +294,7 @@ impl Sequence {
     /// OnStartSequence.
     fn start(&mut self) {
         self.direction = if unity_random::stream().value() > 0.5 { 1 } else { -1 };
-        self.unoccupied = (0..tables().helicopter.points.len()).collect();
+        self.unoccupied = (0..tables().helicopter().points.len()).collect();
         self.remaining = 0.;
         self.clock = 0;
         self.active = true;
@@ -303,7 +303,7 @@ impl Sequence {
 
     /// The FixedUpdate of every HelicopterRopeDeployer while deployed.
     fn update_ropes(&mut self, now: f64, dt: f32) {
-        let p = &tables().helicopter;
+        let p = tables().helicopter();
         if self.sync_time <= 0. || !self.deployed(now) {
             self.ropes.clear();
             self.rope_time = 0.;
@@ -326,7 +326,7 @@ impl Sequence {
     }
 
     fn deployed(&self, now: f64) -> bool {
-        let p = &tables().helicopter;
+        let p = tables().helicopter();
         if self.sync_time > 0. {
             now - self.sync_time > f64::from(p.deploy)
         } else {
@@ -339,7 +339,7 @@ impl Sequence {
     }
 
     fn deploy(&mut self, srv: &mut Server, index: usize, player: i32) {
-        let p = &tables().helicopter;
+        let p = tables().helicopter();
         self.remaining = unity_random::stream().float(p.delay[0], p.delay[1]);
         self.clock = (self.clock as i32 + self.direction).rem_euclid(p.ropes.len() as i32) as usize;
         if self.unoccupied.is_empty() {
@@ -381,7 +381,7 @@ impl Sequence {
     }
 
     fn tick(&mut self, world: &mut World, srv: &mut Server, now: f64, dt: f32) {
-        let p = &tables().helicopter;
+        let p = tables().helicopter();
         if self.auto_return
             && now - self.sync_time - f64::from(p.arrival) > f64::from(p.auto_return)
         {
@@ -491,7 +491,7 @@ impl World {
             return;
         };
         (h.active, h.invalidated, h.remaining) = (false, false, 0.);
-        let points = &tables().helicopter.points;
+        let points = &tables().helicopter().points;
         let riders: Vec<_> = std::mem::take(&mut h.riders)
             .iter()
             .map(|r| (r.hub, h.world(points[unity_random::stream().index(points.len())])))
@@ -505,7 +505,7 @@ impl World {
     pub(super) fn helicopter_spawn(&mut self, srv: &mut Server, now: f64, id: u32) -> Option<(Vec3, SpawnPoint)> {
         self.reset_helicopter(srv);
         let h = self.layout.helicopter.as_mut()?;
-        let p = &tables().helicopter;
+        let p = tables().helicopter();
         let deployed = h.deployed(now);
         let mut rng = unity_random::stream();
         let position = h.world(if deployed {
@@ -567,8 +567,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     fn ropes_unfold_swing_and_come_to_rest_under_their_anchor() {
-        let p = &tables().helicopter;
+        let p = tables().helicopter();
         let helicopter = pose(p.hover, p.rotation);
         for data in &p.ropes {
             let mut rope = Rope::eject(data, &helicopter);
@@ -592,8 +593,9 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     fn the_helicopter_glides_and_levels_while_its_ropes_fall() {
-        let p = &tables().helicopter;
+        let p = tables().helicopter();
         let hover = pose(p.hover, p.rotation);
         let gap = |t: f32| (p.flight.pose(t).translation.vector - hover.translation.vector).norm();
         assert!(gap(0.) > 100., "{}", gap(0.));
@@ -617,6 +619,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn a_miniwave_restarts_the_helicopter_sequence() {
         let mut l = Lobby::new(1, Default::default()).await;
         let a = l.players[0];
@@ -640,11 +643,12 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn ropes_deploy_last_registration_first_and_restore_control() {
         let mut l = Lobby::new(2, Default::default()).await;
         l.world.generate_layout(&mut l.server, 1);
         let (a, b) = (l.players[0], l.players[1]);
-        let prefab = &tables().helicopter;
+        let prefab = tables().helicopter();
         assert_eq!((prefab.points.len(), prefab.ropes.len()), (14, 4));
         let h = l.world.layout.helicopter.as_mut().unwrap();
         let net = h.net;

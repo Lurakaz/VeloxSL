@@ -382,7 +382,11 @@ namespace VeloxSL.Bridge.Engine
             if (spawnable == null)
             {
                 spawnable = new Dictionary<uint, (File, long)>();
+#if V14
+                foreach (var name in new[] { "resources.assets", "sharedassets2.assets", "sharedassets1.assets" })
+#else
                 foreach (var name in new[] { "resources.assets", "sharedassets2.assets" })
+#endif
                 {
                     var file = Open(name);
                     if (file == null) continue;
@@ -828,6 +832,7 @@ namespace VeloxSL.Bridge.Engine
             FastResources.FastResourcesDatabase._dictionarizedTyped = new Dictionary<Type, object>();
         }
     }
+#if !V14
     [On(typeof(FastResources.NetworkedFastResourceDatabase))]
     internal static class NetworkedDatabasePatches
     {
@@ -838,4 +843,5 @@ namespace VeloxSL.Bridge.Engine
             FastResources.NetworkedFastResourceDatabase._networkIdentities = Assets.Spawnable().ConvertAll(g => g.GetComponent<Mirror.NetworkIdentity>());
         }
     }
+#endif
 }

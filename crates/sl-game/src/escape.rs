@@ -91,7 +91,7 @@ mod tests {
             } else {
                 l.world.server_add_item(&mut l.server, a, ItemType::Coin);
             }
-            l.server.identity_mut(a).unwrap().position = [-20., 290., -70.];
+            l.server.identity_mut(a).unwrap().position = crate::by_version([124., 289., 31.], [-20., 290., -70.]);
             l.world.age_motor(a, 9.9, true);
             l.world.update_escapes(&mut l.server);
             assert_eq!(l.world.current_role(a).unwrap().role, role);

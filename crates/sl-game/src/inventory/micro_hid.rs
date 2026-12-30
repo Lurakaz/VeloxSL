@@ -7,6 +7,7 @@ use crate::{
     layout::geometry::{ATTACK, DEFAULT_LAYER},
     movement::Melee,
     roles::RoleTypeId as Role,
+    V14,
 };
 use rapier3d::prelude::Vector;
 use sl_core::{ConnId, Identity, Server, RELIABLE};
@@ -54,7 +55,7 @@ const MIN_IDLE_COOLDOWN: f32 = 1.5;
 /// BacktrackerModule.BacktrackExpirationSeconds.
 const BACKTRACK_EXPIRATION: f64 = 0.5;
 /// HitregUtils._hitMarkerSize.
-const HITMARKER_SIZE: f32 = 1.5;
+const HITMARKER_SIZE: f32 = if V14 { 1. } else { 1.5 };
 /// ChargeFireModeModule constants.
 const MAX_SUSTAIN: f32 = 8.;
 const START_FIRING_ENERGY: f32 = 0.1;
@@ -89,8 +90,9 @@ struct Mode {
     thickness: f32,
     damage: f32,
 }
+const PRIMARY_REACH: (f32, f32) = if V14 { (6., 0.2) } else { (7., 0.55) };
 const MODES: [Mode; 3] = [
-    Mode { wind_up: 1. / 3., wind_down: 1., drain: [0., 0., 0.04], range: 7., thickness: 0.55, damage: 400. },
+    Mode { wind_up: 1. / 3., wind_down: 1., drain: [0., 0., 0.04], range: PRIMARY_REACH.0, thickness: PRIMARY_REACH.1, damage: 400. },
     Mode { wind_up: 1. / 7., wind_down: 1. / 7., drain: [0.01, 0.015, 0.1], range: 10., thickness: 0.65, damage: 1000. },
     Mode { wind_up: 1. / 3., wind_down: 1., drain: [0., 0., 0.05], range: 4., thickness: 0., damage: 400. },
 ];
@@ -382,6 +384,10 @@ impl World {
     }
 
     fn micro_clear_modifier(&mut self, srv: &mut Server, serial: u16) {
+        // 14.2.9 has no such modifier.
+        if V14 {
+            return;
+        }
         self.inventory.micro_hids.modifiers.retain(|m| m.0 != serial);
         let [lo, hi] = serial.to_le_bytes();
         self.micro_rpc(srv, serial, module::MOVEMENT_SPEED, &[lo, hi, 1]);
@@ -457,6 +463,9 @@ impl World {
             (module::INSPECTOR, anims),
             (module::MOVEMENT_SPEED, speed),
         ] {
+            if V14 && index == module::MOVEMENT_SPEED {
+                continue;
+            }
             srv.send_bytes(conn, autosync(0, ItemType::MicroHID, index, w.as_slice()).as_slice(), RELIABLE);
         }
     }
@@ -787,6 +796,15 @@ impl World {
             return;
         };
         self.overcharge_lights(room, EXPLOSION_BLACKOUT);
+        let h = DamageHandler::new(
+            Kind::MicroHid { mode: PRIMARY, prevent_ragdoll: true },
+            EXPLOSION_DAMAGE,
+            self.footprint(owner),
+        );
+        if V14 {
+            self.deal_damage(srv, owner, h);
+            return;
+        }
         let ground = self
             .layout
             .scene
@@ -828,11 +846,6 @@ impl World {
             }
         }
         self.spawn_explosion_effect(srv, position.into(), ItemType::GrenadeHE);
-        let h = DamageHandler::new(
-            Kind::MicroHid { mode: PRIMARY, prevent_ragdoll: true },
-            EXPLOSION_DAMAGE,
-            self.footprint(owner),
-        );
         self.deal_damage(srv, owner, h);
     }
 }
@@ -1033,6 +1046,10 @@ mod tests {
         l.world.process_autosync(&mut l.server, a, serial, kind, &[module::INSPECTOR]);
         let sent = synced(&mut l, a);
         assert!(sent.contains(&vec![lo, hi, kind, 2, module::INSPECTOR, INSPECT_REQUESTED]));
+        // 14.2.9 has no such command.
+        if V14 {
+            return;
+        }
         let text = serial.to_string();
         assert_eq!(l.world.micro_movement_command(&mut l.server, &[&text, "True", "0.5", "3"]).unwrap(), "Done!");
         assert_eq!(l.world.inventory.micro_hids.held_modifiers(serial), Some((1.3, 0.5, 3.)));

@@ -248,7 +248,7 @@ pub(crate) fn database() -> &'static (Vec<String>, HashMap<String, Line>) {
     static DB: OnceLock<(Vec<String>, HashMap<String, Line>)> = OnceLock::new();
     DB.get_or_init(|| {
         let raw: Vec<(String, f32, u8)> =
-            serde_json::from_str(include_str!("../../../data/cassie.json")).expect("cassie.json");
+            serde_json::from_str(crate::data!("cassie.json")).expect("cassie.json");
         let mut names = Vec::with_capacity(raw.len());
         let mut map = HashMap::with_capacity_and_hasher(raw.len(), Default::default());
         // The third column is CassieClipCategory (Word, Glitch, Other).

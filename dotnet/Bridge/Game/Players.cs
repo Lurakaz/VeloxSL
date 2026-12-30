@@ -127,7 +127,13 @@ namespace VeloxSL.Bridge.Game
         private static readonly Dictionary<uint, uint> watched = new Dictionary<uint, uint>();
         private static void Watch(ReferenceHub hub)
         {
-            if (hub.roleManager._curRole is PlayerRoles.Spectating.SpectatorRole role) role._syncedSpectatorId = watched.TryGetValue(hub.netId, out var target) ? target : 0;
+            if (hub.roleManager._curRole is PlayerRoles.Spectating.SpectatorRole role)
+#if V14
+                role.SyncedSpectatedNetId
+#else
+                role._syncedSpectatorId
+#endif
+                    = watched.TryGetValue(hub.netId, out var target) ? target : 0;
         }
         /// <summary>Who somebody is.</summary>
         public static void Known(ref Patina.Reader r, Queue<Action> todo)
@@ -272,7 +278,9 @@ namespace VeloxSL.Bridge.Game
                 if (old is PlayerRoles.PlayableScps.Scp079.Scp079Role computer) PlayerRoles.PlayableScps.Scp079.Scp079Role.ActiveInstances.Remove(computer);
             }
             Map.List(made);
+#if !V14
             if (old != null && hub.netId != 0) manager.PreviousRoleFootprint = new Footprinting.Footprint(hub);
+#endif
             made.Pooled = false;
             made._lastOwner = hub;
             made._spawnReason = reason;
@@ -298,16 +306,16 @@ namespace VeloxSL.Bridge.Game
         }
         /// <summary>Items plugins gave during an event. The server gives them when the event is over.</summary>
         private static readonly HashSet<ushort> expected = new HashSet<ushort>();
-        public static ItemBase Expect(ReferenceHub hub, ushort serial, InventorySystem.Items.ItemType kind)
+        public static ItemBase Expect(ReferenceHub hub, ushort serial, ItemType kind)
         {
             if (Copies.Calm || hub == null) return null;
             expected.Add(serial);
             using (Handlers.Hush()) return Add(hub, serial, kind);
         }
         /// <summary>Ammo plugins changed during an event. The server has it when the event is over.</summary>
-        private static readonly Dictionary<(InventorySystem.Inventory, InventorySystem.Items.ItemType), ushort> promised = new Dictionary<(InventorySystem.Inventory, InventorySystem.Items.ItemType), ushort>();
+        private static readonly Dictionary<(InventorySystem.Inventory, ItemType), ushort> promised = new Dictionary<(InventorySystem.Inventory, ItemType), ushort>();
         /// <summary>What the server said last about the ammo of a player.</summary>
-        private static readonly Dictionary<InventorySystem.Inventory, (InventorySystem.Items.ItemType Kind, ushort Count)[]> said = new Dictionary<InventorySystem.Inventory, (InventorySystem.Items.ItemType, ushort)[]>();
+        private static readonly Dictionary<InventorySystem.Inventory, (ItemType Kind, ushort Count)[]> said = new Dictionary<InventorySystem.Inventory, (ItemType, ushort)[]>();
         /// <summary>Plugins can write into the ammo of a player, and ask the game to send it.</summary>
         public static void Ammo()
         {
@@ -345,13 +353,13 @@ namespace VeloxSL.Bridge.Game
             for (var i = 0; same && i < last.Length; i++) same = now.TryGetValue(last[i].Kind, out var count) && count == last[i].Count;
             if (!same) Ammo(inventory);
         }
-        public static ushort GetAmmo(InventorySystem.Inventory inventory, InventorySystem.Items.ItemType kind)
+        public static ushort GetAmmo(InventorySystem.Inventory inventory, ItemType kind)
         {
             if (inventory.SendAmmoNextFrame) Ammo(inventory);
             if (promised.Count > 0 && promised.TryGetValue((inventory, kind), out var count)) return count;
             return (ushort)(Events.Of.To(inventory._hub)?.GetAmmo((Patina.ItemType)(int)kind) ?? 0);
         }
-        public static void SetAmmo(InventorySystem.Inventory inventory, InventorySystem.Items.ItemType kind, int amount)
+        public static void SetAmmo(InventorySystem.Inventory inventory, ItemType kind, int amount)
         {
             if (inventory.SendAmmoNextFrame) Ammo(inventory);
             if (!(Events.Of.To(inventory._hub) is Patina.Player player)) return;
@@ -368,7 +376,7 @@ namespace VeloxSL.Bridge.Game
             if (lately.Count == 0) return;
             foreach (var serial in new List<ushort>(lately.Keys)) if (lately[serial] == null) lately.Remove(serial);
         }
-        private static ItemBase Add(ReferenceHub hub, ushort serial, InventorySystem.Items.ItemType kind)
+        private static ItemBase Add(ReferenceHub hub, ushort serial, ItemType kind)
         {
             if (!InventorySystem.InventoryItemLoader.AvailableItems.TryGetValue(kind, out var template)) return null;
             var item = Object.Instantiate(template, hub.transform);
@@ -473,10 +481,10 @@ namespace VeloxSL.Bridge.Game
         public static void Items(ref Patina.Reader r, Queue<Action> todo)
         {
             var id = r.UInt();
-            var items = new (ushort Serial, InventorySystem.Items.ItemType Kind)[r.UInt()];
-            for (var i = 0; i < items.Length; i++) items[i] = ((ushort)r.UInt(), (InventorySystem.Items.ItemType)(sbyte)r.Byte());
-            var ammo = new (InventorySystem.Items.ItemType Kind, ushort Count)[r.UInt()];
-            for (var i = 0; i < ammo.Length; i++) ammo[i] = ((InventorySystem.Items.ItemType)(sbyte)r.Byte(), (ushort)r.UInt());
+            var items = new (ushort Serial, ItemType Kind)[r.UInt()];
+            for (var i = 0; i < items.Length; i++) items[i] = ((ushort)r.UInt(), (ItemType)(sbyte)r.Byte());
+            var ammo = new (ItemType Kind, ushort Count)[r.UInt()];
+            for (var i = 0; i < ammo.Length; i++) ammo[i] = ((ItemType)(sbyte)r.Byte(), (ushort)r.UInt());
             todo.Enqueue(() =>
             {
                 if (!Hubs.TryGetValue(id, out var hub) || hub == null) return;
@@ -489,7 +497,7 @@ namespace VeloxSL.Bridge.Game
                 foreach (var pair in promised) if (pair.Key.Item1 == hub.inventory) own[pair.Key.Item2] = pair.Value;
             });
         }
-        private static void SetItems(ReferenceHub hub, (ushort Serial, InventorySystem.Items.ItemType Kind)[] items)
+        private static void SetItems(ReferenceHub hub, (ushort Serial, ItemType Kind)[] items)
         {
             var inventory = hub.inventory;
             var own = inventory.UserInventory.Items;
@@ -605,11 +613,11 @@ namespace VeloxSL.Bridge.Game
         /// <summary>All kinds of items. They get ready for being looked at, not for being used.</summary>
         [Replace] static void ForceReload()
         {
-            var all = new Dictionary<InventorySystem.Items.ItemType, ItemBase>();
+            var all = new Dictionary<ItemType, ItemBase>();
             foreach (var found in FastResources.FastResourcesDatabase.GetAll<ItemBase>())
             {
                 var item = found;
-                if (item is IHolidayItem special && !special.IsAvailable || item.ItemTypeId == InventorySystem.Items.ItemType.None) continue;
+                if (item is IHolidayItem special && !special.IsAvailable || item.ItemTypeId == ItemType.None) continue;
                 if (item.VariantsModule != null && item.VariantsModule.TryGetVariant(out var variant)) item = variant;
                 Players.Prepare(item, true);
                 all[item.ItemTypeId] = item;

@@ -94,7 +94,7 @@ pub(crate) fn weapon(handler: &DamageHandler) -> Option<ItemType> {
 impl World {
     /// AchievementHandlerBase.ServerAchieve.
     pub(crate) fn achieve(&mut self, srv: &mut Server, id: u32, name: Name) {
-        if !self.scene_config.achievements_enabled() {
+        if !self.scene_config.achievements_enabled() || crate::V14 && matches!(name, Name::Underdog | Name::ObjectClassThaumiel) {
             return;
         }
         // The host never receives one.
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(kill(&mut l, b, Role::ChaosRifleman, Kind::Disruptor { state: 1 }), [TrilateralTermination]);
         // The last SCP: SCP-173 is still alive for the first kill.
         l.set_role(a, Role::NtfSergeant);
-        assert_eq!(kill(&mut l, b, Role::Scp049, Kind::Scp018 { ball_velocity: [0.; 3] }), [ThinkFast, ObjectClassThaumiel]);
+        assert_eq!(kill(&mut l, b, Role::Scp049, Kind::Scp018 { ball_velocity: [0.; 3] }), crate::by_version(vec![ThinkFast], vec![ThinkFast, ObjectClassThaumiel]));
         assert_eq!(kill(&mut l, c, Role::Scp173, Kind::MicroHid { mode: 0, prevent_ragdoll: false }), [
             MicrowaveMeal,
             SecureContainProtect

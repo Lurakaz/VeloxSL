@@ -152,7 +152,7 @@ pub(crate) fn prepare() {
 fn prefab(asset: u32) -> Option<&'static serde_json::Value> {
     static PREFABS: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
     let data = PREFABS
-        .get_or_init(|| serde_json::from_str(include_str!("../../../data/prefabs.json")).unwrap());
+        .get_or_init(|| serde_json::from_str(crate::data!("prefabs.json")).unwrap());
     data.as_array()?.iter().find(|p| p["assetId"] == asset)
 }
 
@@ -821,7 +821,7 @@ mod tests {
         // Only the owner's RoleSyncInfo carries the KilledByPlayer death screen.
         let sync = l.outgoing(a, "PlayerRoles.RoleSyncInfo");
         let own = sync.iter().find(|m| m[2..6] == a.to_le_bytes()).unwrap();
-        let mut screen = vec![Role::Spectator as u8, 255, 1];
+        let mut screen = crate::by_version(vec![Role::Spectator as u8, 1], vec![Role::Spectator as u8, 255, 1]);
         screen.extend(b.to_le_bytes());
         // A nickname that was never set reads "(null)".
         screen.extend(*b"\x07\0(null)");
@@ -856,7 +856,8 @@ mod tests {
         let mut l = Lobby::new(3, Default::default()).await;
         let [a, b, c] = l.players[..] else { panic!() };
         l.world.set_overwatch(&mut l.server, a, true);
-        for id in [a, b, c] {
+        // In 14.2.9 nothing but the role itself remembers it.
+        for id in [a, b, c].into_iter().skip(crate::V14 as usize) {
             l.set_role(id, Role::None);
         }
         // Placing the overwatch draws random numbers in the middle of the assignment.
@@ -868,7 +869,9 @@ mod tests {
 
     #[tokio::test]
     async fn spawn_protection_overwatch_and_persistence() {
-        let mut l = Lobby::new(2, Default::default()).await;
+        let config = sl_config::GameConfig { spawn_protect_enabled: true, spawn_protect_prevent_all: true, spawn_protect_time: 12., ..Default::default() };
+        let mut l = Lobby::new(2, config).await;
+        l.world.permissions.persistent_overwatch = true;
         let [a, b] = [l.players[0], l.players[1]];
         l.set_role(a, Role::NtfPrivate);
         let effects = |l: &Lobby| {

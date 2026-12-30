@@ -23,7 +23,9 @@ using P = Patina;
 [assembly: Deaf("Northwood.SCPSL|PlayerRoles.PlayableScps.Scp939.Scp939AmnesticCloudAbility", "set_TargetState")]
 [assembly: Deaf("Northwood.SCPSL|PlayerRoles.PlayableScps.Scp939.Scp939FocusAbility", "set_TargetState")]
 [assembly: Deaf("Northwood.SCPSL|PlayerRoles.PlayableScps.Scp939.Scp939LungeAbility", "set_State")]
+#if !V14
 [assembly: Deaf("Northwood.SCPSL|PlayerRoles.PlayableScps.Scp953.Scp953DisguiseController", "ApplyDisguise")]
+#endif
 
 namespace VeloxSL.Bridge.Acts
 {
@@ -59,7 +61,12 @@ namespace VeloxSL.Bridge.Acts
             self._lastCam = camera;
             self._camSet = true;
         }
-        [Replace] static void SetCurrentCamera(Scp079CurrentCameraSync self, Scp079Camera camera)
+#if V14
+        [Replace("set_CurrentCamera")]
+#else
+        [Replace]
+#endif
+        static void SetCurrentCamera(Scp079CurrentCameraSync self, Scp079Camera camera)
         {
             if (camera != null && Of.To(self.Owner) is P.Player player) P.Scp079.SetCamera(player, new P.Camera(camera.SyncId));
         }
@@ -72,6 +79,7 @@ namespace VeloxSL.Bridge.Acts
         [Replace] static UnityEngine.Vector3 ProcessCamPos(PlayerRoles.PlayableScps.Scp049.Zombies.ZombieConsumeAbility self, UnityEngine.Vector3 original) => original;
         [Replace] static UnityEngine.Vector3 ProcessRotation(PlayerRoles.PlayableScps.Scp049.Zombies.ZombieConsumeAbility self) => self.Owner.PlayerCameraReference.eulerAngles;
     }
+#if !V14
     /// <summary>What SCP-953 looks like, or is about to.</summary>
     [On(typeof(PlayerRoles.PlayableScps.Scp953.Scp953DisguiseController))]
     internal static class FoxPatches
@@ -89,6 +97,7 @@ namespace VeloxSL.Bridge.Acts
             return process;
         }
     }
+#endif
     /// <summary>Whom and where SCP-079 looks for.</summary>
     internal static class Filters
     {
@@ -119,12 +128,14 @@ namespace VeloxSL.Bridge.Acts
         /// <summary>The server writes this down itself.</summary>
         [Replace] static List<PlayerRoles.PlayableScps.Scp3114.Scp3114History.LoggedIdentity> get_History(PlayerRoles.PlayableScps.Scp3114.Scp3114History self) => new List<PlayerRoles.PlayableScps.Scp3114.Scp3114History.LoggedIdentity>();
     }
+#if !V14
     [On(typeof(PlayerRoles.ChaosCar.ChaosCarRole))]
     internal static class CarPatches
     {
         /// <summary>There is no car here, only whoever drives it.</summary>
         [Replace] static UnityEngine.Vector3 get_CameraPosition(PlayerRoles.ChaosCar.ChaosCarRole self) => self.TryGetOwner(out var hub) ? hub.transform.position : UnityEngine.Vector3.zero;
     }
+#endif
     /// <summary>What a client would see that watches somebody.</summary>
     [On(typeof(PlayerRoles.Spectating.SpectatorTargetTracker))]
     internal static class WatchPatches

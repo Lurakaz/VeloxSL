@@ -192,7 +192,7 @@ impl Permissions {
             staff: flag("enable_staff_access", false),
             manager: flag("enable_manager_access", true),
             ban_team: flag("enable_banteam_access", true),
-            persistent_overwatch: flag("persistent_overwatch", true),
+            persistent_overwatch: !crate::V14 && flag("persistent_overwatch", true),
             central_commands: flag("allow_central_server_commands_as_ServerConsoleCommands", false),
             override_password: cfg.get_string("override_password", "none"),
             override_role: cfg.get_string("override_password_role", "owner"),
@@ -299,7 +299,7 @@ pub(crate) struct Command {
 }
 pub(crate) fn catalog() -> &'static [Command] {
     static COMMANDS: std::sync::OnceLock<Vec<Command>> = std::sync::OnceLock::new();
-    COMMANDS.get_or_init(|| serde_json::from_str(include_str!("../../../data/ra_commands.json")).unwrap())
+    COMMANDS.get_or_init(|| serde_json::from_str(crate::data!("ra_commands.json")).unwrap())
 }
 
 /// CommandHandler.TryGetCommand by name or alias.
@@ -330,7 +330,7 @@ pub(crate) struct Handlers {
 }
 pub(crate) fn handlers() -> &'static Handlers {
     static HANDLERS: std::sync::OnceLock<Handlers> = std::sync::OnceLock::new();
-    HANDLERS.get_or_init(|| serde_json::from_str(include_str!("../../../data/commands.json")).unwrap())
+    HANDLERS.get_or_init(|| serde_json::from_str(crate::data!("commands.json")).unwrap())
 }
 /// CommandHandler.TryGetCommand.
 pub(crate) fn node<'a>(commands: &'a [Node], name: &str) -> Option<&'a Node> {

@@ -6,6 +6,7 @@ use crate::{
     layout::{self, doors, geometry},
     state::PlayerEffectsController,
     subroutines::{AbilityCooldown, Recipients, TolerantAbilityCooldown},
+    V14,
 };
 use rapier3d::{
     na::{Quaternion, UnitQuaternion},
@@ -23,6 +24,9 @@ const SLAP_DOOR_DAMAGE: f32 = 250.;
 /// Window damage of the charge and slap hit handlers. Gate prying deals none.
 const CHARGE_WINDOW_DAMAGE: f32 = 750.;
 const SLAP_WINDOW_DAMAGE: f32 = 500.;
+/// Scp096RageManager.MaxRageTime and Scp096AttackAbility.DefaultAttackCooldown.
+const MAX_RAGE_TIME: f32 = if V14 { 35. } else { 30. };
+const ATTACK_COOLDOWN: f32 = if V14 { 0.5 } else { 0.6 };
 /// Scp096PrygateAbility.MaxDisSqr.
 const PRY_MAX_DIS_SQR: f32 = 8.12;
 /// Scp096PrygateAbility.DoorKillerHeight and DoorKillerRadius.
@@ -101,7 +105,7 @@ impl Rage {
         }
     }
     fn extend(&mut self, seconds: f32) {
-        let added = seconds.min(30. - self.total);
+        let added = seconds.min(MAX_RAGE_TIME - self.total);
         self.total += added;
         self.remaining += added;
     }
@@ -238,7 +242,7 @@ impl World {
         let Some(eye) = self.camera(srv, viewer) else {
             return false;
         };
-        if self
+        if !V14 && self
             .get::<PlayerEffectsController>(viewer, 2)
             .is_some_and(|e| e.values[SPAWN_PROTECTED] != 0)
         {
@@ -646,7 +650,7 @@ impl World {
         let rage = &mut self.movement.motors.get_mut(&id).unwrap().rage;
         rage.hit_result = result;
         rage.audio = result;
-        rage.attack.trigger(now, f64::from(0.6f32));
+        rage.attack.trigger(now, f64::from(ATTACK_COOLDOWN));
         self.sync_096(srv, id, 2);
         self.sync_096(srv, id, 4);
     }
@@ -709,7 +713,7 @@ impl World {
                 }
                 hits.push(net);
             }
-            if self.doors.list[door].kind == doors::Kind::Breakable && self.doors.exact(door) == 1. {
+            if !V14 && self.doors.list[door].kind == doors::Kind::Breakable && self.doors.exact(door) == 1. {
                 continue;
             }
             let (player, hit, hand) = (Player(id), api::Door(door as u32), if charge { 2 } else { 0 });
@@ -1124,7 +1128,7 @@ mod tests {
         let at = Vector::new(3., 1., 5.);
         let posed = l.world.hitboxes(id, at).unwrap();
         let head = posed.head().unwrap() - at;
-        assert!((head.y - 2. * 0.82466).abs() < 1e-3);
+        assert!((head.y - 2. * crate::by_version(0.96466, 0.82466)).abs() < 1e-3);
         let yaw = l.world.movement.motors[&id].yaw(&l.world.layout).to_radians();
         let forward = Vector::new(yaw.sin(), 0., yaw.cos());
         assert!((head.dot(&forward) - 0.39417).abs() < 1e-3);

@@ -52,6 +52,11 @@ namespace VeloxSL.Bridge.Acts
 
         public static void Reset()
         {
+#if V14
+            // LabAPI has put this setting back after the last look, if it was a plugin that ended the round. The new round still comes with the old one.
+            var fast = On(CustomNetworkManager.EnableFastRestart);
+            if (known.TryGetValue((Round, 0), out var round) && round.Last != null && round.Last[15] != fast) Copies.Then(() => Tell(Round, 0, 15, fast));
+#endif
             // The settings of the server stay what they are when a round begins.
             known.TryGetValue((OfServer, 0), out var server);
             known.Clear();
@@ -146,7 +151,13 @@ namespace VeloxSL.Bridge.Acts
                 case IntercomDisplay display: Patina.Intercom.SetText(string.IsNullOrEmpty(display._overrideText) ? null : display._overrideText); return true;
                 case DecontaminationController decontamination:
                     if ((decontamination.syncVarDirtyBits & 1) != 0)
-                        Act.Do(Act.DecontaminationText, w => { var text = decontamination._elevatorsCustomText; w.Bool(text != null); if (text != null) w.Text(text); });
+                        Act.Do(Act.DecontaminationText, w => { var text = decontamination.
+#if V14
+                            _elevatorsLockedText;
+#else
+                            _elevatorsCustomText;
+#endif
+                            w.Bool(text != null); if (text != null) w.Text(text); });
                     return Compare(Gas);
                 case ServerConfigSynchronizer settings:
                     Compare(OfServer);
@@ -154,7 +165,7 @@ namespace VeloxSL.Bridge.Acts
                 case PlayerRoles.Ragdolls.BasicRagdoll body: if (!Knows(body)) return false; Places.Corpses.Tell(body); return true;
                 case InventorySystem.Items.Pickups.ItemPickupBase pickup: return Pickups.Written(pickup);
                 case BlastDoor door: Act.Do(Act.BlastDoor, w => { w.UInt(door.netId); w.Bool(door._isOpen); }); return true;
-                case MapGeneration.Distributors.BaseLocker locker:
+                case BaseLocker locker:
                     if (!(Map.To(locker) is Patina.Locker known)) return false;
                     Shelves.Look(locker);
                     for (var i = 0u; i < locker.Chambers.Length; i++) Compare(Chamber, known.Id << 8 | i);
@@ -211,7 +222,7 @@ namespace VeloxSL.Bridge.Acts
                 case Stop: return Map.Part<ElevatorDoor>(Map.Stops, index);
                 case Lift: return Map.Part<ElevatorChamber>(Map.Lifts, index);
                 case OfGenerator: return Map.Part<GeneratorBase>(Map.Generators, index);
-                case Chamber: return Map.Part<MapGeneration.Distributors.BaseLocker>(Map.Lockers, index >> 8) is MapGeneration.Distributors.BaseLocker locker && (index & 255) < locker.Chambers.Length ? locker.Chambers[index & 255] : null;
+                case Chamber: return Map.Part<BaseLocker>(Map.Lockers, index >> 8) is BaseLocker locker && (index & 255) < locker.Chambers.Length ? locker.Chambers[index & 255] : null;
                 case Light: return Map.Part<RoomLightController>(Map.Lamps, index);
                 case OfTesla: return Map.Part<TeslaGate>(Map.Teslas, index);
                 case OfWindow: return Map.Part<BreakableGlass>(Map.Windows, index);
@@ -243,6 +254,9 @@ namespace VeloxSL.Bridge.Acts
                     if (RoundStart._singletonSet) v[10] = RoundStart.singleton.Timer;
                     v[12] = Respawning.RespawnTokensManager.AvailableRespawnsLeft;
                     v[13] = On(PlayerRoles.RoleAssign.RoleAssigner.ScpsOverflowing); v[14] = PlayerRoles.RoleAssign.RoleAssigner.ScpOverflowMaxHsMultiplier;
+#if V14
+                    v[15] = On(CustomNetworkManager.EnableFastRestart);
+#endif
                     return true;
                 case OfDoor:
                     if (!(one.Thing is DoorVariant door)) return false;
@@ -281,7 +295,10 @@ namespace VeloxSL.Bridge.Acts
                     return true;
                 case Light:
                     if (!(one.Thing is RoomLightController light)) return false;
-                    v[0] = On(light.LightsEnabled); v[1] = light.OverrideColor.r; v[2] = light.OverrideColor.g; v[3] = light.OverrideColor.b; v[4] = light.OverrideColor.a; v[5] = On(light.PreventBlackouts);
+                    v[0] = On(light.LightsEnabled); v[1] = light.OverrideColor.r; v[2] = light.OverrideColor.g; v[3] = light.OverrideColor.b; v[4] = light.OverrideColor.a;
+#if !V14
+                    v[5] = On(light.PreventBlackouts);
+#endif
                     return true;
                 case OfTesla:
                     if (!(one.Thing is TeslaGate tesla)) return false;
@@ -371,6 +388,9 @@ namespace VeloxSL.Bridge.Acts
                     if (RoundStart._singletonSet) RoundStart.singleton.Timer = (short)v[10];
                     Respawning.RespawnTokensManager.AvailableRespawnsLeft = (int)v[12];
                     PlayerRoles.RoleAssign.RoleAssigner.ScpsOverflowing = v[13] != 0; PlayerRoles.RoleAssign.RoleAssigner.ScpOverflowMaxHsMultiplier = (float)v[14];
+#if V14
+                    CustomNetworkManager.EnableFastRestart = v[15] != 0;
+#endif
                     return true;
                 case OfDoor:
                     if (!(one.Thing is DoorVariant door)) return false;
@@ -396,7 +416,12 @@ namespace VeloxSL.Bridge.Acts
                 case Lift:
                     if (!(one.Thing is ElevatorChamber lift)) return false;
                     lift._dynamicAdminLock = v[0] != 0;
-                    lift.CurSequence = (ElevatorChamber.ElevatorSequence)(int)v[1]; lift.DestinationLevel = (int)v[2]; lift.PreviousLevel = (int)v[3];
+                    lift.CurSequence = (ElevatorChamber.ElevatorSequence)(int)v[1];
+#if V14
+                    lift._syncDestinationLevel = (byte)v[2];
+#else
+                    lift.DestinationLevel = (int)v[2]; lift.PreviousLevel = (int)v[3];
+#endif
                     return true;
                 case OfGenerator:
                     if (!(one.Thing is GeneratorBase generator)) return false;
@@ -412,7 +437,10 @@ namespace VeloxSL.Bridge.Acts
                     return true;
                 case Light:
                     if (!(one.Thing is RoomLightController light)) return false;
-                    light.LightsEnabled = v[0] != 0; light.OverrideColor = new UnityEngine.Color((float)v[1], (float)v[2], (float)v[3], (float)v[4]); light.PreventBlackouts = v[5] != 0;
+                    light.LightsEnabled = v[0] != 0; light.OverrideColor = new UnityEngine.Color((float)v[1], (float)v[2], (float)v[3], (float)v[4]);
+#if !V14
+                    light.PreventBlackouts = v[5] != 0;
+#endif
                     return true;
                 case OfTesla:
                     if (!(one.Thing is TeslaGate tesla)) return false;
@@ -420,7 +448,12 @@ namespace VeloxSL.Bridge.Acts
                     return true;
                 case OfWindow:
                     if (!(one.Thing is BreakableGlass window)) return false;
-                    window.Health = (float)v[0]; window._isBroken = window.Health <= 0;
+                    window.Health = (float)v[0];
+#if V14
+                    window.IsBroken = window.Health <= 0;
+#else
+                    window._isBroken = window.Health <= 0;
+#endif
                     return true;
                 case Wave:
                     if (one.Index >= WaveManager.Waves.Count || !(WaveManager.Waves[(int)one.Index] is TimeBasedWave wave)) return false;

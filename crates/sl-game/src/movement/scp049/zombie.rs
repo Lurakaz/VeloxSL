@@ -1,5 +1,6 @@
 //! ZombieAttackAbility sends a trigger and a separately backtracked hit.
 use super::{DamageHandler, Kind, Recipients, Role, World};
+use crate::movement::combat::{ATTACK_RPCS, MISSED};
 use sl_core::Server;
 use sl_mirror::NetworkReader;
 
@@ -41,7 +42,7 @@ impl World {
         if let Some((_, target)) = best {
             let h = DamageHandler::new(Kind::Scp049(2), 40., self.footprint(id));
             result |= if !self.deal_damage(srv, target, h) {
-                8
+                MISSED
             } else if self.is_dead(target) {
                 6
             } else {
@@ -51,7 +52,9 @@ impl World {
         let b = &mut self.movement.motors.get_mut(&id).unwrap().bloodlust;
         b.attack_result = Some(result);
         b.attack.trigger(now, f64::from(1.3f32));
-        self.server_send_rpc(srv, id, ATTACK, Recipients::Ready, |w| w.write_u8(result));
+        for _ in 0..ATTACK_RPCS {
+            self.server_send_rpc(srv, id, ATTACK, Recipients::Ready, |w| w.write_u8(result));
+        }
     }
 }
 
@@ -91,9 +94,9 @@ mod tests {
         cmd(&mut l, payload.clone());
         cmd(&mut l, payload);
         let messages = l.outgoing(z, MESSAGE);
-        assert_eq!(messages.len(), 2);
+        assert_eq!(messages.len(), 1 + ATTACK_RPCS);
         assert_eq!(&messages[0][5..], &[0]);
-        assert_eq!(&messages[1][5..], &[1, 2]);
+        assert!(messages[1..].iter().all(|m| m[5..] == [1, 2]));
         assert_eq!(l.world.stats(a).unwrap().cur(StatId::Health), 60.);
         assert_eq!(l.world.stats(b).unwrap().cur(StatId::Health), 100.);
     }

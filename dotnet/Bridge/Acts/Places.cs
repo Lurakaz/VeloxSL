@@ -22,14 +22,12 @@ using Scp914;
 using VeloxSL.Bridge.Events;
 using VeloxSL.Bridge.Game;
 using UnityEngine;
-using Generator = MapGeneration.Distributors.GeneratorBase;
 using Map = VeloxSL.Bridge.Game.Map;
 using P = Patina;
 using Quaternion = UnityEngine.Quaternion;
 using Vector3 = UnityEngine.Vector3;
 using RoleTypeId = PlayerRoles.RoleTypeId;
 using Faction = PlayerRoles.Faction;
-using ItemType = InventorySystem.Items.ItemType;
 
 namespace VeloxSL.Bridge.Acts
 {
@@ -94,7 +92,7 @@ namespace VeloxSL.Bridge.Acts
             {
                 if (level >= 0 && Map.To(self) is P.Elevator lift) Act.Do(Act.SendLift, w => { w.UInt(lift.Id); w.UInt((uint)level); w.Bool(allowQueueing); });
             }
-            [Replace] static void ServerSetDestinationInstantly(ElevatorChamber self, int level) { if (level >= 0) Map.To(self)?.Send(level); }
+            [Replace, Newer] static void ServerSetDestinationInstantly(ElevatorChamber self, int level) { if (level >= 0) Map.To(self)?.Send(level); }
             [Replace] static void ServerLockAllDoors(ElevatorChamber self, DoorLockReason lockReason, bool state)
             {
                 if (!(Map.To(self) is P.Elevator lift)) return;
@@ -120,10 +118,10 @@ namespace VeloxSL.Bridge.Acts
             [Replace] static void ServerInteract(ElevatorDoor self, ReferenceHub ply, byte colliderId) { if (self.Chamber != null) self.Chamber.ServerInteract(ply, colliderId); }
         }
 
-        [On(typeof(Generator))]
+        [On(typeof(GeneratorBase))]
         internal static class GeneratorPatches
         {
-            [Before] static bool ServerInteract(Generator self, ReferenceHub ply, byte colliderId) => Use(self, ply, colliderId);
+            [Before] static bool ServerInteract(GeneratorBase self, ReferenceHub ply, byte colliderId) => Use(self, ply, colliderId);
         }
         [On(typeof(MapGeneration.Distributors.Locker))]
         internal static class LockerPatches
@@ -131,27 +129,33 @@ namespace VeloxSL.Bridge.Acts
             [Before] static bool ServerInteract(MapGeneration.Distributors.Locker self, ReferenceHub ply, byte colliderId) => Use(self, ply, colliderId);
             [Replace] static void FillChamber(MapGeneration.Distributors.Locker self, MapGeneration.Distributors.LockerChamber ch) => Fill(self, ch, null);
         }
+#if !V14
         [On(typeof(MapGeneration.Distributors.PersonnelLocker))]
         internal static class PersonnelPatches
         {
             [Before] static bool ServerInteract(MapGeneration.Distributors.PersonnelLocker self, ReferenceHub ply, byte colliderId) => Use(self, ply, colliderId);
             [Replace] static void FillChamber(MapGeneration.Distributors.PersonnelLocker self, MapGeneration.Distributors.LockerChamber chamber) => Fill(self, chamber, null);
         }
+#endif
         [On(typeof(MapGeneration.Distributors.LockerChamber))]
         internal static class ChamberPatches
         {
-            private static P.Locker Known(MapGeneration.Distributors.LockerChamber self, out MapGeneration.Distributors.BaseLocker locker) =>
-                (locker = self.GetComponentInParent<MapGeneration.Distributors.BaseLocker>()) != null ? Map.To(locker) : null;
+            private static P.Locker Known(MapGeneration.Distributors.LockerChamber self, out BaseLocker locker) =>
+                (locker = self.GetComponentInParent<BaseLocker>()) != null ? Map.To(locker) : null;
             [Replace] static bool get_CanInteract(MapGeneration.Distributors.LockerChamber self) =>
                 !(Known(self, out var locker) is P.Locker known) || known.CanInteract(Array.IndexOf(locker.Chambers, self));
             // What waits for the door to open, the server gives out.
             [Before] static bool OnFirstTimeOpen(MapGeneration.Distributors.LockerChamber self) => Known(self, out _) is null;
-            [Replace] static void SpawnItem(MapGeneration.Distributors.LockerChamber self, ItemType id, int amount, ushort ammoAmount)
+            [Replace] static void SpawnItem(MapGeneration.Distributors.LockerChamber self, ItemType id, int amount
+#if !V14
+                , ushort ammoAmount
+#endif
+                )
             {
-                for (var i = 0; i < amount && i < 32; i++) Fill(self.GetComponentInParent<MapGeneration.Distributors.BaseLocker>(), self, id);
+                for (var i = 0; i < amount && i < 32; i++) Fill(self.GetComponentInParent<BaseLocker>(), self, id);
             }
         }
-        private static void Fill(MapGeneration.Distributors.BaseLocker locker, MapGeneration.Distributors.LockerChamber chamber, ItemType? kind)
+        private static void Fill(BaseLocker locker, MapGeneration.Distributors.LockerChamber chamber, ItemType? kind)
         {
             var number = locker != null ? Array.IndexOf(locker.Chambers, chamber) : -1;
             if (number < 0 || !(Map.To(locker) is P.Locker known)) return;
@@ -233,8 +237,16 @@ namespace VeloxSL.Bridge.Acts
         [On(typeof(RoundRestart))]
         internal static class RestartPatches
         {
+#if V14
+            [Replace] static void InitiateRoundRestart()
+#else
             [Replace] static void ServerRestartRound(bool noShutdownMessage)
+#endif
             {
+#if V14
+                // Whether the players stay connected this time.
+                Shared.Compare(Shared.Round);
+#endif
                 switch (ServerStatic.StopNextRound)
                 {
                     case ServerStatic.NextRoundAction.Restart: P.Server.Restart(true); break;
@@ -263,6 +275,10 @@ namespace VeloxSL.Bridge.Acts
         internal static class GasPatches
         {
             [Replace] static void set_DecontaminationOverride(DecontaminationController self, DecontaminationStatus value) => Shared.Tell(Shared.Gas, 0, 0, (double)value);
+#if V14
+            [Replace] static float get_TimeOffset(DecontaminationController self) => (float)Shared.Ask(Shared.Gas, 0, 1);
+            [Replace] static void set_TimeOffset(DecontaminationController self, float value) => Shared.Tell(Shared.Gas, 0, 1, value);
+#endif
         }
         [On(typeof(InventorySystem.Items.Firearms.Attachments.WorkstationController))]
         internal static class StationPatches

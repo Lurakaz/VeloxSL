@@ -118,7 +118,9 @@ impl Sinkhole {
     fn write(&self, w: &mut NetworkWriter) {
         w.write_bool(self.submerged);
         w.write_f32(self.transition_time);
-        w.write_u8(self.last_ability.unwrap_or(u8::MAX));
+        if !crate::V14 {
+            w.write_u8(self.last_ability.unwrap_or(u8::MAX));
+        }
         self.cooldown.write(w);
     }
     fn write_damage(&self, w: &mut NetworkWriter) {
@@ -272,7 +274,7 @@ impl World {
         // DoorVariant.IsHunterAtlasPrevented: in this build only the three
         // Hcz079 armory doors list the Scp079Recontainer, which prevents the
         // teleport until the containment is unlocked.
-        !(d.name() == Some("079_ARMORY") && !self.layout.recontainer.containment_unlocked)
+        crate::V14 || !(d.name() == Some("079_ARMORY") && !self.layout.recontainer.containment_unlocked)
     }
 
     /// Scp106HuntersAtlasAbility.ClosestDoorPosition.
@@ -620,9 +622,10 @@ mod tests {
         l.world.stats_mut(id).set(StatId::Vigor, 0.35, 0.);
         command(&mut l, id);
         l.world.tick_106(&mut l.server, id, 0.02);
-        let mut sink = vec![header[0], header[1], 1, player, 3, 22, 1];
+        let size = crate::by_version(21, 22);
+        let mut sink = vec![header[0], header[1], 1, player, 3, size, 1];
         sink.extend(3.1f32.to_le_bytes());
-        sink.extend([0; 17]); // ability ordinal, next use, initial time
+        sink.extend(vec![0; size as usize - 5]); // ability ordinal (only in 15.0), next use, initial time
         assert_eq!(
             l.outgoing(human, MESSAGE),
             [vec![header[0], header[1], 3, player, 3, 1, 0], sink]
@@ -652,9 +655,9 @@ mod tests {
         for v in l.server.identity(id).unwrap().position {
             emerged.extend(v.to_le_bytes());
         }
-        let mut cooldown = vec![header[0], header[1], 1, player, 3, 22, 0];
+        let mut cooldown = vec![header[0], header[1], 1, player, 3, size, 0];
         cooldown.extend(1f32.to_le_bytes());
-        cooldown.push(0);
+        cooldown.extend(vec![0; size as usize - 21]);
         cooldown.extend(5f64.to_le_bytes());
         cooldown.extend(0f64.to_le_bytes());
         assert_eq!(l.outgoing(human, MESSAGE), [emerged, cooldown]);

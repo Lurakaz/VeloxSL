@@ -8,6 +8,7 @@ use crate::{
     layout::geometry::HITREG,
     plugins::Point,
     roles::Team,
+    V14,
 };
 use rapier3d::{
     na::{Quaternion, UnitQuaternion},
@@ -42,6 +43,8 @@ const BEAM_THICKNESS: f32 = 0.3;
 const BEAM_DIVISION: f32 = 1.45;
 /// DisruptorHitregModule.ExplosionOffset.
 const EXPLOSION_OFFSET: f32 = 0.15;
+/// MovementInaccuracyModule.JumpingPenalty.
+const JUMPING_PENALTY: f32 = if V14 { 3. } else { 7. };
 
 /// Collider kinds behind a RaycastHit of HitregMask.
 #[derive(Clone, Copy, PartialEq)]
@@ -294,7 +297,7 @@ impl World {
         let rotation = self.layout.anchor_rotation(shot.owner.waypoint) * shot.rotation;
         let forward = rotation * Vector::z();
         let running = if !m.grounded {
-            bullet.running + 7.
+            bullet.running + JUMPING_PENALTY
         } else {
             let speed = m.velocity[0].hypot(m.velocity[2]);
             let sneak = m.speeds[1] * 1.1;
@@ -397,6 +400,15 @@ impl World {
         self.apply_damage_scan(srv, aim, bullet, &mut scan, bullet.damage / max as f32, max);
         if let Some(id) = aim.id {
             self.overwatch_shot(srv, id, aim, &shown);
+        }
+        if V14 {
+            // The part of the damage the other pellets could have dealt.
+            let missed = scan.obstacles.len() as f32 / max as f32;
+            let size = scan.marker / (bullet.damage * (1. - missed)) * (1. - missed.powi(3));
+            if let (Some(id), true) = (aim.id, missed < 1. && size > 0.) {
+                self.sized_hitmarker(srv, id, size, true);
+            }
+            return;
         }
         let misses = scan.obstacles.len() + (undamaged - scan.damaged) + scan.hidden;
         if misses >= buckshot.pattern.pellets.len() {
@@ -574,7 +586,7 @@ impl World {
                     }
                     let allowed = self.hitmarker_allowed(srv, &h, target);
                     if alive {
-                        self.impact(srv, aim, bullet, &hit, origin, damage > 0. && allowed);
+                        self.impact(srv, aim, bullet, &hit, origin, damage > 0. && (V14 || allowed));
                     }
                     self.register_damage(scan, target, damage, allowed);
                 }
@@ -832,7 +844,7 @@ impl World {
                     }
                     let allowed = self.hitmarker_allowed(srv, &h, target);
                     self.register_damage(&mut scan, target, damage, allowed);
-                    self.impact(srv, aim, bullet, &hit, origin, allowed);
+                    self.impact(srv, aim, bullet, &hit, origin, V14 && damage > 0. || allowed);
                 }
                 Struck::Window(window) => {
                     if self.damage_window(srv, window, damage, Some(&aim.attacker)) {

@@ -14,9 +14,13 @@ csc=$(ls "$(dirname "$(readlink -f "$(command -v dotnet)")")"/sdk/*/Roslyn/binco
 find_file() { for d in "$managed" "${more[@]}"; do [ -f "$d/$1" ] && { echo "$d/$1"; return; }; done; echo "There is no $1." >&2; exit 1; }
 more=("$@")
 compile() { dotnet "$csc" -nologo -noconfig -nostdlib+ -deterministic+ -pathmap:"$PWD=/veloxsl" -optimize+ -unsafe+ -langversion:latest -debug- "$@"; }
+# The files of 14.2.9 call the game by another name, and lack much of what 15.0 has. They get a bridge of their own.
+define=()
+bridge=$out
+[ -f "$managed/Northwood.SCPSL.dll" ] || { define=(-define:V14); bridge=$out/14.2.9; }
 base=(-r:"$(find_file mscorlib.dll)" -r:"$(find_file System.dll)" -r:"$(find_file System.Core.dll)")
 
-mkdir -p "$out"
+mkdir -p "$bridge"
 find ../vendor/cecil -name "*.cs" | sort > "$work/cecil.rsp"
 compile "${base[@]}" -define:"NET_4_0;NET40" -nowarn:3021,618,3001,3002,3003,1591 -target:exe -out:"$out/VeloxSL.Weaver.exe" @"$work/cecil.rsp" Weaver/*.cs
 # The bridge uses members the game keeps to itself.
@@ -24,6 +28,6 @@ mono "$out/VeloxSL.Weaver.exe" --open "$managed" "$work/open" "${more[@]}"
 refs=()
 for f in "$work"/open/*.dll; do refs+=(-r:"$f"); done
 find Bridge -name "*.cs" | sort > "$work/bridge.rsp"
-compile "${base[@]}" -r:"$(find_file netstandard.dll)" "${refs[@]}" -nowarn:8632,649,169,1591,1701,1702,612,618 -target:library -out:"$out/VeloxSL.Bridge.dll" @"$work/bridge.rsp"
-mono "$out/VeloxSL.Weaver.exe" --public "$out/VeloxSL.Bridge.dll" "$managed" "${more[@]}"
-ls -l "$out"
+compile "${base[@]}" -r:"$(find_file netstandard.dll)" "${refs[@]}" "${define[@]}" -nowarn:8632,649,169,1591,1701,1702,612,618 -target:library -out:"$bridge/VeloxSL.Bridge.dll" @"$work/bridge.rsp"
+mono "$out/VeloxSL.Weaver.exe" --public "$bridge/VeloxSL.Bridge.dll" "$managed" "${more[@]}"
+ls -l "$out" "$bridge"

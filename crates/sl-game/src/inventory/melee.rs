@@ -4,6 +4,7 @@ use crate::{
     damage::DamageHandler,
     layout::geometry::{ATTACK, VISION},
     movement::Melee,
+    V14,
 };
 use rapier3d::prelude::Vector;
 use sl_core::Server;
@@ -23,7 +24,8 @@ pub(super) struct Strike {
 }
 impl Strike {
     pub const fn new(damage: f32, other: [f32; 3]) -> Self {
-        Self { radius: 1.1, offset: 0.8, dot: 0.05, damage, other }
+        let (radius, offset) = if V14 { (1.5, 1.5) } else { (1.1, 0.8) };
+        Self { radius, offset, dot: 0.05, damage, other }
     }
 }
 
@@ -129,10 +131,13 @@ impl World {
                 swing.play_audio = Some(false);
                 continue;
             }
-            let allowed = self.hitmarker_allowed(srv, &h, target);
-            swing.play_audio = Some(allowed);
-            if allowed {
-                self.sized_hitmarker(srv, id, 1., true);
+            // 14.2.9 shows one hitmarker at the end, whoever was hit.
+            if !V14 {
+                let allowed = self.hitmarker_allowed(srv, &h, target);
+                swing.play_audio = Some(allowed);
+                if allowed {
+                    self.sized_hitmarker(srv, id, 1., true);
+                }
             }
             swing.damaged.push(target);
         }
@@ -145,7 +150,9 @@ impl World {
             }
             swing.play_audio = Some(true);
             swing.windows += 1;
-            self.sized_hitmarker(srv, id, 1., true);
+            if !V14 {
+                self.sized_hitmarker(srv, id, 1., true);
+            }
         }
         if !swing.damaged.is_empty() || swing.windows > 0 {
             swing.result = HitResult::HitPlayer;
@@ -153,6 +160,13 @@ impl World {
             let end: Vector<f32> = camera + rotation * Vector::z() * strike.radius;
             if self.layout.scene.obstructed(camera.into(), end.into(), ATTACK) {
                 swing.result = HitResult::HitWall;
+            }
+        }
+        if V14 {
+            let hit = swing.result == HitResult::HitPlayer;
+            swing.play_audio = Some(hit);
+            if hit {
+                self.sized_hitmarker(srv, id, 1., true);
             }
         }
         swing

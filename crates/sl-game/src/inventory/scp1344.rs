@@ -57,6 +57,8 @@ struct Item {
     use_time: f32,
     cancelation_time: f32,
     saved_intensity: u8,
+    /// Scp1344Item._nextInspectTime, which only 14.2.9 has.
+    inspect_after: f64,
 }
 
 /// Scp1344HumanXrayProvider.OrbInstance without its visuals.
@@ -174,7 +176,7 @@ impl World {
 
     /// ItemBase.OnAdded.
     pub(super) fn scp1344_added(&mut self, id: u32, serial: u16) {
-        let item = Item { owner: id, status: IDLE, use_time: 0., cancelation_time: 0., saved_intensity: 0 };
+        let item = Item { owner: id, status: IDLE, use_time: 0., cancelation_time: 0., saved_intensity: 0, inspect_after: 0. };
         self.inventory.scp1344.items.insert(serial, item);
     }
 
@@ -425,8 +427,13 @@ impl World {
                 // TryInspect: AllowInspect of the held instance.
                 let held = self.held_serial(id);
                 let holding = self.inventory(id).and_then(|i| i.items.get(held)).is_some_and(|i| i.kind == ItemType::SCP1344);
-                if holding && self.scp1344_status(held) == Some(IDLE) {
+                let now = srv.local_time();
+                let rested = self.scp1344(held).is_some_and(|i| i.inspect_after <= now);
+                if holding && self.scp1344_status(held) == Some(IDLE) && rested {
                     self.send_scp1344(srv, held, INSPECTING);
+                    if let Some(item) = self.inventory.scp1344.items.get_mut(&held).filter(|_| crate::V14) {
+                        item.inspect_after = now + 4.;
+                    }
                 }
             }
             _ => {}
@@ -693,6 +700,9 @@ mod tests {
         l.world.receive_scp1344_status(&mut l.server, a, serial, INSPECTING);
         assert_eq!(statuses(&mut l, a), [INSPECTING]);
         assert_eq!(l.world.scp1344_status(serial), Some(IDLE));
+        // In 14.2.9 not again for four seconds.
+        l.world.receive_scp1344_status(&mut l.server, a, serial, INSPECTING);
+        assert_eq!(statuses(&mut l, a), crate::by_version(&[][..], &[INSPECTING]));
         l.world.receive_usable_status(&mut l.server, a, super::super::usables::START, serial);
         advance(&mut l, 0.1);
         l.drain();

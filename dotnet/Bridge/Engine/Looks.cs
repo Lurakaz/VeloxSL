@@ -128,6 +128,7 @@ namespace VeloxSL.Bridge.Engine
         }
     }
 
+#if !V14
     [On(typeof(Effects.Outlines.OutlineEffectExtensions))]
     internal static class OutlinePatches
     {
@@ -142,4 +143,5 @@ namespace VeloxSL.Bridge.Engine
             return false;
         }
     }
+#endif
 }

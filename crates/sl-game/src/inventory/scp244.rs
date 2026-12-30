@@ -677,7 +677,7 @@ impl World {
         // CanBeAffected and UpdateExposure.
         let immune = self.effect(id, VITALITY) != 0 || self.spawn_protected(id);
         let mut exposure = 0.;
-        if !immune && !self.motor_stalking(id) {
+        if !immune && (crate::V14 || !self.motor_stalking(id)) {
             if let Some((camera, _)) = self.camera_pose(srv, id) {
                 exposure = self.scp244_fog_at(camera.into());
             }

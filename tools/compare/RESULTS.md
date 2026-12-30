@@ -75,3 +75,23 @@ Others share the machine, so the processor time of both servers varies by up to 
 |---|---|--:|--:|--:|
 | 0 | rust-sl | 0.18 (0.16 to 0.19) | 192 (191 to 192) | 6 |
 | 0 | veloxsl | 0.18 (0.16 to 0.22) | 221 (219 to 224) | 6 |
+
+## The server for 14.2.9
+
+On 30 December 2026, the programs for Linux with both versions, each with the clients and the map of its own version. They took turns, with nothing else
+running on the machine. rust-sl has no server for 14.2.9.
+
+### Players over the network
+
+| Players | Server | CPU, % of a core | Frame p99, ms | Longest frame, ms | Position p50, ms old | p99 | Datagrams/s each | kB/s each | Memory, MB | Runs |
+|--:|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+| 1 | veloxsl for 14.2.9 | 1.4 (1.2 to 1.6) | 16.8 (16.8 to 16.8) | 17.0 (17.0 to 17.1) | 0.0 (0.0 to 0.0) | 0.0 (0.0 to 0.0) | 62 (62 to 62) | 4.8 (4.8 to 4.8) | 190 (189 to 190) | 2 |
+| 1 | veloxsl for 15.0 | 2.8 (2.5 to 3.0) | 17.1 (17.1 to 17.1) | 17.3 (17.3 to 17.4) | 0.0 (0.0 to 0.0) | 0.0 (0.0 to 0.0) | 62 (62 to 62) | 4.8 (4.8 to 4.8) | 223 (223 to 223) | 2 |
+| 20 | veloxsl for 14.2.9 | 4.0 (3.9 to 4.4) | 17.3 (17.1 to 18.5) | 17.8 (17.6 to 19.7) | 10.7 (10.6 to 11.2) | 13.9 (13.6 to 14.0) | 62 (62 to 62) | 6.8 (6.8 to 6.8) | 193 (192 to 193) | 3 |
+| 20 | veloxsl for 15.0 | 5.0 (4.7 to 5.2) | 17.2 (17.1 to 17.2) | 18.5 (18.5 to 18.7) | 11.0 (10.3 to 11.1) | 14.3 (13.9 to 14.5) | 62 (62 to 62) | 7.1 (7.1 to 7.1) | 228 (228 to 228) | 3 |
+| 50 | veloxsl for 14.2.9 | 7.1 (6.5 to 7.9) | 17.5 (17.2 to 17.6) | 17.9 (17.9 to 19.4) | 8.1 (7.7 to 8.1) | 14.5 (14.1 to 16.5) | 62 (62 to 62) | 10.4 (10.4 to 10.4) | 200 (199 to 200) | 3 |
+| 50 | veloxsl for 15.0 | 8.5 (8.2 to 9.5) | 17.6 (17.3 to 17.7) | 18.4 (18.0 to 21.8) | 7.8 (7.6 to 8.3) | 16.5 (14.5 to 17.1) | 62 (62 to 62) | 10.7 (10.7 to 10.7) | 237 (236 to 238) | 3 |
+| 100 | veloxsl for 14.2.9 | 14.1 (12.2 to 14.2) | 18.4 (17.6 to 18.6) | 20.3 (18.5 to 20.3) | 10.2 (9.9 to 12.5) | 18.6 (17.6 to 18.7) | 62 (62 to 62) | 15.9 (15.8 to 16.0) | 209 (209 to 210) | 3 |
+| 100 | veloxsl for 15.0 | 12.7 (12.5 to 13.6) | 17.8 (17.6 to 17.9) | 19.1 (18.2 to 19.3) | 10.9 (10.2 to 11.8) | 18.0 (17.7 to 18.2) | 62 (62 to 62) | 17.0 (16.8 to 17.0) | 248 (247 to 249) | 3 |
+| 200 | veloxsl for 14.2.9 | 24.0 (23.4 to 25.2) | 18.8 (18.5 to 19.2) | 19.7 (19.7 to 22.4) | 11.6 (11.6 to 12.3) | 20.1 (19.9 to 20.3) | 62 (62 to 62) | 27.6 (27.6 to 27.6) | 236 (234 to 236) | 3 |
+| 200 | veloxsl for 15.0 | 24.4 (24.2 to 27.8) | 18.7 (18.7 to 18.8) | 20.2 (20.0 to 23.7) | 11.5 (11.2 to 11.7) | 20.1 (20.0 to 20.8) | 62 (62 to 62) | 29.8 (29.7 to 29.9) | 277 (276 to 278) | 3 |

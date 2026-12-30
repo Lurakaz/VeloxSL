@@ -1,6 +1,6 @@
 //! Locker, LockerChamber and the MicroHID pedestal placed inside room prefabs.
 use crate::sleepers::{Sleeper, Sleepers};
-use crate::HashMap;
+use crate::{HashMap, V14};
 use super::{pickups::Info, template, ItemType, World};
 use crate::layout::{
     doors::{permissions::Requester, Policy},
@@ -70,6 +70,7 @@ fn components(p: &Pose) -> WorldPose {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Locker,
+    Pedestal,
     MicroHid,
     Experimental,
     Personnel,
@@ -245,7 +246,7 @@ impl Lockers {
             Kind::MicroHid => LockerKind::MicroHid,
             Kind::Experimental => LockerKind::ExperimentalWeapon,
             Kind::Personnel => LockerKind::Personnel,
-            Kind::Locker if l.data.drawer.is_some() => LockerKind::Pedestal,
+            Kind::Pedestal => LockerKind::Pedestal,
             // Every prefab has its own number of chambers.
             Kind::Locker => match l.chambers.len() {
                 1 => LockerKind::Scp127,
@@ -268,7 +269,7 @@ impl Lockers {
     /// The colliders of the locker instantiated at `position`.
     pub(crate) fn solids(&mut self, position: [f32; 3], handles: Vec<ColliderHandle>, scene: &Scene) {
         let Some(l) = self.list.iter().rposition(|l| l.position == position) else { return };
-        if self.list[l].data.drawer.is_some() {
+        if self.list[l].kind == Kind::Pedestal {
             // The keypad of a pedestal is its only collider on the Default layer.
             let keypads = handles.iter().filter(|&&h| scene.flagged(h, INTERACTABLE) && scene.layer(h) == 0);
             self.buttons.extend(keypads.map(|&h| (h, (l, 0, true))));
@@ -292,7 +293,8 @@ impl Lockers {
             return;
         }
         let kind = match kind {
-            "Locker" | "PedestalScpLocker" => Kind::Locker,
+            "Locker" => Kind::Locker,
+            "PedestalScpLocker" => Kind::Pedestal,
             "MicroHIDPedestal" => Kind::MicroHid,
             "ExperimentalWeaponLocker" => Kind::Experimental,
             "PersonnelLocker" => Kind::Personnel,
@@ -360,7 +362,7 @@ impl World {
         let start = std::mem::replace(&mut self.inventory.lockers.filled, end);
         for l in start..end {
             match self.inventory.lockers.list[l].kind {
-                Kind::Locker | Kind::Experimental => self.fill_locker(srv, l),
+                Kind::Locker | Kind::Pedestal | Kind::Experimental => self.fill_locker(srv, l),
                 Kind::Personnel => self.fill_personnel(srv, l),
                 Kind::MicroHid => {
                     self.chamber_spawn_item(srv, l, 0, ItemType::MicroHID, 1, 0);
@@ -493,9 +495,12 @@ impl World {
     fn fill_chamber(&mut self, srv: &mut Server, l: usize, c: usize) {
         let locker = &self.inventory.lockers.list[l];
         let accept = &locker.chambers[c].data.accept;
+        // Locker.Start of 14.2.9 replaces the flashlights at Halloween.
+        let lanterns = V14 && matches!(self.holiday, crate::layout::Holiday::Halloween);
+        let target = |item: i32| if lanterns && item == ItemType::Flashlight as i32 { ItemType::Lantern as i32 } else { item };
         let mut list = Vec::new();
         for (i, loot) in locker.data.loot.iter().enumerate() {
-            if locker.uses[i] > 0 && (accept.is_empty() || accept.contains(&loot.0)) {
+            if locker.uses[i] > 0 && (accept.is_empty() || accept.contains(&target(loot.0))) {
                 for _ in 0..=loot.3 {
                     list.push(i);
                 }
@@ -506,6 +511,7 @@ impl World {
         }
         let i = list[crate::unity_random::stream().index(list.len())];
         let (item, _, max, _, min) = locker.data.loot[i];
+        let item = target(item);
         let amount = crate::unity_random::stream().int(min, max + 1);
         if let Some(kind) = ItemType::from_i32(item) {
             self.chamber_spawn_item(srv, l, c, kind, amount, 0);
@@ -701,10 +707,13 @@ impl World {
         }
     }
 
-    /// RaycastDistanceVerification.ServerCanInteract on a collider of the locker.
+    /// RaycastDistanceVerification.ServerCanInteract on a collider of the locker. In 14.2.9 only the distance counts.
     fn locker_reachable(&self, srv: &Server, player: u32, l: usize, point: [f32; 3]) -> bool {
         if self.used_by_plugin() {
             return true;
+        }
+        if V14 {
+            return self.can_interact_at(srv, player, point);
         }
         let locker = &self.inventory.lockers.list[l];
         // A locker that is part of its room has no colliders of its own: the
@@ -1060,6 +1069,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn personnel_and_experimental_lockers_fill_from_their_own_tables() {
         let l = placed().await;
         let list = &l.world.inventory.lockers.list;
@@ -1186,6 +1196,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     async fn a_moving_drawer_is_a_waypoint_that_carries_its_pickups() {
         let mut l = placed().await;
         let a = l.players[0];

@@ -48,22 +48,33 @@ namespace VeloxSL.Bridge.Engine
 
         private static MethodInfo Find(Type type, string name) => Messages.Find(type, name, 1) ?? Messages.Find(type, name);
         /// <summary>The collider of a primitive, like the game makes it.</summary>
-        public static Collider Primitive(GameObject on, AdminToys.PrimitiveToyType kind)
+        public static Collider Primitive(GameObject on, PrimitiveToyType kind)
         {
-            if (kind == AdminToys.PrimitiveToyType.Cube) return on.AddComponent<BoxCollider>();
+            if (kind == PrimitiveToyType.Cube) return on.AddComponent<BoxCollider>();
             var made = on.AddComponent<MeshCollider>();
             var shape = World.Of<Part>(made).Shape;
             switch (kind)
             {
-                case AdminToys.PrimitiveToyType.Sphere: shape.Round = true; break;
-                case AdminToys.PrimitiveToyType.Capsule: case AdminToys.PrimitiveToyType.Cylinder: shape.Tube = true; shape.Size = new Vector3(1, 2, 1); break;
-                case AdminToys.PrimitiveToyType.Cone: break;
-                case AdminToys.PrimitiveToyType.Plane: shape.Size = new Vector3(10, 0, 10); break;
-                default: shape.Size = new Vector3(1, 1, kind == AdminToys.PrimitiveToyType.TriangleSolid ? 0.05f : kind == AdminToys.PrimitiveToyType.Triangle90Solid ? 0.1f : 0); break;
+                case PrimitiveToyType.Sphere: shape.Round = true; break;
+                case PrimitiveToyType.Capsule: case PrimitiveToyType.Cylinder: shape.Tube = true; shape.Size = new Vector3(1, 2, 1); break;
+#if !V14
+                case PrimitiveToyType.Cone: break;
+#endif
+                case PrimitiveToyType.Plane: shape.Size = new Vector3(10, 0, 10); break;
+#if !V14
+                case PrimitiveToyType.TriangleSolid: shape.Size = new Vector3(1, 1, 0.05f); break;
+                case PrimitiveToyType.Triangle90Solid: shape.Size = new Vector3(1, 1, 0.1f); break;
+#endif
+                default: shape.Size = new Vector3(1, 1, 0); break;
             }
-            if (kind == AdminToys.PrimitiveToyType.Triangle90 || kind == AdminToys.PrimitiveToyType.Triangle90Solid) shape.Center = new Vector3(-0.5f, -0.5f, 0);
+#if !V14
+            if (kind == PrimitiveToyType.Triangle90 || kind == PrimitiveToyType.Triangle90Solid) shape.Center = new Vector3(-0.5f, -0.5f, 0);
+#endif
             // The flat ones.
-            shape.Convex = kind != AdminToys.PrimitiveToyType.Plane && kind != AdminToys.PrimitiveToyType.Quad && kind != AdminToys.PrimitiveToyType.Triangle && kind != AdminToys.PrimitiveToyType.Triangle90;
+            shape.Convex = kind != PrimitiveToyType.Plane && kind != PrimitiveToyType.Quad;
+#if !V14
+            shape.Convex &= kind != PrimitiveToyType.Triangle && kind != PrimitiveToyType.Triangle90;
+#endif
             return made;
         }
         /// <summary>Remembers a component if it wants to know.</summary>
@@ -141,7 +152,7 @@ namespace VeloxSL.Bridge.Engine
         {
             foreach (var hub in Players.Hubs.Values)
                 if (hub != null && !ReferenceEquals(hub, Players.Host) && hub.roleManager.CurrentRole is PlayerRoles.FirstPersonControl.IFpcRole) bodies.Add((hub, hub.transform.position, true));
-            foreach (var pickup in ItemPickupBase._allInstances)
+            foreach (var pickup in Acts.Pickups.All)
                 if (pickup != null && pickup.netId != 0) bodies.Add((pickup, pickup.transform.position, false));
         }
         private static void Touch(Collider zone, Collider other, int frame)
@@ -374,9 +385,9 @@ namespace VeloxSL.Bridge.Engine
     internal static class CollisionPatches
     {
         [Replace] static Collider get_collider(Collision self) => Contacts.Of(self).Other;
-        [Replace] static Collider get_thisCollider(Collision self) => Contacts.Of(self).Own;
+        [Replace, Newer] static Collider get_thisCollider(Collision self) => Contacts.Of(self).Own;
         [Replace] static Component get_body(Collision self) => Contacts.Of(self).Other?.attachedRigidbody;
-        [Replace] static Component get_thisBody(Collision self) => Contacts.Of(self).Own?.attachedRigidbody;
+        [Replace, Newer] static Component get_thisBody(Collision self) => Contacts.Of(self).Own?.attachedRigidbody;
         [Replace] static Vector3 get_relativeVelocity(Collision self) => Contacts.Of(self).Velocity;
         [Replace] static int get_contactCount(Collision self) => 1;
         [Replace] static ContactPoint GetContact(Collision self, int index)

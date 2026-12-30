@@ -24,7 +24,7 @@ struct Property(String, String, u8);
 struct Class {
     #[serde(default)]
     base: Option<String>,
-    /// Whether Northwood.SCPSL defines it.
+    /// Whether the game's own library defines it.
     #[serde(default)]
     game: bool,
     fields: Vec<Field>,
@@ -51,7 +51,7 @@ struct Reflection {
 }
 fn reflection() -> &'static Reflection {
     static DATA: OnceLock<Reflection> = OnceLock::new();
-    DATA.get_or_init(|| serde_json::from_str(include_str!("../../../../../data/reflection.json")).unwrap())
+    DATA.get_or_init(|| serde_json::from_str(crate::data!("reflection.json")).unwrap())
 }
 
 impl Reflection {
@@ -67,9 +67,9 @@ impl Reflection {
     fn find(&self, name: &str) -> Result<&str, String> {
         let (class, assembly) = match name.split_once(',') {
             Some((class, assembly)) => (class.trim(), assembly.split(',').next().unwrap().trim()),
-            None => (name, "Northwood.SCPSL"),
+            None => (name, crate::ASSEMBLY),
         };
-        let game = assembly.eq_ignore_ascii_case("Northwood.SCPSL");
+        let game = assembly.eq_ignore_ascii_case(crate::ASSEMBLY);
         let here = |n: &str, c: &Class| {
             c.game == game && (game || n.split('.').next().is_some_and(|root| assembly.to_ascii_lowercase().starts_with(&root.to_ascii_lowercase())))
         };
@@ -206,6 +206,10 @@ fn enum_value(class: &str, v: i64) -> Value {
     Value::Plain(class, name(v).or_else(flags).unwrap_or_else(|| v.to_string()))
 }
 
+const ITEM_TYPE: &str = if crate::V14 { "ItemType" } else { "InventorySystem.Items.ItemType" };
+const ITEM_IDENTIFIER: &str =
+    if crate::V14 { "InventorySystem.Items.ItemIdentifier" } else { "InventorySystem.Items.Identifiers.ItemIdentifier" };
+
 /// The Mirror reader of a SyncVar type.
 fn read(kind: &str, r: &mut NetworkReader<'_>) -> sl_mirror::Result<Value> {
     macro_rules! integer {
@@ -272,16 +276,16 @@ fn read(kind: &str, r: &mut NetworkReader<'_>) -> sl_mirror::Result<Value> {
                 ("ScenarioType", enum_value("WarheadScenarioType", scenario.into())),
             ])
         }
-        "InventorySystem.Items.Identifiers.ItemIdentifier" => {
-            let kind = enum_value("InventorySystem.Items.ItemType", r.read_i32()?.into());
+        ITEM_IDENTIFIER => {
+            let kind = enum_value(ITEM_TYPE, r.read_i32()?.into());
             let serial = r.read_u16()?;
             let Value::Plain(_, name) = &kind else { unreachable!() };
             let text = format!("ItemIdentifier (type={name} serial={serial})");
             let members = vec![("TypeId", kind), ("SerialNumber", Value::Plain("System.UInt16", serial.to_string()))];
-            Value::Struct("InventorySystem.Items.Identifiers.ItemIdentifier", text, members)
+            Value::Struct(ITEM_IDENTIFIER, text, members)
         }
         "InventorySystem.Items.Pickups.PickupSyncInfo" => {
-            let kind = enum_value("InventorySystem.Items.ItemType", r.read_i8()?.into());
+            let kind = enum_value(ITEM_TYPE, r.read_i8()?.into());
             let serial = Value::Plain("System.UInt16", r.read_u16()?.to_string());
             let weight = float(r.read_f32()?);
             let flags = r.read_u8()?;
@@ -673,7 +677,7 @@ mod tests {
         assert_eq!(run(&mut l, "value name"), format!("Failed to select value. Exception: {NULL_REFERENCE};"));
         assert_eq!(
             run(&mut l, "object Hub"),
-            "Failed to select objects. Exception: Could not load type 'Hub' from assembly 'Northwood.SCPSL'.;"
+            format!("Failed to select objects. Exception: Could not load type 'Hub' from assembly '{}'.;", crate::ASSEMBLY)
         );
         assert_eq!(run(&mut l, "object referencehub"), format!("Selected {} objects of type referencehub", l.players.len()));
         let (id, conn) = (l.players[1], l.conn(l.players[1]));

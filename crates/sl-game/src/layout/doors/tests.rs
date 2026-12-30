@@ -127,7 +127,7 @@ fn lock_modes_and_policies() {
         keycard_levels(3, 0, 1),
         0x70 | flags::CHECKPOINTS | flags::INTERCOM
     );
-    assert_eq!(keycard_levels(3, 3, 3), flags::ALL & !flags::SCP_OVERRIDE);
+    assert_eq!(keycard_levels(3, 3, 3), 0x3ff);
     assert_eq!(keycard_levels(9, -1, 2), 0x70 | 7);
 
     let any = Policy {
@@ -745,7 +745,16 @@ async fn blasts_reach_doors_by_their_colliders() {
     // Other maps may start with a door model whose leaf is set back.
     l.world.generate_layout(&mut l.server, 1);
     let w = &mut l.world;
-    let (door, _, forward) = w.breakable_door();
+    let (mut door, _, mut forward) = w.breakable_door();
+    if crate::V14 {
+        // The first one of this map is set back.
+        let leaf = |i: usize, d: &super::Door| {
+            let at = d.position.coords + Vector::y() * 1.2;
+            d.kind == Kind::Breakable && w.leaves_in_box(at.into(), [0.1; 3], rapier3d::na::UnitQuaternion::identity()) == [i] && w.doors_in_sphere((at + d.forward * 0.5).into(), 0.45).is_empty()
+        };
+        let (i, d) = w.doors.list.iter().enumerate().find(|(i, d)| leaf(*i, d)).unwrap();
+        (door, forward) = (i, d.forward);
+    }
     let at = Vector::from(w.door_position(door)) + Vector::y() * 1.2;
     let side = forward.cross(&Vector::y());
     // The shut leaf is 6 cm thick and 1.4 m wide.
@@ -924,6 +933,7 @@ async fn crush_players_disables_the_crusher() {
 /// The garage door between the break room of Gate B and the surface, whose lowest panel ends at
 /// these heights in the original.
 #[tokio::test]
+#[cfg_attr(feature = "v14", ignore = "only in 15.0")]
 async fn garage_doors_move_like_the_original() {
     let mut l = Lobby::new(1, Default::default()).await;
     l.world.generate_layout(&mut l.server, 1);

@@ -567,8 +567,8 @@ impl Motor {
         let base = if self.role == Role::Scp096 {
             match m.scp096 {
                 Scp096State::Charging => 18.5,
-                Scp096State::Distressed | Scp096State::Calming => 3.3,
-                Scp096State::Enraged => 7.5,
+                Scp096State::Distressed | Scp096State::Calming => if crate::V14 { 3.9 } else { 3.3 },
+                Scp096State::Enraged => if crate::V14 { 8. } else { 7.5 },
                 Scp096State::Calm | Scp096State::PryingGate | Scp096State::TryingNotToCry => 4.2,
             }
         } else if state == 3 {
@@ -1025,6 +1025,7 @@ mod tests {
         assert_eq!(m.speed(), 10.);
     }
     #[test]
+    #[cfg_attr(feature = "v14", ignore = "only in 15.0")]
     fn disguise_changes_skeleton_sprint_and_stamina_but_preserves_other_modifiers() {
         for (role, disguise, expected) in [
             (Role::Scp3114, None, 0.82),
@@ -1065,7 +1066,7 @@ mod tests {
     }
     #[test]
     fn pro_builder_floors_support_players_in_all_939_variants() {
-        for key in [419181, 419554, 421455] {
+        for key in crate::by_version([314237, 314528, 315974], [419181, 419554, 421455]) {
             let room = Scene::room(key, [0.; 3]);
             let mut motor = human();
             let mut pos = [0., 2., 0.];
@@ -1101,7 +1102,10 @@ mod tests {
             Scp939,
             Scp106,
             Scp953,
-        ] {
+        ]
+        .into_iter()
+        .take(crate::by_version(8, 9))
+        {
             let (mut pos, point) = map.spawn_with(role, &mut rng).unwrap();
             let start = pos;
             let mut motor = Motor::new(settings(role).unwrap(), role, point);

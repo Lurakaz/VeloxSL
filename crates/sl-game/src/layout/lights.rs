@@ -30,7 +30,8 @@ impl RoomLight {
         Self {
             enabled: r.read_bool().unwrap(),
             color: r.read_vector4().unwrap(),
-            intensity: r.read_f32().unwrap(),
+            // 14.2.9 has none.
+            intensity: r.read_f32().unwrap_or(1.),
         }
     }
 }
@@ -281,11 +282,12 @@ mod tests {
         };
         let mut w = NetworkWriter::new();
         l.serialize(&mut w, true, 0).unwrap();
-        assert_eq!(w.as_slice().len(), 21);
+        // 14.2.9 has no intensity.
+        assert_eq!(w.as_slice().len(), crate::by_version(17, 21));
         assert_eq!(w.as_slice()[0], 1);
         let mut d = NetworkWriter::new();
         l.serialize(&mut d, false, 6).unwrap();
-        assert_eq!(&d.as_slice()[..8], &6u64.to_le_bytes());
+        assert_eq!(&d.as_slice()[..8], &crate::by_version(2u64, 6).to_le_bytes());
         assert_eq!(&d.as_slice()[8..], &w.as_slice()[1..]);
     }
 

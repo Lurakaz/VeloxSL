@@ -330,11 +330,15 @@ namespace VeloxSL.Bridge.Engine
             if (component is Scp914.Processors.Scp914ItemProcessor) Acts.Recipes.Added();
             return part.Gone ? null : component;
         }
+        /// <summary>What failed before. Many objects have the same parts, and saying it once is enough.</summary>
+        private static readonly HashSet<Type> Failed = new HashSet<Type>();
         public static void Construct(object made, Type type)
         {
             try { type.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null)?.Invoke(made, null); }
             catch (Exception e)
             {
+                // Magazines that fall to the ground are only there for the players to see.
+                if (!Failed.Add(type) || type.BaseType?.Name == "DroppedClutter") return;
                 var inner = e;
                 while (inner.InnerException != null) inner = inner.InnerException;
                 Debug.LogError("A " + type.Name + " could not be made: " + inner);

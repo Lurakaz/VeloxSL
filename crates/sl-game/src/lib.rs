@@ -1,6 +1,48 @@
 //! Server-side game state and Mirror callbacks.
 #![forbid(unsafe_code)]
 
+/// Built for SCP:SL 14.2.9 instead of 15.0.
+pub(crate) use sl_config::V14;
+/// The library with the game's own code, which some answers name.
+pub(crate) const ASSEMBLY: &str = if V14 { "Assembly-CSharp" } else { "Northwood.SCPSL" };
+
+/// What a test expects of 14.2.9 and of 15.0.
+#[cfg(test)]
+pub(crate) fn by_version<T>(older: T, newer: T) -> T {
+    if V14 {
+        older
+    } else {
+        newer
+    }
+}
+
+/// A file of `data`, of the version of the game this is built for.
+#[cfg(not(feature = "v14"))]
+macro_rules! data {
+    ($name:literal) => {
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/", $name))
+    };
+}
+#[cfg(feature = "v14")]
+macro_rules! data {
+    ($name:literal) => {
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/14.2.9/", $name))
+    };
+}
+#[cfg(not(feature = "v14"))]
+macro_rules! data_bytes {
+    ($name:literal) => {
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/", $name))
+    };
+}
+#[cfg(feature = "v14")]
+macro_rules! data_bytes {
+    ($name:literal) => {
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/14.2.9/", $name))
+    };
+}
+pub(crate) use {data, data_bytes};
+
 /// Keys are ids the server hands out, so nobody can pick colliding ones.
 type HashMap<K, V> = std::collections::HashMap<K, V, rustc_hash::FxBuildHasher>;
 
