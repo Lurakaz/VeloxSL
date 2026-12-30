@@ -66,6 +66,12 @@ pub(super) struct Flamingo {
     vocalize: AbilityCooldown,
     model: Model,
 }
+impl Flamingo {
+    /// Scp1507VocalizeAbility.Cooldown.
+    pub(super) fn vocalize(&mut self) -> &mut AbilityCooldown {
+        &mut self.vocalize
+    }
+}
 
 /// Scp1507Model: the bird stands still until the hub leaves it behind, then
 /// hops after it. The hitboxes follow the model.
@@ -312,8 +318,8 @@ impl World {
                 best = Some((score, other));
             }
         }
-        let mut result =
-            attack.strike_windows(self, srv, id, DETECTION_OFFSET, DETECTION_RADIUS, peck_damage(role));
+        let peck = DamageHandler::new(Kind::Scp1507, peck_damage(role), self.footprint(id));
+        let mut result = attack.strike_windows(self, srv, DETECTION_OFFSET, DETECTION_RADIUS, &peck);
         if let Some((_, target)) = best {
             let scp = self.current_role(target).is_some_and(|r| r.role.team() == Team::Scps);
             let damage = peck_damage(role) * if scp { SCP_DAMAGE_MULTIPLIER } else { 1. };
@@ -388,6 +394,7 @@ impl World {
             }
         }
         self.revive_flamingos(srv, id, role, at);
+        lab_tell!(self, srv, Vocalized { player: sl_plugin::api::Player(id) });
         self.sync_1507(srv, id, VOCALIZE, Recipients::Ready);
     }
 

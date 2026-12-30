@@ -18,8 +18,6 @@ using VeloxSL.Bridge.Server;
 // What does something about a message.
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|CentralAuth.PlayerAuthenticationManager", "ServerReceiveAuthenticationResponse")]
 #if !V14
-[assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|Dialogs.DialogStateReporting", "OnMessageReceived")]
-[assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|DisplayKit.DisplayKitManager", "OnCanvasConstructed")]
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|PlayerRoles.Voice.LandlinePhones.LandlineCallManager", "ServerReceiveRequestMessage")]
 #endif
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|EncryptedChannelManager", "ServerReceivePackedMessage")]
@@ -36,8 +34,6 @@ using VeloxSL.Bridge.Server;
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|PlayerRoles.FirstPersonControl.Thirdperson.Subcontrollers.EmotionSync", "TempServerProcessMessage")]
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|PlayerRoles.PlayableScps.Scp049.Zombies.ZombieConfirmationBox", "ServerReceiveMessage")]
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|PlayerRoles.RoleAssign.ScpSpawnPreferences", "OnMessageReceived")]
-[assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|PlayerRoles.Spectating.OverwatchSettingsController", "ProcessMessage")]
-[assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|PlayerRoles.Voice.VoiceChatReceivePrefs", "ProcessMessage")]
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|TeslaGateController", "ServerReceiveMessage")]
 [assembly: VeloxSL.Bridge.Stop("Northwood.SCPSL|VoiceChat.Networking.VoiceTransceiver", "ServerReceiveMessage")]
 // The abilities of roles, and items with their parts.
@@ -361,6 +357,11 @@ namespace VeloxSL.Bridge.Game
         private static readonly HashSet<ushort> real = new HashSet<ushort>();
 
         private static MethodInfo Of(Type type, string name) => type.GetMethod(name, BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+        private static void Real<T>(Action<NetworkConnectionToClient, T> handler) where T : struct, NetworkMessage
+        {
+            real.Add(NetworkMessages.GetId<T>());
+            NetworkServer.ReplaceHandler(handler, false);
+        }
         /// <summary>All handlers of the game, in the way it registers them.</summary>
         public static void Begin()
         {
@@ -368,13 +369,21 @@ namespace VeloxSL.Bridge.Game
             calm.Add(NetworkMessages.GetId<VoiceChat.Networking.VoiceMessage>());
             calm.Add(NetworkMessages.GetId<NetworkPingMessage>());
             calm.Add(NetworkMessages.GetId<NetworkPongMessage>());
-            real.Add(NetworkMessages.GetId<UserSettings.ServerSpecific.SSSClientResponse>());
-            real.Add(NetworkMessages.GetId<UserSettings.ServerSpecific.SSSUserStatusReport>());
-            Add<CentralAuth.AuthenticationResponse>(CentralAuth.PlayerAuthenticationManager.ServerReceiveAuthenticationResponse);
+            Real<UserSettings.ServerSpecific.SSSClientResponse>(UserSettings.ServerSpecific.ServerSpecificSettingsSync.ServerProcessClientResponseMsg);
+            Real<UserSettings.ServerSpecific.SSSUserStatusReport>(UserSettings.ServerSpecific.ServerSpecificSettingsSync.ServerProcessClientStatusMsg);
+            Real<PlayerRoles.Spectating.OverwatchSettingsController.OverwatchSettingsInfoMessage>(PlayerRoles.Spectating.OverwatchSettingsController.ProcessMessage);
+            Real<PlayerRoles.Voice.VoiceChatReceivePrefs.GroupMuteFlagsMessage>(PlayerRoles.Voice.VoiceChatReceivePrefs.ProcessMessage);
+            Real<VoiceChat.VoiceChatPrivacySettings.VcPrivacyMessage>((conn, message) =>
+            {
+                if (!ReferenceHub.TryGetHub(conn, out var hub)) return;
+                VoiceChat.VoiceChatPrivacySettings.FlagsOfPlayers[hub] = (VoiceChat.VcPrivacyFlags)message.Flags;
+                Handlers.ToPlugins(VoiceChat.VoiceChatPrivacySettings.OnUserFlagsChanged, hub);
+            });
 #if !V14
-            Add<Dialogs.DialogStateMessage>(Dialogs.DialogStateReporting.OnMessageReceived);
-            Add<DisplayKit.Messages.CanvasConstructedMessage>(DisplayKit.DisplayKitManager.OnCanvasConstructed, false);
+            Real<Dialogs.DialogStateMessage>(Dialogs.DialogStateReporting.OnMessageReceived);
+            Real<DisplayKit.Messages.CanvasConstructedMessage>(DisplayKit.DisplayKitManager.OnCanvasConstructed);
 #endif
+            Add<CentralAuth.AuthenticationResponse>(CentralAuth.PlayerAuthenticationManager.ServerReceiveAuthenticationResponse);
             Add<EncryptedChannelManager.EncryptedMessageOutside>(EncryptedChannelManager.ServerReceivePackedMessage);
             Add<InventorySystem.Disarming.DisarmMessage>(InventorySystem.Disarming.DisarmingHandlers.ServerProcessDisarmMessage);
             Add<AutosyncMessage>((conn, message) => AutosyncMessageHandler.ServerHandleAutosyncCmd(conn, message), true,
@@ -397,16 +406,13 @@ namespace VeloxSL.Bridge.Game
             Add<PlayerRoles.PlayableScps.Scp049.Zombies.ZombieConfirmationBox.ScpReviveBlockMessage>((conn, message) => PlayerRoles.PlayableScps.Scp049.Zombies.ZombieConfirmationBox.ServerReceiveMessage(conn), true,
                 new MethodBase[] { Of(typeof(PlayerRoles.PlayableScps.Scp049.Zombies.ZombieConfirmationBox), "ServerReceiveMessage") });
             Add<PlayerRoles.RoleAssign.ScpSpawnPreferences.SpawnPreferences>(PlayerRoles.RoleAssign.ScpSpawnPreferences.OnMessageReceived);
-            Add<PlayerRoles.Spectating.OverwatchSettingsController.OverwatchSettingsInfoMessage>(PlayerRoles.Spectating.OverwatchSettingsController.ProcessMessage);
             Add<PlayerRoles.Spectating.SpectatorNetworking.SpectatedNetIdSyncMessage>((conn, message) => Stop());
             Add<SubroutineMessage>((conn, message) => message.ServerApplyTrigger(conn), true, new MethodBase[] { Of(typeof(SubroutineMessage), nameof(SubroutineMessage.ServerApplyTrigger)), Of(typeof(SubroutineMessage), nameof(SubroutineMessage.Apply)) }, () => subroutines, Goes);
 #if !V14
             Add<PlayerRoles.Voice.LandlinePhones.LandlineCallManager.SelfReportMessage>(PlayerRoles.Voice.LandlinePhones.LandlineCallManager.ServerReceiveRequestMessage);
 #endif
-            Add<PlayerRoles.Voice.VoiceChatReceivePrefs.GroupMuteFlagsMessage>(PlayerRoles.Voice.VoiceChatReceivePrefs.ProcessMessage);
             Add<TeslaHitMsg>(TeslaGateController.ServerReceiveMessage);
             Add<VoiceChat.Networking.VoiceMessage>(VoiceChat.Networking.VoiceTransceiver.ServerReceiveMessage);
-            Add<VoiceChat.VoiceChatPrivacySettings.VcPrivacyMessage>((conn, message) => Stop());
             Add<CommandMessage>((conn, message) => NetworkServer.OnCommandMessage(conn, message, Channels.Reliable), true, new MethodBase[] { Of(typeof(NetworkServer), nameof(NetworkServer.OnCommandMessage)) },
                 () => commands.Count > 0, (conn, message) => commands.Contains(message.functionHash));
             Add<NetworkPingMessage>(NetworkTime.OnServerPing, false);

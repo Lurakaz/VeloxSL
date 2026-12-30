@@ -64,6 +64,42 @@ macro_rules! ask {
         event.allowed.then_some(event)
     }};
 }
+/// Asks about something that may not come to anything. The game tells LabAPI's plugins of that too: `$all` is whether the others
+/// hear of it as well, and `$allowed` what the event says at first.
+macro_rules! propose {
+    ($world:expr, $srv:expr, $all:expr, $allowed:expr, $name:ident { $($fields:tt)* }) => {{
+        let all: bool = $all;
+        let mut event = sl_plugin::events::$name { allowed: $allowed, $($fields)* };
+        $world.propose($srv, &mut event, all);
+        event
+    }};
+}
+/// Like [`tell!`], for what only LabAPI's plugins hear of unless `$all`.
+macro_rules! tell_more {
+    ($world:expr, $srv:expr, $all:expr, $name:ident { $($fields:tt)* }) => {{
+        let all: bool = $all;
+        if all && $world.wants::<sl_plugin::events::$name>() || $world.lab_wants::<sl_plugin::events::$name>() {
+            let mut event = sl_plugin::events::$name { $($fields)* };
+            $world.propose($srv, &mut event, all);
+        } else {
+            $world.unheard();
+        }
+    }};
+}
+
+/// Like [`tell!`] and [`ask!`], for what LabAPI's plugins hear of in another place or in another way.
+macro_rules! tell_others {
+    ($world:expr, $srv:expr, $name:ident { $($fields:tt)* }) => {
+        $world.emit_to_others($srv, &mut sl_plugin::events::$name { $($fields)* })
+    };
+}
+macro_rules! ask_others {
+    ($world:expr, $srv:expr, $name:ident { $($fields:tt)* }) => {{
+        let mut event = sl_plugin::events::$name { allowed: true, $($fields)* };
+        $world.emit_to_others($srv, &mut event);
+        event.allowed.then_some(event)
+    }};
+}
 
 /// The same for the events that only LabAPI plugins know.
 macro_rules! lab_tell {
@@ -314,6 +350,36 @@ impl World {
     /// Whether a plugin listens to an event.
     pub(crate) fn wants<E: Event>(&self) -> bool {
         self.plugins.listened.get(E::INDEX).copied().unwrap_or(false) || self.plugins.lab.listens(E::INDEX)
+    }
+    /// Whether a LabAPI plugin does.
+    pub(crate) fn lab_wants<E: Event>(&self) -> bool {
+        self.plugins.lab.listens(E::INDEX)
+    }
+    /// Shows an event to LabAPI's plugins, and to the others only if it is for `all`.
+    pub(crate) fn propose<E: Event>(&mut self, srv: &mut Server, event: &mut E, all: bool) {
+        if all && self.wants::<E>() {
+            return self.emit(srv, event);
+        }
+        if !self.lab_wants::<E>() {
+            return self.unheard();
+        }
+        let others = self.plugins.listened.get_mut(E::INDEX).map(std::mem::take);
+        self.emit(srv, event);
+        if let (Some(others), Some(listened)) = (others, self.plugins.listened.get_mut(E::INDEX)) {
+            *listened |= others;
+        }
+    }
+    /// Shows an event to all plugins but LabAPI's.
+    pub(crate) fn emit_to_others<E: Event>(&mut self, srv: &mut Server, event: &mut E) {
+        self.unheard();
+        if self.plugins.listened.get(E::INDEX) != Some(&true) {
+            return;
+        }
+        let Ok(mut data) = postcard::to_stdvec(event) else { return };
+        let asked = self.with_plugins(srv, |host, server| host.emit(E::INDEX, &mut data, server)).is_some();
+        if let Some((changed, _)) = postcard::take_from_bytes(&data).ok().filter(|_| asked && E::MUTABLE) {
+            *event = changed;
+        }
     }
     /// Shows an event to the plugins and takes over what they changed.
     pub(crate) fn emit<E: Event>(&mut self, srv: &mut Server, event: &mut E) {

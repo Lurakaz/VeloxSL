@@ -154,7 +154,7 @@ impl World {
     }
 
     /// ThrownProjectile.PreviousOwner alone.
-    pub(super) fn set_projectile_owner(&mut self, net: u32, owner: Footprint) {
+    pub(crate) fn set_projectile_owner(&mut self, net: u32, owner: Footprint) {
         if let Some(live) = self.inventory.throwables.projectiles.get_mut(&net) {
             live.owner = owner;
         }
@@ -589,9 +589,13 @@ impl World {
         panes.retain(|p| !self.layout.scene.obstructed(p.center.into(), position.into(), ATTACK));
         panes.dedup_by_key(|p| p.window);
         for pane in panes {
-            let damage = evaluate(&settings.damage, (pane.center - position).norm());
+            let distance = (pane.center - position).norm();
+            let damage = evaluate(&settings.damage, distance);
             if damage > 0. {
-                self.damage_window(srv, pane.window, damage, Some(attacker));
+                let push = (pane.center - position) / distance * ((1. - distance / radius) * settings.force);
+                let force = push + Vector::y() * settings.lift;
+                let handler = self.explosion_damage(self.window_net(pane.window), attacker.clone(), force.into(), damage, 50, kind);
+                self.damage_window(srv, pane.window, damage, Some(&handler));
             }
         }
         // ExplodeDestructible for a ShootingTarget.
@@ -1186,8 +1190,11 @@ impl World {
         let damage = evaluate(&settings.damage, ball.speed);
         let attacker = self.inventory.throwables.projectiles[&net].owner.clone();
         let owner = attacker.hub;
+        let span = ((ball.next.time - ball.prev.time) as f32).max(1e-6);
+        let ball_velocity = ((ball.next.position - ball.prev.position) / span).into();
+        let handler = crate::damage::DamageHandler::new(crate::damage::Kind::Scp018 { ball_velocity }, damage, attacker);
         for pane in self.layout.scene.glass_in_sphere(point, settings.hitreg) {
-            self.damage_window(srv, pane.window, damage, Some(&attacker));
+            self.damage_window(srv, pane.window, damage, Some(&handler));
         }
         for door in self.doors_in_sphere(point.into(), settings.hitreg) {
             self.damage_door(

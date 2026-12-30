@@ -28,8 +28,14 @@ namespace VeloxSL.Bridge.Acts
     internal static class Stats
     {
         // The numbers of a player the server only tells when asked, see `crates/sl-game/src/plugins/lab/values.rs`.
-        public const byte MostAhp = 0, Everywhere = 1, Vigor = 2, Essence = 3, MostEssence = 4, RageLeft = 5, RageTotal = 6, Form = 7, Changing = 8, Filters = 9, Grounded = 10;
-        public static float Get(SyncedStatBase stat)
+        public const byte MostAhp = 0, Everywhere = 1, Vigor = 2, Essence = 3, MostEssence = 4, RageLeft = 5, RageTotal = 6, Form = 7, Changing = 8, Filters = 9, Grounded = 10, Channel = 11, Speaks = 12, Screen = 13;
+        /// <summary>What plugins set while the game waited for an answer, and how much there can be at most. The server only takes it over then.</summary>
+        public static readonly Dictionary<(SyncedStatBase, bool), float> Soon = new Dictionary<(SyncedStatBase, bool), float>();
+        /// <summary>A number of the server, or what it will be.</summary>
+        public static float Or(SyncedStatBase stat, bool most, float value) => Soon.Count > 0 && Soon.TryGetValue((stat, most), out var soon) ? soon : value;
+        public static void Later(SyncedStatBase stat, bool most, float value) { if (!Copies.Calm && !Handlers.Quiet) { Soon[(stat, most)] = value; Players.Promising = true; } }
+        public static float Get(SyncedStatBase stat) => Or(stat, false, Ask(stat));
+        private static float Ask(SyncedStatBase stat)
         {
             var player = Of.To(stat.Hub);
             if (player is null) return stat._lastValue;
@@ -51,6 +57,8 @@ namespace VeloxSL.Bridge.Acts
         {
             var player = Of.To(stat.Hub);
             if (player is null || Handlers.Quiet) { stat._lastValue = value; return; }
+            var was = stat is AdminFlagsStat ? Get(stat) : 0;
+            Later(stat, false, value);
             switch (stat)
             {
                 case HealthStat _: player.Health = value; break;
@@ -62,7 +70,7 @@ namespace VeloxSL.Bridge.Acts
                 case EssenceStat _: Shared.Tell(Shared.Person, player.Id, Essence, value); break;
 #endif
                 case AdminFlagsStat _:
-                    var (now, before) = (Mathf.RoundToInt(value), Mathf.RoundToInt(Get(stat)));
+                    var (now, before) = (Mathf.RoundToInt(value), Mathf.RoundToInt(was));
                     if (((now ^ before) & 1) != 0) Act.Do(Act.Noclip, w => { w.UInt(player.Id); w.Bool((now & 1) != 0); });
                     if (((now ^ before) & 2) != 0) player.GodMode = (now & 2) != 0;
                     if (((now ^ before) & 4) != 0) player.BypassMode = (now & 4) != 0;
@@ -80,9 +88,15 @@ namespace VeloxSL.Bridge.Acts
     [On(typeof(HealthStat))]
     internal static class HealthPatches
     {
-        [Replace] static float get_MaxValue(HealthStat self) => Of.To(self.Hub)?.MaxHealth ?? self._maxValue;
-        [Replace] static void set_MaxValue(HealthStat self, float value) { if (Of.To(self.Hub) is P.Player player) player.MaxHealth = value; self._maxValue = value; }
-        [Replace] static void ServerHeal(HealthStat self, float healAmount) => Of.To(self.Hub)?.Heal(Mathf.Abs(healAmount));
+        [Replace] static float get_MaxValue(HealthStat self) => Stats.Or(self, true, Of.To(self.Hub)?.MaxHealth ?? self._maxValue);
+        [Replace] static void set_MaxValue(HealthStat self, float value) { if (Of.To(self.Hub) is P.Player player) { player.MaxHealth = value; Stats.Later(self, true, value); } self._maxValue = value; }
+        [Replace] static void ServerHeal(HealthStat self, float healAmount)
+        {
+            if (!(Of.To(self.Hub) is P.Player player)) return;
+            var health = Mathf.Min(self.CurValue + Mathf.Abs(healAmount), self.MaxValue);
+            player.Heal(Mathf.Abs(healAmount));
+            Stats.Later(self, false, health);
+        }
         [Replace] static void ClassChanged(HealthStat self) { }
     }
     [On(typeof(HumeShieldStat))]
@@ -90,8 +104,8 @@ namespace VeloxSL.Bridge.Acts
     {
         [Replace] static float get_CurValue(HumeShieldStat self) => Stats.Get(self);
         [Replace] static void set_CurValue(HumeShieldStat self, float value) => Stats.Set(self, value);
-        [Replace] static float get_MaxValue(HumeShieldStat self) => Of.To(self.Hub)?.MaxHumeShield ?? 0;
-        [Replace] static void set_MaxValue(HumeShieldStat self, float value) { if (Of.To(self.Hub) is P.Player player) Act.Do(Act.HumeMax, w => { w.UInt(player.Id); w.Float(value); }); }
+        [Replace] static float get_MaxValue(HumeShieldStat self) => Stats.Or(self, true, Of.To(self.Hub)?.MaxHumeShield ?? 0);
+        [Replace] static void set_MaxValue(HumeShieldStat self, float value) { if (Of.To(self.Hub) is P.Player player) { Act.Do(Act.HumeMax, w => { w.UInt(player.Id); w.Float(value); }); Stats.Later(self, true, value); } }
         [Replace] static void ClassChanged(HumeShieldStat self) { }
     }
 #if !V14
@@ -106,8 +120,8 @@ namespace VeloxSL.Bridge.Acts
     internal static class AhpPatches
     {
         private static readonly System.Reflection.FieldInfo killCode = typeof(AhpProcess).GetField("<KillCode>k__BackingField", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
-        [Replace] static float get_MaxValue(AhpStat self) => Of.To(self.Hub)?.MaxArtificialHealth ?? AhpStat.DefaultMax;
-        [Replace] static void set_MaxValue(AhpStat self, float value) { if (Of.To(self.Hub) is P.Player player) Shared.Tell(Shared.Person, player.Id, Stats.MostAhp, value); }
+        [Replace] static float get_MaxValue(AhpStat self) => Stats.Or(self, true, Of.To(self.Hub)?.MaxArtificialHealth ?? AhpStat.DefaultMax);
+        [Replace] static void set_MaxValue(AhpStat self, float value) { if (Of.To(self.Hub) is P.Player player) { Shared.Tell(Shared.Person, player.Id, Stats.MostAhp, value); Stats.Later(self, true, value); } }
         [Replace] static AhpProcess ServerAddProcess(AhpStat self, float amount, float limit, float decay, float efficacy, float sustain, bool persistant)
         {
             var made = new AhpProcess(amount, limit, decay, efficacy, sustain, persistant);
@@ -115,6 +129,7 @@ namespace VeloxSL.Bridge.Acts
             {
                 killCode.SetValue(made, (int)code);
                 self._activeProcesses.Add(made);
+                ProcessPatches.Link(made);
             }
             return made;
         }
@@ -130,10 +145,44 @@ namespace VeloxSL.Bridge.Acts
         }
         [Replace] static void ClassChanged(AhpStat self) => self._activeProcesses.Clear();
     }
-    [On(typeof(StaminaStat))]
-    internal static class StaminaPatches
+    /// <summary>A part of somebody's artificial health. Plugins keep it to see what is left of it, and to change it.</summary>
+    [On(typeof(AhpProcess))]
+    internal static class ProcessPatches
     {
-        [Replace] static void ClassChanged(StaminaStat self) { }
+        private sealed class Numbers
+        {
+            public readonly float[] At = new float[5];
+            public bool Linked;
+        }
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<AhpProcess, Numbers> all = new System.Runtime.CompilerServices.ConditionalWeakTable<AhpProcess, Numbers>();
+        public static void Link(AhpProcess process) => all.GetOrCreateValue(process).Linked = true;
+        private static float Get(AhpProcess process, byte what)
+        {
+            var own = all.GetOrCreateValue(process);
+            if (own.Linked)
+            {
+                var now = Shared.Ask(Shared.Process, (uint)process.KillCode, what, double.NaN);
+                if (double.IsNaN(now)) { own.Linked = false; own.At[0] = 0; }
+                else own.At[what] = (float)now;
+            }
+            return own.At[what];
+        }
+        private static void Set(AhpProcess process, byte what, float value)
+        {
+            var own = all.GetOrCreateValue(process);
+            own.At[what] = value;
+            if (own.Linked) Shared.Tell(Shared.Process, (uint)process.KillCode, what, value);
+        }
+        [Replace] static float get_CurrentAmount(AhpProcess self) => Get(self, 0);
+        [Replace] static void set_CurrentAmount(AhpProcess self, float value) => Set(self, 0, value);
+        [Replace] static float get_Limit(AhpProcess self) => Get(self, 1);
+        [Replace] static void set_Limit(AhpProcess self, float value) => Set(self, 1, value);
+        [Replace] static float get_DecayRate(AhpProcess self) => Get(self, 2);
+        [Replace] static void set_DecayRate(AhpProcess self, float value) => Set(self, 2, value);
+        [Replace] static float get_Efficacy(AhpProcess self) => Get(self, 3);
+        [Replace] static void set_Efficacy(AhpProcess self, float value) => Set(self, 3, value);
+        [Replace] static float get_SustainTime(AhpProcess self) => Get(self, 4);
+        [Replace] static void set_SustainTime(AhpProcess self, float value) => Set(self, 4, value);
     }
     [On(typeof(PlayerStats))]
     internal static class DamagePatches
@@ -153,6 +202,7 @@ namespace VeloxSL.Bridge.Acts
         [Replace] static void ServerSetRole(PlayerRoleManager self, RoleTypeId newRole, RoleChangeReason reason, RoleSpawnFlags spawnFlags, Action<PlayerRoleBase> beforeSendAction)
         {
             if (!(Of.To(self.Hub) is P.Player player)) return;
+            Rules.Loadouts();
             player.SetRole((P.RoleTypeId)(int)newRole, (P.RoleChangeReason)(int)reason, (P.SpawnFlags)(byte)spawnFlags);
             beforeSendAction?.Invoke(self.CurrentRole);
         }
@@ -171,7 +221,7 @@ namespace VeloxSL.Bridge.Acts
     [On(typeof(FirstPersonMovementModule))]
     internal static class MovementPatches
     {
-        [Replace] static void ServerOverridePosition(FirstPersonMovementModule self, Vector3 position) => Moves.Whose(self)?.Teleport(position);
+        [Replace] static void ServerOverridePosition(FirstPersonMovementModule self, Vector3 position) => self.Hub.transform.position = position;
         [Replace] static void ServerOverrideRotation(FirstPersonMovementModule self, Vector2 rotation) => Moves.Turn(self.Hub, rotation.y, rotation.x);
         [Replace] static Vector3 get_Position(FirstPersonMovementModule self) => self.Hub.transform.position;
         [Replace] static void set_Position(FirstPersonMovementModule self, Vector3 value) => self.Hub.transform.position = value;
@@ -268,10 +318,9 @@ namespace VeloxSL.Bridge.Acts
         {
             kind = default;
             player = Events.Of.To(effect.Hub);
-            if (player is null) return false;
-            var index = Array.IndexOf(effect.Hub.playerEffectsController.AllEffects, effect);
-            kind = (P.Effect)index;
-            return index >= 0;
+            if (player is null || !(Events.Effects.Number(effect) is P.Effect known)) return false;
+            kind = known;
+            return true;
         }
         private static void Change(StatusEffectBase effect, byte intensity, float seconds)
         {
@@ -279,12 +328,37 @@ namespace VeloxSL.Bridge.Acts
             effect._intensity = intensity;
             if (intensity == 0) player.DisableEffect(kind); else player.EnableEffect(kind, intensity, seconds);
         }
+        /// <summary>A new strength for as long as it lasts anyway.</summary>
+        private static void Change(StatusEffectBase effect, byte intensity)
+        {
+            var (left, total) = (effect.TimeLeft, effect.Duration);
+            Change(effect, intensity, total);
+            if (intensity != 0 && left != total) effect.TimeLeft = left;
+        }
+        private static void Change(StatusEffectBase effect, byte intensity, float seconds, bool longer)
+        {
+            longer &= seconds > 0;
+#if V14
+            // The game for 14.2.9 adds to both times.
+            var left = longer ? effect.TimeLeft + seconds : 0;
+#endif
+            Change(effect, intensity, longer ? effect.Duration + seconds : seconds);
+#if V14
+            if (longer) effect.TimeLeft = left;
+#endif
+        }
         [Replace] static float get_TimeLeft(StatusEffectBase self) => Of(self, out var player, out var kind) ? player.GetEffectTimeLeft(kind) : 0;
-        [Replace] static float get_Duration(StatusEffectBase self) => Of(self, out var player, out var kind) ? player.GetEffectTimeLeft(kind) : 0;
-        [Replace] static void set_Intensity(StatusEffectBase self, byte value) => Change(self, value, self.TimeLeft);
-        [Replace] static void ForceIntensity(StatusEffectBase self, byte value) => Change(self, value, self.TimeLeft);
-        [Replace] static void ServerSetState(StatusEffectBase self, byte intensity, float duration, bool addDuration) => Change(self, intensity, addDuration && duration > 0 ? self.TimeLeft + duration : duration);
-        [Replace] static void ServerChangeDuration(StatusEffectBase self, float duration, bool addDuration) => Change(self, self._intensity, addDuration && duration > 0 ? self.TimeLeft + duration : duration);
+        [Replace] static void set_TimeLeft(StatusEffectBase self, float value)
+        {
+            if (!Of(self, out var player, out var kind) || self.Duration == 0) return;
+            if (value <= 0) Change(self, 0, 0);
+            else Shared.Tell(Shared.Effect, player.Id, (byte)kind, value);
+        }
+        [Replace] static float get_Duration(StatusEffectBase self) => Of(self, out var player, out var kind) ? (float)Shared.Ask(Shared.Effect, player.Id, (byte)kind) : 0;
+        [Replace] static void set_Intensity(StatusEffectBase self, byte value) => Change(self, value);
+        [Replace] static void ForceIntensity(StatusEffectBase self, byte value) => Change(self, value);
+        [Replace] static void ServerSetState(StatusEffectBase self, byte intensity, float duration, bool addDuration) => Change(self, intensity, duration, addDuration);
+        [Replace] static void ServerChangeDuration(StatusEffectBase self, float duration, bool addDuration) => Change(self, self._intensity, duration, addDuration);
         [Replace] static void ServerDisable(StatusEffectBase self) => Change(self, 0, 0);
     }
     [On(typeof(PlayerEffectsController))]
@@ -359,6 +433,20 @@ namespace VeloxSL.Bridge.Acts
         [Replace] static int get_ConnectionsCount() => Net.Everyone.Count;
         /// <summary>Plugins write into what LabAPI hands out.</summary>
         [Before] static void get_Ammo(LabApi.Features.Wrappers.Player self) => Game.Players.Handed(self.Inventory);
+    }
+    [On(typeof(PlayerRoles.Voice.VoiceModuleBase))]
+    internal static class VoicePatches
+    {
+        private static double Ask(PlayerRoles.Voice.VoiceModuleBase self, byte what) => Of.To(self._owner) is P.Player player ? Shared.Ask(Shared.Person, player.Id, what) : 0;
+        [Replace] static VoiceChatChannel get_CurrentChannel(PlayerRoles.Voice.VoiceModuleBase self) => (VoiceChatChannel)(byte)Ask(self, Stats.Channel);
+        [Replace] static bool get_ServerIsSending(PlayerRoles.Voice.VoiceModuleBase self) => Ask(self, Stats.Speaks) != 0;
+    }
+    /// <summary>The format of a player's screen, for plugins that arrange texts on it.</summary>
+    [On(typeof(AspectRatioSync))]
+    internal static class ScreenPatches
+    {
+        [Replace] static float get_AspectRatio(AspectRatioSync self) => ReferenceHub.TryGetHubNetID(self.netId, out var hub) && Of.To(hub) is P.Player player && Shared.Ask(Shared.Person, player.Id, Stats.Screen) is var ratio && ratio >= 1 ? (float)ratio : 1;
+        [Replace] static float get_XplusY(AspectRatioSync self) => self.XScreenEdge + AspectRatioSync.YScreenEdge;
     }
     [On(typeof(PlayerRoles.Voice.Intercom))]
     internal static class IntercomPatches

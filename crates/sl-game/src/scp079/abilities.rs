@@ -121,11 +121,11 @@ impl World {
         self.send_lock(srv, id);
         tell!(self, srv, Scp079UnlockedDoor { player: Player(id), door: Door(i as u32) });
     }
-    /// The player lets go of the door, which plugins can forbid.
-    fn ask_release(&mut self, srv: &mut Server, id: u32) {
+    /// The player lets go of the door, or has to, which plugins can forbid. Only LabAPI's hear of the latter.
+    fn ask_release(&mut self, srv: &mut Server, id: u32, by_hand: bool) {
         let locked = self.computers.get(&id).and_then(|pc| pc.locked);
         if locked.is_some_and(|(i, _)| {
-            allowed!(self, srv, Scp079UnlockingDoor { player: Player(id), door: Door(i as u32) })
+            propose!(self, srv, by_hand, true, Scp079UnlockingDoor { player: Player(id), door: Door(i as u32) }).allowed
         }) {
             // A plugin can name another door.
             let other = self.lab_answer().map(|i: u32| i as usize).filter(|&i| i < self.doors.len());
@@ -156,7 +156,7 @@ impl World {
                 pc.aux = (pc.aux - dt * (if V14 { 0. } else { 10. } + ((now - start) as f32).powf(1.6))).max(0.)
             }
             if pc.aux == 0. || !self.computer_door(i, cam.room, true) {
-                self.release_lock(srv, id)
+                self.ask_release(srv, id, false)
             }
         }
         let pc = self.computers.get_mut(&id).unwrap();
@@ -184,9 +184,10 @@ impl World {
                     .locked
                     .is_some_and(|(door, _)| door == i)
                 {
-                    self.release_lock(srv, id)
+                    self.ask_release(srv, id, false)
                 }
                 self.mark_door(id, i, now);
+                lab_tell!(self, srv, ComputerUsedDoor { player: Player(id), door: Door(i as u32), kind: 1 });
                 self.door_interaction(srv, id, i);
             }
         }
@@ -247,9 +248,9 @@ impl World {
                     }
                 }
             }
-            "Scp079DoorLockReleaser" => self.ask_release(srv, id),
+            "Scp079DoorLockReleaser" => self.ask_release(srv, id, true),
             LOCKDOWN => {
-                let room = Room(cam.room as u32);
+                let mut room = Room(cam.room as u32);
                 let mut locked = false;
                 if pc.tier() >= 3 && pc.aux >= LOCKDOWN_COST && pc.next_lockdown <= now && (V14 || cam.zone != 4) {
                     let doors: Vec<_> = (0..self.doors.len())
@@ -260,13 +261,14 @@ impl World {
                         .collect();
                     locked = !doors.is_empty() && allowed!(self, srv, Scp079LockingRoom { player, room });
                     let other = self.lab_answer().map(|room: u32| room as usize).filter(|_| locked);
+                    room = other.map_or(room, |other| Room(other as u32));
                     let doors = other.map_or(doors, |room| (0..self.doors.len()).filter(|&i| self.doors.list[i].rooms.contains(&room)).collect());
                     if locked {
                         let pc = self.computers.get_mut(&id).unwrap();
                         pc.aux -= LOCKDOWN_COST;
                         pc.next_lockdown = now + 17.;
                         pc.lockdown = doors;
-                        pc.lockdown_room = cam.room;
+                        pc.lockdown_room = room.0 as usize;
                     }
                 }
                 self.send_lockdown(srv, id);
@@ -286,7 +288,7 @@ impl World {
                 let open = door.vars.target;
                 if class == LOCK {
                     if pc.locked.is_some_and(|(door, _)| door == i) {
-                        self.ask_release(srv, id);
+                        self.ask_release(srv, id, true);
                         return;
                     }
                     let cost = if open { 10. } else { pc.closed_cost() };
@@ -341,6 +343,7 @@ impl World {
                     let pc = self.computers.get_mut(&id).unwrap();
                     pc.aux = (pc.aux - cost - if open { 0. } else { extra }).max(0.);
                     self.mark_door(id, i, now);
+                    lab_tell!(self, srv, ComputerUsedDoor { player, door: Door(i as u32), kind: 0 });
                     self.door_interaction(srv, id, i);
                     self.server_send_rpc(srv, id, class, Recipients::Ready, |_| {});
                 }

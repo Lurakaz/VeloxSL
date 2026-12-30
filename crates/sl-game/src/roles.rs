@@ -254,6 +254,9 @@ impl World {
         self.hazards_role_changed(id);
         self.clouds_role_changed(id);
         self.scp939_role_change(id, role.role);
+        if let Some(session) = self.sessions.get_mut(&id) {
+            session.voice.begin();
+        }
         self.scp173_role_change(srv, id, role.role);
         self.scp1507_role_change(id, role.role);
         self.scanner_role_changed(srv, id, prev, role.role);

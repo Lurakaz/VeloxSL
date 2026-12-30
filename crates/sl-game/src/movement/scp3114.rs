@@ -111,6 +111,17 @@ pub(super) struct Skeleton {
     kill_time: f64,
     choke_sync: AbilityCooldown,
 }
+impl Skeleton {
+    /// The cooldowns of the abilities by their names in the game.
+    pub(super) fn cooldown(&mut self, class: &str, field: &str) -> Option<&mut AbilityCooldown> {
+        Some(match (class, field) {
+            ("Scp3114Disguise", "Cooldown") => &mut self.cooldown,
+            ("Scp3114Identity", "RemainingDuration") => &mut self.duration,
+            ("Scp3114Strangle", "Cooldown") => &mut self.strangle,
+            _ => return None,
+        })
+    }
+}
 #[derive(Clone, Copy)]
 struct Grip {
     target: u32,
@@ -493,7 +504,9 @@ impl World {
             })
             .filter_map(|n| Some((attack.score(self, srv, n, 0.8, 1.)?, n)))
             .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-        let mut result = attack.strike_windows(self, srv, id, 0.8, 1., 20.);
+        let slap = Kind::Scp3114 { kind: Scp3114Attack::Slap, starting_ragdoll: false };
+        let slap = DamageHandler::new(slap, 20., self.footprint(id));
+        let mut result = attack.strike_windows(self, srv, 0.8, 1., &slap);
         if let Some((_, target)) = target {
             result |= if !self.skeleton_hit(srv, id, target, Scp3114Attack::Slap, 20.) {
                 super::combat::MISSED

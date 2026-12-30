@@ -235,7 +235,8 @@ mod tests {
         assert_eq!(l.world.window_health(glass), 5.);
         l.world.update_recontainer(0.);
         assert!(!l.world.layout.recontainer.already_recontained);
-        assert!(l.world.damage_window(&mut l.server, glass, 5., Some(&attacker)));
+        let handler = crate::damage::DamageHandler::new(crate::damage::Kind::Scp1507, 5., attacker);
+        assert!(l.world.damage_window(&mut l.server, glass, 5., Some(&handler)));
         l.world.update_recontainer(0.);
         assert!(l.world.layout.recontainer.already_recontained);
         l.world.begin_overcharge(&mut l.server);

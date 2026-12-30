@@ -180,6 +180,20 @@ namespace VeloxSL.Bridge.Game
             return room != null;
         }
     }
+    [On(typeof(CurrentRoomPlayerCache))]
+    internal static class PlacePatches
+    {
+        /// <summary>The server says when somebody comes into another room, so nobody else has to.</summary>
+        [Replace] static void ValidateCache(CurrentRoomPlayerCache self)
+        {
+            if (self._lastFrame == Time.frameCount) return;
+            var eyes = self._roleManager.CurrentRole is PlayerRoles.ICameraController camera ? camera.CameraPosition : self._tr.position;
+            RoomIdentifier room = null;
+            self._lastValid = self._hasAnyValidRoom = PlayerRoles.PlayerRolesUtils.IsAlive(self._roleManager.Hub) && RoomUtils.TryGetRoom(eyes, out room);
+            self._lastDetected = self._lastValid ? room : null;
+            self._lastFrame = Time.frameCount;
+        }
+    }
     [On(typeof(Interactables.Interobjects.DoorButtons.BasicDoorButton))]
     internal static class ButtonPatches
     {

@@ -362,7 +362,7 @@ impl World {
         if completor == Completor::Toy {
             self.toy_event(srv, id, net, "OnSearching");
         }
-        if !self.search_valid(srv, id, completor, net, max) {
+        if !self.search_valid(srv, id, completor, net, max) || !self.may_search_kind(srv, id, completor, net) {
             self.inventory.searches.pipes.get_mut(&id).unwrap().completor = None;
             self.invalidate_search(srv, id);
             return;
@@ -469,6 +469,7 @@ impl World {
             if completor != Completor::Armor
                 && self.search_valid(srv, id, completor, net, f32::MAX)
                 && allowed!(self, srv, PlayerSearchingPickup { player, pickup, kind: info.kind })
+                && self.may_search_kind(srv, id, completor, net)
             {
                 self.complete(srv, id, completor, net, false);
             } else if let Some(position) = srv.identity(id).map(|i| i.position) {
@@ -484,7 +485,11 @@ impl World {
         let Some((info, extra)) = self.pickup(net).map(|p| (p.info, p.extra)) else {
             return;
         };
-        if !self.search_valid(srv, id, completor(info.kind), net, f32::MAX) {
+        let (player, pickup) = (Player(id), Pickup(net));
+        if !propose!(self, srv, false, true, PlayerSearchingPickup { player, pickup, kind: info.kind }).allowed
+            || !self.search_valid(srv, id, completor(info.kind), net, f32::MAX)
+            || !self.may_search_kind(srv, id, completor(info.kind), net)
+        {
             if let Some(position) = srv.identity(id).map(|i| i.position) {
                 self.move_pickup(srv, net, position);
             }
@@ -497,6 +502,15 @@ impl World {
             return;
         }
         self.take_pickup(srv, id, net, info, extra, AddReason::Scp914Upgrade);
+    }
+
+    /// AmmoSearchCompletor.ValidateStart and ArmorSearchCompletor.ValidateStart: LabAPI has another event for these, when nothing else is in the way.
+    fn may_search_kind(&mut self, srv: &mut Server, id: u32, completor: Completor, net: u32) -> bool {
+        let Some(kind) = self.pickup(net).map(|p| p.info.kind).filter(|_| matches!(completor, Completor::Ammo | Completor::Armor)) else {
+            return true;
+        };
+        self.lab_extra(&true);
+        propose!(self, srv, false, true, PlayerSearchingPickup { player: Player(id), pickup: Pickup(net), kind }).allowed
     }
 
     /// ScpItemPickupObjective.OnItemAdded for an actual source pickup.
@@ -514,7 +528,7 @@ impl World {
     }
 
     /// ServerAddItem with a source pickup, whose state ItemBase.OnAdded copies.
-    fn take_pickup(&mut self, srv: &mut Server, id: u32, net: u32, info: Info, extra: Extra, reason: AddReason) {
+    pub(super) fn take_pickup(&mut self, srv: &mut Server, id: u32, net: u32, info: Info, extra: Extra, reason: AddReason) {
         self.add_from_pickup(srv, id, info, reason);
         // ParticleDisruptor.OnAdded with a pickup inside a Locker.
         if info.kind == super::ItemType::ParticleDisruptor && self.inventory.lockers.contains(net) {
@@ -526,8 +540,13 @@ impl World {
         if matches!(extra, Extra::Jailbird(_)) && self.inventory.lockers.contains(net) {
             self.jailbird_from_locker(srv, id, info.serial);
         }
+        self.item_like_pickup(net, info.serial, extra);
+        self.destroy_pickup(srv, net);
+    }
+    /// What an item takes over from the pickup it was.
+    fn item_like_pickup(&mut self, net: u32, serial: u16, extra: Extra) {
         if let Extra::Radio(enabled, range) = extra {
-            if let Some(r) = self.inventory.radios.get_mut(&info.serial) {
+            if let Some(r) = self.inventory.radios.get_mut(&serial) {
                 r.enabled = enabled;
                 r.range = range;
                 r.battery = self.inventory.pickups.bodies.get(&net).map_or(100., |b| b.radio_battery);
@@ -535,9 +554,16 @@ impl World {
         }
         if let Extra::Horn(horn) = extra {
             // Scp1576Item.OnAdded(pickup).
-            self.scp1576_added(info.serial, Some(horn));
+            self.scp1576_added(serial, Some(horn));
         }
-        self.destroy_pickup(srv, net);
+    }
+    /// InventoryExtensions.ServerAddItem as plugins call it, maybe with a pickup that stays where it is.
+    pub(crate) fn give_item(&mut self, srv: &mut Server, id: u32, kind: super::ItemType, serial: u16, reason: AddReason, net: u32) -> Option<u16> {
+        let serial = self.server_add_item_reason(srv, id, kind, reason, serial)?;
+        if let Some(extra) = self.pickup(net).filter(|p| p.info.kind == kind).map(|p| p.extra) {
+            self.item_like_pickup(net, serial, extra);
+        }
+        Some(serial)
     }
 
     /// ISearchCompletor.Complete.
@@ -553,12 +579,16 @@ impl World {
         let ammo = info.filter(|_| completor == Completor::Ammo).map_or(0, |i| self.fitting_ammo(id, net, i.kind));
         let mut amount = None;
         if let Some(Info { kind, .. }) = info {
+            let jobs = self.plugin_jobs();
             self.lab_extra(&ammo);
-            if !allowed!(self, srv, PlayerPickingUp { player, pickup, kind }) {
+            let fine = allowed!(self, srv, PlayerPickingUp { player, pickup, kind });
+            amount = self.lab_answer();
+            // Who takes everything from somebody now leaves him this one.
+            self.plugins_first(srv, jobs);
+            if !fine {
                 self.release_pickup(net);
                 return false;
             }
-            amount = self.lab_answer();
         }
         self.run_completor(srv, id, completor, net, amount.unwrap_or(ammo));
         if by_hand {

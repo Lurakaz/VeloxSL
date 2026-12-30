@@ -20,6 +20,7 @@ use serde::Deserialize;
 use sl_core::{Server, RELIABLE};
 use sl_mirror::{rpc::function_hash, NetworkWriter, Result};
 use sl_plugin::api::{self, Player};
+use crate::plugins::more;
 
 mod commands;
 pub(crate) mod permissions;
@@ -125,27 +126,33 @@ const MAX_DISTANCE: f32 = 2.42 * 1.4;
 const EXISTENCE_FRAMES: u8 = 255;
 /// DoorVariant.DeniedCooldown.
 const DENIED_COOLDOWN: f32 = 1.;
+/// How high a door is that is no longer there.
+const NOWHERE: f32 = -1e5;
 
 /// Door component key and spawn root translation bits. Both views of a
 /// nested door, and its geometry leaves, share this key.
 pub(crate) type ObjectKey = (u32, [u32; 3]);
 fn spawn_root(spawn: &Spawn) -> Pose {
-    if spawn.asset >= 100000 {
+    if spawn.asset >= 100000 && spawn.added == 0 {
         pose(spawn.position, spawn.rotation)
     } else {
         spawn.room_pose
     }
 }
-fn root_bits(root: &Pose) -> [u32; 3] {
-    root.translation.vector.map(f32::to_bits).into()
+/// The place tells the doors of the map apart. Plugins can put one where another one is or was, so theirs go by the object.
+fn root_bits(spawn: &Spawn) -> [u32; 3] {
+    if spawn.added != 0 {
+        return [spawn.added, u32::MAX, u32::MAX];
+    }
+    spawn_root(spawn).translation.vector.map(f32::to_bits).into()
 }
 pub(super) fn object_key(part: &Part, spawn: &Spawn) -> ObjectKey {
-    (part.leaves.unwrap_or(0), root_bits(&spawn_root(spawn)))
+    (part.leaves.unwrap_or(0), root_bits(spawn))
 }
 
 /// Key of a door referenced by another component of the same spawn.
 pub(super) fn sibling_key(door: u32, spawn: &Spawn) -> ObjectKey {
-    (door, root_bits(&spawn_root(spawn)))
+    (door, root_bits(spawn))
 }
 
 /// DoorCrusherExtension: MinCrushThreshold, MaxCrushThreshold, ScpCrushDamage,
@@ -153,6 +160,16 @@ pub(super) fn sibling_key(door: u32, spawn: &Spawn) -> ObjectKey {
 /// half size.
 #[derive(Deserialize, Clone, Copy)]
 pub(crate) struct Crusher(pub f32, pub f32, pub f32, pub u8, pub (Vec3, [f32; 4], Vec3));
+
+impl Config {
+    /// Where a gate is in its room that opens for everybody and has nothing special about it.
+    pub(super) fn plain_gate(&self, kind: &str) -> Option<Pose> {
+        let plain = self.perms.0 == 0 && self.name.is_none() && self.timed.is_none() && self.crusher.is_none() && self.random.is_none() && self.locker.is_none();
+        // The gates of the surface are of another kind, and take longer.
+        let usual = kind == "PryableDoor" && self.cooldown < 4. && self.colliders.len() == 4;
+        (plain && usual).then(|| pose(self.pose.0, self.pose.1))
+    }
+}
 
 /// Per-prefab door data extracted by tools/asset-dump/layout.py.
 #[derive(Deserialize, Default)]
@@ -491,11 +508,13 @@ impl Door {
     }
     /// The (netId, component) a door RPC uses: its own identity.
     pub fn primary(&self) -> (u32, usize) {
+        // One that a plugin took away again has none.
+        let first = self.views.first().copied().unwrap_or_default();
         self.views
             .iter()
             .copied()
             .find(|v| v.1 == 0)
-            .unwrap_or(self.views[0])
+            .unwrap_or(first)
     }
     /// Points of the InteractableColliders of this door.
     pub fn buttons(&self) -> impl Iterator<Item = [f32; 3]> + '_ {
@@ -580,8 +599,9 @@ pub(crate) struct Doors {
     pub(crate) bypass: HashSet<u32>,
     /// LockdownCommand._lockdownHandle: seconds left and the zone filter.
     pub(crate) lockdown: Option<(f32, u8)>,
-    /// The doors that open some time after the round started, and how long that still takes.
-    timed: Vec<(usize, f32, bool)>,
+    /// Every Timed173PryableDoor that is still locked, with its TimeMark and SmartOpen, and how long the round is on.
+    pub(crate) timed: Vec<(usize, f32, bool)>,
+    round_for: f32,
 }
 impl Doors {
     pub(super) fn reset(&mut self) {
@@ -624,12 +644,9 @@ impl Doors {
             },
         }
     }
-    /// DoorCrusherExtension.IsColliderEnabled.
-    pub fn crushing(&self, i: usize) -> bool {
+    /// DoorCrusherExtension.IsColliderEnabled, between its MinCrushThreshold and MaxCrushThreshold.
+    pub fn crushing(&self, i: usize, (min, max): (f32, f32)) -> bool {
         let d = &self.list[i];
-        let Some(Crusher(min, max, ..)) = d.cfg.crusher else {
-            return false;
-        };
         if d.vars.target || d.pried {
             return false;
         }
@@ -750,12 +767,13 @@ impl Layout {
 impl World {
     /// Register the door components of a freshly spawned identity.
     pub(super) fn bind_door_views(&mut self, net: u32, spawn: &Spawn) {
-        let root = spawn_root(spawn);
-        let bits = root_bits(&root);
+        let (root, bits) = (spawn_root(spawn), root_bits(spawn));
+        let place = |part: Pose| spawn.size.map_or_else(|| root * part, |size| size.pose(part));
         let local = |colliders: &[(u8, Vec3)]| {
+            let point = |p: Vec3| spawn.size.map_or_else(|| root * Point::from(p), |size| size.point(p));
             colliders
                 .iter()
-                .map(|&(id, p)| (id, root * Point::from(p)))
+                .map(|&(id, p)| (id, point(p)))
                 .collect::<Vec<_>>()
         };
         for (index, part) in spawn.template.parts.iter().enumerate() {
@@ -771,7 +789,7 @@ impl World {
                 let door = match self.doors.objects.get(&key) {
                     Some(&door) => door,
                     None => {
-                        let world = root * pose(cfg.pose.0, cfg.pose.1);
+                        let world = place(pose(cfg.pose.0, cfg.pose.1));
                         let mut driver = Driver::new(cfg);
                         // BasicDoor.Start applies the serialized TargetState.
                         driver.set_target(initial.target);
@@ -826,7 +844,9 @@ impl World {
                         });
                         // DoorCrusherExtension.Start destroys itself without crush_players.
                         if let Some(crusher) = cfg.crusher.filter(|_| self.auth.config.crush_players) {
-                            self.hazards.triggers.add_crusher(self.doors.list.len() - 1, &root, crusher);
+                            let volume = pose(crusher.4 .0, crusher.4 .1);
+                            let half = Vector::from(crusher.4 .2).component_mul(&spawn.size.map_or(Vector::repeat(1.), |size| size.of(&volume)));
+                            self.hazards.triggers.add_crusher(self.doors.list.len() - 1, (place(volume), half), crusher);
                         }
                         self.doors.objects.insert(key, self.doors.list.len() - 1);
                         self.doors.list.len() - 1
@@ -880,41 +900,73 @@ impl World {
         }
     }
 
-    /// Resolve serialized references once every identity exists.
-    pub(super) fn finish_doors(&mut self) {
+    /// Finds what belongs to a door, and the rooms it is in.
+    fn finish_door(&mut self, i: usize) {
         let doors = &mut self.doors;
-        for i in 0..doors.list.len() {
-            let (cfg, bits) = (doors.list[i].cfg, doors.list[i].key.1);
-            let subs: Vec<_> = cfg
-                .subs
-                .iter()
-                .filter_map(|&k| doors.objects.get(&(k, bits)).copied())
-                .collect();
-            for &s in &subs {
-                doors.list[s].parent = Some(i);
+        let (cfg, bits) = (doors.list[i].cfg, doors.list[i].key.1);
+        let subs: Vec<_> = cfg
+            .subs
+            .iter()
+            .filter_map(|&k| doors.objects.get(&(k, bits)).copied())
+            .collect();
+        for &s in &subs {
+            doors.list[s].parent = Some(i);
+        }
+        doors.list[i].subs = subs;
+        let position = doors.list[i].position;
+        // DoorVariant.RegisterRooms probes one metre in each world direction.
+        let mut zones = Vec::new();
+        let mut rooms = Vec::new();
+        for dir in [Vector::z(), -Vector::z(), -Vector::x(), Vector::x()] {
+            if let Some(zone) = self.layout.zone_at(position + dir) {
+                zones.push(zone);
             }
-            doors.list[i].subs = subs;
-            let position = doors.list[i].position;
-            // DoorVariant.RegisterRooms probes one metre in each world direction.
-            let mut zones = Vec::new();
-            let mut rooms = Vec::new();
-            for dir in [Vector::z(), -Vector::z(), -Vector::x(), Vector::x()] {
-                if let Some(zone) = self.layout.zone_at(position + dir) {
-                    zones.push(zone);
+            if let Some(room) = self.layout.room_at((position + dir).coords.into()) {
+                if !rooms.contains(&room) {
+                    rooms.push(room);
                 }
-                if let Some(room) = self.layout.room_at((position + dir).coords.into()) {
-                    if !rooms.contains(&room) {
-                        rooms.push(room);
-                    }
-                }
-            }
-            doors.list[i].zones = zones;
-            doors.list[i].rooms = rooms;
-            doors.list[i].zone = self.layout.zone_at(position).unwrap_or(0);
-            if let Some(name) = cfg.name.as_deref() {
-                doors.named.insert(name, i);
             }
         }
+        doors.list[i].zones = zones;
+        doors.list[i].rooms = rooms;
+        doors.list[i].zone = self.layout.zone_at(position).unwrap_or(0);
+    }
+    /// A door that a plugin added to the map, with everything it is made of.
+    pub(super) fn add_doors(&mut self, net: u32, spawn: &Spawn) {
+        let known = self.doors.list.len();
+        self.bind_door_views(net, spawn);
+        for i in known..self.doors.list.len() {
+            self.finish_door(i);
+        }
+    }
+    /// Takes the doors of an object away again. Their numbers stay, or others would get them.
+    pub(super) fn remove_doors(&mut self, net: u32) {
+        let doors = &mut self.doors;
+        doors.targets.remove(&net);
+        doors.views.retain(|view, _| view.0 != net);
+        for i in 0..doors.list.len() {
+            if !doors.list[i].views.iter().any(|v| v.0 == net) {
+                continue;
+            }
+            let door = &mut doors.list[i];
+            doors.objects.remove(&door.key);
+            door.views.clear();
+            door.colliders.clear();
+            (door.zones, door.rooms, door.zone) = (Vec::new(), Vec::new(), 0);
+            door.position = Point::new(0., NOWHERE, 0.);
+            self.hazards.triggers.remove_crusher(i);
+        }
+    }
+
+    /// Resolve serialized references once every identity exists.
+    pub(super) fn finish_doors(&mut self) {
+        for i in 0..self.doors.list.len() {
+            self.finish_door(i);
+            if let Some(name) = self.doors.list[i].cfg.name.as_deref() {
+                self.doors.named.insert(name, i);
+            }
+        }
+        let doors = &mut self.doors;
         for airlock in &mut doors.airlocks {
             let [a, b] = airlock.keys.map(|k| doors.objects.get(&k).copied());
             airlock.a = a.unwrap_or(usize::MAX);
@@ -953,10 +1005,8 @@ impl World {
         if self.doors.timed.is_empty() || !self.round_started() {
             return;
         }
-        for t in &mut self.doors.timed {
-            t.1 -= dt;
-        }
-        while let Some(t) = self.doors.timed.iter().position(|t| t.1 <= 0.) {
+        self.doors.round_for += dt;
+        while let Some(t) = self.doors.timed.iter().position(|t| t.1 <= self.doors.round_for) {
             let (door, _, open) = self.doors.timed.swap_remove(t);
             self.door_change_lock(door, lock::SPECIAL_DOOR_FEATURE, false);
             if open && self.hub_ids().into_iter().any(|id| self.current_role(id).is_some_and(|r| r.role == crate::roles::RoleTypeId::Scp173)) {
@@ -1032,7 +1082,11 @@ impl World {
             // A broken leaf stays the business of the leaves of a checkpoint.
             8 if kind == Kind::Breakable => self.door_set_extra(i, 0, on),
             9 => self.door_set_scp106_passable(i, !on),
-            10 if kind == Kind::Checkpoint => self.door_set_sequence(i, value as u8),
+            // Plugins heard of it when one of them changed it.
+            10 if kind == Kind::Checkpoint => {
+                self.doors.list[i].vars.sequence = value as u8;
+                self.sync_door(i, 8);
+            }
             _ => {}
         }
         let d = &mut self.doors.list[i];
@@ -1073,6 +1127,7 @@ impl World {
             }
         }
         self.door_set_locks(i, new);
+        self.tell_later(|_| more::DoorLockSet { door: api::Door(i as u32), reason, on: state });
     }
 
     /// LockdownCommand: AdminCommand locks of every door, or of a zone.
@@ -1327,6 +1382,7 @@ impl World {
 
     /// DoorEvents.TriggerAction: PermanentDoorLocker and AirlockController listen.
     fn door_action(&mut self, i: usize, action: DoorAction, player: Option<u32>) {
+        self.tell_later(|_| more::DoorActed { door: api::Door(i as u32), action: action as u8, player: player.map(api::Player) });
         if matches!(action, DoorAction::Opened | DoorAction::Destroyed) {
             // SpawnablesDistributorBase.OnDoorAction.
             self.inventory.distributor.opened.push(i);
@@ -1379,6 +1435,7 @@ impl World {
     /// DoorEventOpenerExtension.OnDoorsTriggerred, raised by the warhead and
     /// LCZ decontamination. AirlockController subscribes as well.
     pub(crate) fn trigger_door_event(&mut self, event: OpenerEvent) {
+        self.tell_later(|_| more::DoorsTriggered { kind: event as u8 });
         let isolate = self.auth.config.isolate_zones_on_countdown;
         let lock_gates = self.auth.config.lock_gates_on_countdown;
         for i in 0..self.doors.len() {
@@ -1463,6 +1520,11 @@ impl World {
             self.interact_elevator(srv, player, target, collider);
             return;
         };
+        // DoorVariant.ServerInteract, which plugins call without a button that is there.
+        if let (Target::Door(i), true) = (found, self.used_by_plugin()) {
+            self.server_interact_door(srv, i, player, collider);
+            return;
+        }
         if !self.current_role(player).is_some_and(|r| r.role.is_alive()) {
             return;
         }
@@ -1534,14 +1596,16 @@ impl World {
         }
         let (by, door) = (Player(player), api::Door(i as u32));
         let asked = ask!(self, srv, PlayerInteractingDoor { player: by, door, can_open: permitted && !locked });
-        let Some(can_open) = asked.map(|e| e.can_open) else { return };
+        // A door that is locked says so, even if a plugin refused.
+        let refused = asked.is_none();
+        let Some(can_open) = asked.map(|e| e.can_open).or(locked.then_some(false)) else { return };
         if locked && !can_open {
             if self.doors.list[i].denied <= 0. {
                 self.doors.list[i].denied = DENIED_COOLDOWN;
                 self.lock_bypass_denied(srv, i);
                 self.permission_used(srv, callback, false, &self.door_requester(i));
             }
-            tell!(self, srv, PlayerInteractedDoor { player: by, door, can_open });
+            tell_more!(self, srv, !refused, PlayerInteractedDoor { player: by, door, can_open });
             return;
         }
         if !self.doors.allow_interacting(i) {

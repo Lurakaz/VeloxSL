@@ -10,6 +10,9 @@ using MapGeneration.Distributors;
 using VeloxSL.Bridge.Acts;
 using VeloxSL.Bridge.Engine;
 using Object = UnityEngine.Object;
+using Quaternion = UnityEngine.Quaternion;
+using Transform = UnityEngine.Transform;
+using Vector3 = UnityEngine.Vector3;
 
 namespace VeloxSL.Bridge.Game
 {
@@ -25,8 +28,34 @@ namespace VeloxSL.Bridge.Game
         }
         private static readonly Dictionary<uint, Shelf> shelves = new Dictionary<uint, Shelf>();
 
-        public static void Reset() { shelves.Clear(); all = new Shelf[0]; }
+        public static void Reset() { shelves.Clear(); all = new Shelf[0]; made.Clear(); }
+        /// <summary>A plugin takes a locker away that it had added to the map.</summary>
+        public static void Forget(BaseLocker locker)
+        {
+            foreach (var pair in new List<KeyValuePair<uint, Shelf>>(shelves)) if (Array.IndexOf(locker.Chambers, pair.Value.Chamber) >= 0) shelves.Remove(pair.Key);
+            all = new Shelf[0];
+        }
+        /// <summary>What is to be in a locker that a plugin adds. The server fills it in its first frame, like the game.</summary>
+        public static void Stock(uint id, Locker locker) => Act.Do(Act.Stock, w =>
+        {
+            w.UInt(id);
+            w.UInt((uint)locker.Loot.Length);
+            foreach (var loot in locker.Loot) { w.Int((int)loot.TargetItem); w.Int(loot.RemainingUses); w.Int(loot.MaxPerChamber); w.Int(loot.ProbabilityPoints); w.Int(loot.MinPerChamber); }
+            w.Int(locker.MinChambersToFill); w.Int(locker.MaxChambersToFill);
+            w.UInt((uint)locker.Chambers.Length);
+            foreach (var chamber in locker.Chambers)
+            {
+                var accepted = chamber.AcceptableItems ?? Array.Empty<ItemType>();
+                w.UInt((uint)accepted.Length);
+                foreach (var item in accepted) w.Int((int)item);
+            }
+        });
 
+        public static ItemPickupBase With(ushort serial)
+        {
+            foreach (var shelf in shelves.Values) if (shelf.Waiting.TryGetValue(serial, out var item) && item != null) return item;
+            return null;
+        }
         /// <summary>The copy of something that waited in a chamber until now.</summary>
         public static Mirror.NetworkIdentity Take(ushort serial)
         {
@@ -38,7 +67,7 @@ namespace VeloxSL.Bridge.Game
                 shelf.Chamber.ToBeSpawned.Remove(item);
                 if (item == null) return null;
                 shelf.Known.Add(item);
-                Copies.Initial(serial);
+                Keep(item, false);
                 return item.netIdentity;
             }
             return null;
@@ -76,7 +105,8 @@ namespace VeloxSL.Bridge.Game
             }
             foreach (var (serial, kind, rounds) in waiting)
             {
-                if (shelf.Waiting.ContainsKey(serial) || !(Make(shelf.Chamber, serial, kind, rounds) is ItemPickupBase item)) continue;
+                var place = shelf.Chamber.Spawnpoint;
+                if (shelf.Waiting.ContainsKey(serial) || place == null || !(Make(kind, serial, place.position, place.rotation, place, rounds) is ItemPickupBase item)) continue;
                 shelf.Waiting[serial] = item;
                 content.Add(item);
                 later.Add(item);
@@ -88,15 +118,35 @@ namespace VeloxSL.Bridge.Game
             shelf.Known.Clear();
             shelf.Known.UnionWith(now);
         }
-        private static ItemPickupBase Make(LockerChamber chamber, ushort serial, ItemType kind, ushort rounds)
+        /// <summary>Something the players only get later. What is in a chamber until then cannot be taken.</summary>
+        public static ItemPickupBase Make(ItemType kind, ushort serial, Vector3 position, Quaternion rotation, Transform chamber, ushort rounds)
         {
-            if (!InventorySystem.InventoryItemLoader.AvailableItems.TryGetValue(kind, out var template) || template.PickupDropModel == null || chamber.Spawnpoint == null) return null;
-            var item = Object.Instantiate(template.PickupDropModel, chamber.Spawnpoint.position, chamber.Spawnpoint.rotation);
-            item.transform.SetParent(chamber.Spawnpoint, true);
-            item.Info = new PickupSyncInfo(kind, template.Weight, serial, true);
-            if (item is AmmoPickup ammo) ammo.SavedAmmo = rounds;
+            if (!InventorySystem.InventoryItemLoader.AvailableItems.TryGetValue(kind, out var template) || template.PickupDropModel == null) return null;
+            var item = Object.Instantiate(template.PickupDropModel, position, rotation);
+            if (chamber != null) item.transform.SetParent(chamber, true);
+            item.Info = new PickupSyncInfo(kind, template.Weight, serial, chamber != null);
+            if (rounds != 0 && item is AmmoPickup ammo) ammo.SavedAmmo = rounds;
+            made[item] = Now(item);
             World.StartNow(World.Of<Body>(item.gameObject));
             return item;
+        }
+        /// <summary>What they were like at first.</summary>
+        private static readonly Dictionary<ItemPickupBase, (float Weight, bool Locked, ushort Rounds)> made = new Dictionary<ItemPickupBase, (float, bool, ushort)>(ReferenceComparer.Instance);
+        private static (float Weight, bool Locked, ushort Rounds) Now(ItemPickupBase item) => (item.Info.WeightKg, item.Info.Locked, item is AmmoPickup ammo ? ammo.SavedAmmo : (ushort)0);
+        /// <summary>The players get it now. What a plugin made of it stays.</summary>
+        public static void Keep(ItemPickupBase item, bool locks)
+        {
+            var now = Now(item);
+            if (made.TryGetValue(item, out var before) && made.Remove(item) && before.Equals(now)) return;
+            Copies.Then(() =>
+            {
+                if (!Pickups.There(item)) return;
+                var info = item.Info;
+                info.WeightKg = now.Weight;
+                if (locks) info.Locked = now.Locked;
+                item.NetworkInfo = info;
+                if (item is AmmoPickup ammo) ammo.NetworkSavedAmmo = now.Rounds;
+            });
         }
 
         /// <summary>What is found while the copies change has to wait until they are done.</summary>

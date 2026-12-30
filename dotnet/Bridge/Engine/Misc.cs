@@ -288,4 +288,17 @@ namespace VeloxSL.Bridge.Engine
         bool IEqualityComparer<object>.Equals(object a, object b) => ReferenceEquals(a, b);
         int IEqualityComparer<object>.GetHashCode(object o) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(o);
     }
+
+    /// <summary>Nobody hears it, but whoever makes a sound goes on with what it got.</summary>
+    [On(typeof(AudioClip))]
+    internal static class ClipPatches
+    {
+        [Replace]
+        static AudioClip Construct_Internal()
+        {
+            var made = (AudioClip)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(AudioClip));
+            World.Add(new Thing(), made);
+            return made;
+        }
+    }
 }

@@ -525,10 +525,7 @@ impl World {
                         failures += 1;
                         continue;
                     }
-                    srv.kick(
-                        self.sessions[&id].conn,
-                        &format!("You have been kicked. Reason: {reason}"),
-                    );
+                    self.kick_player(srv, n, id, &reason);
                 }
                 if failures > 0 {
                     return Err(format!("Failed to execute the command! Failures: {failures}\nLast error log:\nInsufficient kick power."));
@@ -588,7 +585,7 @@ impl World {
                 }
                 "mute" | "unmute" | "imute" | "iunmute" => {
                     let intercom = command.starts_with('i');
-                    self.set_mute(srv, id, intercom, !command.contains("unmute"), true)?;
+                    self.set_mute(srv, id, intercom, !command.contains("unmute"), true, Some(n))?;
                 }
                 _ => unreachable!(),
             }
@@ -706,12 +703,16 @@ impl World {
         intercom: bool,
         muted: bool,
         lasting: bool,
+        by: Option<Option<u32>>,
     ) -> Result<(), String> {
         let player = Player(id);
-        let allowed = if muted {
-            allowed!(self, srv, PlayerMuting { player, intercom })
-        } else {
-            allowed!(self, srv, PlayerUnmuting { player, intercom })
+        // LabAPI's plugins only hear of the commands, with who gave them.
+        self.lab_extra(&by.flatten());
+        let allowed = match (muted, by.is_some()) {
+            (true, true) => allowed!(self, srv, PlayerMuting { player, intercom }),
+            (false, true) => allowed!(self, srv, PlayerUnmuting { player, intercom }),
+            (true, false) => ask_others!(self, srv, PlayerMuting { player, intercom }).is_some(),
+            (false, false) => ask_others!(self, srv, PlayerUnmuting { player, intercom }).is_some(),
         };
         let Some(s) = self.sessions.get_mut(&id).filter(|_| allowed) else { return Ok(()) };
         if let (true, Some(store), Some(user)) = (lasting, &self.auth.moderation, &s.user) {
@@ -720,10 +721,12 @@ impl World {
         let flag = if intercom { 2 } else { 1 };
         s.mutes.0 = if muted { s.mutes.0 | flag } else { s.mutes.0 & !flag };
         srv.send_bytes(s.conn, crate::wire::mute_message(s.mutes.0).as_slice(), sl_core::RELIABLE);
-        if muted {
-            tell!(self, srv, PlayerMuted { player, intercom });
-        } else {
-            tell!(self, srv, PlayerUnmuted { player, intercom });
+        self.lab_extra(&by.flatten());
+        match (muted, by.is_some()) {
+            (true, true) => tell!(self, srv, PlayerMuted { player, intercom }),
+            (false, true) => tell!(self, srv, PlayerUnmuted { player, intercom }),
+            (true, false) => tell_others!(self, srv, PlayerMuted { player, intercom }),
+            (false, false) => tell_others!(self, srv, PlayerUnmuted { player, intercom }),
         }
         Ok(())
     }
@@ -1111,7 +1114,7 @@ impl World {
                 let role = parse_role(arg)
                     .filter(|&r| crate::templates::template(r, self.holiday).is_some())
                     .ok_or("Invalid role ID / name.")?;
-                if crate::inventory::loadout(role).is_none() {
+                if self.plugins.rules.loadout(role).is_none() {
                     return Err("Specified role does not have a defined inventory.".into());
                 }
                 let reset = rest

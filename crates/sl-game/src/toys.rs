@@ -911,6 +911,7 @@ impl World {
             return false;
         };
         let (player, toy) = (Player(attacker), api::Toy(net));
+        self.show_damage(handler);
         let asked = ask!(self, srv, ShootingTargetDamaging { player, toy, amount: handler.damage });
         let Some(amount) = asked.map(|e| e.amount) else { return false };
         let handler = &DamageHandler { damage: amount, ..handler.clone() };
@@ -926,6 +927,7 @@ impl World {
                 srv.send_target_rpc(Some(session.conn), net, 0, hash, w.as_slice(), RELIABLE);
             }
         }
+        self.show_damage(handler);
         tell!(self, srv, ShootingTargetDamaged { player, toy, amount });
         true
     }

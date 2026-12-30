@@ -40,6 +40,7 @@ namespace VeloxSL.Bridge.Game
                 module.ModuleReady = true;
             }
             Connect(role, hub);
+            Abilities.Begin(role);
         }
 
         /// <summary>What belongs into a field, by the role and its player.</summary>

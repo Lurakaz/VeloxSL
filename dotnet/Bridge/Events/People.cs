@@ -40,10 +40,10 @@ namespace VeloxSL.Bridge.Events
             }, (a, e) => { e.Reason = a.Reason ?? ""; e.Seconds = Math.Max(0, a.Duration); });
             Also<P.PlayerBanning>(() => Patched.Is(nameof(BanPlayer.BanUser)));
             After(PlayerEvents.Banned, (P.PlayerBanned e) => new(Of.Hub(e.Player), Of.Hub(e.Player)?.authManager.UserId, Of.Who(e.Issuer), e.Reason, (long)e.Seconds));
-            Before(PlayerEvents.Muting, (P.PlayerMuting e) => new(Of.Hub(e.Player), Players.Host, e.Intercom));
-            After(PlayerEvents.Muted, (P.PlayerMuted e) => new(Of.Hub(e.Player), Players.Host, e.Intercom));
-            Before(PlayerEvents.Unmuting, (P.PlayerUnmuting e) => new(Of.Hub(e.Player), Players.Host, e.Intercom));
-            After(PlayerEvents.Unmuted, (P.PlayerUnmuted e) => new(Of.Hub(e.Player), Players.Host, e.Intercom));
+            Before(PlayerEvents.Muting, (P.PlayerMuting e) => new(Of.Hub(e.Player), More(Admin) ?? Players.Host, e.Intercom));
+            After(PlayerEvents.Muted, (P.PlayerMuted e) => new(Of.Hub(e.Player), More(Admin) ?? Players.Host, e.Intercom));
+            Before(PlayerEvents.Unmuting, (P.PlayerUnmuting e) => new(Of.Hub(e.Player), More(Admin) ?? Players.Host, e.Intercom));
+            After(PlayerEvents.Unmuted, (P.PlayerUnmuted e) => new(Of.Hub(e.Player), More(Admin) ?? Players.Host, e.Intercom));
             Before(PlayerEvents.ReportingCheater, (P.CheaterReporting e) => new(Of.Hub(e.Player), Of.Hub(e.Target), e.Reason), (a, e) =>
             {
                 if (a.Reason != e.Reason) Give(w => w.Text(a.Reason ?? ""));
@@ -136,12 +136,12 @@ namespace VeloxSL.Bridge.Events
             After(PlayerEvents.SpawnedRagdoll, (P.RagdollSpawned e) => Of.Ragdoll(e.Ragdoll) is PlayerRoles.Ragdolls.BasicRagdoll body ? new(Of.Hub(e.Player), body, Damages.Read(Extra, e.Damage)) : null);
 
             Before(PlayerEvents.Escaping, (P.PlayerEscaping e) => new(Of.Hub(e.Player), (RoleTypeId)(int)e.Old, (RoleTypeId)(int)e.Role, (Escape.EscapeScenarioType)(int)e.Scenario, Zone(e.Player)),
-                (a, e) => { e.Role = (P.RoleTypeId)(int)a.NewRole; if (a.EscapeScenario == Escape.EscapeScenarioType.None) e.Allowed = false; });
+                (a, e) => { e.Role = (P.RoleTypeId)(int)a.NewRole; e.Scenario = (P.EscapeScenario)(int)a.EscapeScenario; });
             After(PlayerEvents.Escaped, (P.PlayerEscaped e) => new(Of.Hub(e.Player), (RoleTypeId)(int)e.Old, (RoleTypeId)(int)e.Role, (Escape.EscapeScenarioType)(int)e.Scenario, Zone(e.Player)));
             Before(PlayerEvents.Cuffing, (P.PlayerCuffing e) => new(Of.Hub(e.Player), Of.Hub(e.Target)));
             After(PlayerEvents.Cuffed, (P.PlayerCuffed e) => new(Of.Hub(e.Player), Of.Hub(e.Target)));
             // The game only tells of what players do.
-            Before(PlayerEvents.Uncuffing, (P.PlayerUncuffing e) => e.Player is null ? null : new(Of.Hub(e.Player), Of.Hub(e.Target), true));
+            Before(PlayerEvents.Uncuffing, (P.PlayerUncuffing e) => e.Player is null ? null : new(Of.Hub(e.Player), Of.Hub(e.Target), Marked));
             After(PlayerEvents.Uncuffed, (P.PlayerUncuffed e) => e.Player is null ? null : new(Of.Hub(e.Player), Of.Hub(e.Target), true));
             Before(PlayerEvents.UpdatingEffect, (P.PlayerUpdatingEffect e) => new(Of.Hub(e.Player), Effects.Of(e.Player, e.Effect), (byte)e.Intensity, e.Seconds), (a, e) => { e.Intensity = a.Intensity; e.Seconds = a.Duration; });
             After(PlayerEvents.UpdatedEffect, (P.PlayerUpdatedEffect e) => new(Of.Hub(e.Player), Effects.Of(e.Player, e.Effect), (byte)e.Intensity, e.Seconds));
@@ -151,7 +151,8 @@ namespace VeloxSL.Bridge.Events
             After(PlayerEvents.Jumped, (P.PlayerJumped e) => new(Of.Hub(e.Player), e.Strength));
             After(PlayerEvents.MovementStateChanged, (P.PlayerChangedMovement e) => new(Of.Hub(e.Player), (PlayerMovementState)(int)e.Old, (PlayerMovementState)(int)e.State));
             After(PlayerEvents.RoomChanged, (P.PlayerChangedRoom e) => new(Of.Hub(e.Player), Of.Room(e.Old), Of.Room(e.Room)));
-            After(PlayerEvents.ZoneChanged, (P.PlayerChangedZone e) => new(Of.Hub(e.Player), (FacilityZone)(int)e.Old, (FacilityZone)(int)e.Zone));
+            // Nobody goes from one zone to another by dying or by coming back.
+            After(PlayerEvents.ZoneChanged, (P.PlayerChangedZone e) => e.Old == P.FacilityZone.None || e.Zone == P.FacilityZone.None ? null : new(Of.Hub(e.Player), (FacilityZone)(int)e.Old, (FacilityZone)(int)e.Zone));
             Before(PlayerEvents.TogglingNoclip, (P.PlayerTogglingNoclip e) => new(Of.Hub(e.Player), e.Enabled));
             After(PlayerEvents.ToggledNoclip, (P.PlayerToggledNoclip e) => new(Of.Hub(e.Player), e.Enabled));
             Before(PlayerEvents.EnteringPocketDimension, (P.PlayerEnteringPocket e) => new(Of.Hub(e.Player)));
@@ -162,8 +163,9 @@ namespace VeloxSL.Bridge.Events
             After(PlayerEvents.EnteredHazard, (P.PlayerEnteredHazard e) => new(Of.Hub(e.Player), Of.Hazard(e.Hazard)));
             After(PlayerEvents.LeftHazard, (P.PlayerLeftHazard e) => Of.Hazard(e.Hazard) is Hazards.EnvironmentalHazard hazard ? new(Of.Hub(e.Player), hazard) : null);
 
-            Before(PlayerEvents.UsingIntercom, (P.PlayerUsingIntercom e) => new(Of.Hub(e.Player), (PlayerRoles.Voice.IntercomState)(int)e.State));
-            After(PlayerEvents.UsedIntercom, (P.PlayerUsedIntercom e) => new(Of.Hub(e.Player), (PlayerRoles.Voice.IntercomState)(int)e.State));
+            // The game asks before anything changes, and tells when it is over.
+            Before(PlayerEvents.UsingIntercom, (P.PlayerUsingIntercom e) => new(Of.Hub(e.Player), e.State == P.IntercomState.Starting ? PlayerRoles.Voice.IntercomState.Ready : (PlayerRoles.Voice.IntercomState)(int)e.State));
+            After(PlayerEvents.UsedIntercom, (P.PlayerUsedIntercom e) => e.State == P.IntercomState.Cooldown ? new(Of.Hub(e.Player), PlayerRoles.Voice.IntercomState.Cooldown) : null);
         }
 
         /// <summary>The last life that began at a place the server chose.</summary>
@@ -340,12 +342,29 @@ namespace VeloxSL.Bridge.Events
         }
         [Before] static bool PreauthDisableIdleMode() => !Gate.Asking;
     }
+    /// <summary>Which effects a player has, and in what order, depends on the version of the game and on the holidays. The names are always the same.</summary>
     internal static class Effects
     {
+        private static readonly Dictionary<Type, P.Effect?> numbers = new Dictionary<Type, P.Effect?>();
+        private static readonly Dictionary<P.Effect, Type> types = new Dictionary<P.Effect, Type>();
+        public static P.Effect? Number(CustomPlayerEffects.StatusEffectBase effect)
+        {
+            var type = effect.GetType();
+            if (!numbers.TryGetValue(type, out var number)) numbers[type] = number = Enum.TryParse(type.Name, out P.Effect known) ? known : (P.Effect?)null;
+            return number;
+        }
         public static CustomPlayerEffects.StatusEffectBase Of(P.Player player, P.Effect effect)
         {
-            var all = Copies.Hub(player)?.playerEffectsController.AllEffects;
-            return all != null && (int)effect < all.Length ? all[(int)effect] : null;
+            var controller = Copies.Hub(player)?.playerEffectsController;
+            if (controller == null || controller.AllEffects == null) return null;
+            if (types.TryGetValue(effect, out var type)) return controller._effectsByType.TryGetValue(type, out var found) ? found : null;
+            foreach (var one in controller.AllEffects)
+            {
+                if (Number(one) != effect) continue;
+                types[effect] = one.GetType();
+                return one;
+            }
+            return null;
         }
     }
     /// <summary>LabAPI shows a body before it appears. The server has none at that moment.</summary>

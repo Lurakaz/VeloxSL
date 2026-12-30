@@ -1,7 +1,6 @@
 //! WorkstationController and the server-side range check used for attachment changes.
 use super::{Part, Spawn, Vec3, World};
 use crate::state::Workstation;
-use rapier3d::prelude::Point;
 use sl_core::Server;
 
 const OFFLINE: u8 = 0;
@@ -21,6 +20,9 @@ pub(super) struct Station {
 }
 
 impl Station {
+    pub(super) fn belongs_to(&self, net: u32) -> bool {
+        self.net == net
+    }
     fn in_range(&self, world: &World, srv: &Server, id: u32) -> bool {
         world.current_role(id).is_some_and(|r| r.role.is_alive())
             && srv.identity(id).is_some_and(|p| {
@@ -42,14 +44,15 @@ impl World {
             .find(|p| p.0 == activate)
             .expect("activation point")
             .1;
-        let world = |p: Vec3| (spawn.room_pose * Point::from(p)).coords.into();
+        let world = |p: Vec3| spawn.point(p).coords.into();
+        let status = self.get::<Workstation>(net, component).map_or(part.initial[0], |w| w.status);
         self.layout.stations.push(Station {
             net,
             component,
             position: world(part.pose.expect("station transform").0),
             activate,
             collider: world(point),
-            status: part.initial[0],
+            status,
             since: 0.,
             known: None,
         });
@@ -71,7 +74,8 @@ impl World {
     pub(crate) fn change_station(&mut self, srv: &Server, net: u32, status: Option<u8>, known: Option<u32>) {
         let Some(i) = self.layout.stations.iter().position(|s| s.net == net) else { return };
         match status {
-            Some(status) => self.set_station_status(i, status.min(ONLINE), srv.local_time()),
+            // Plugins use other numbers for one that nobody can use.
+            Some(status) => self.set_station_status(i, status, srv.local_time()),
             None => self.layout.stations[i].known = known,
         }
     }

@@ -107,6 +107,12 @@ fn holds(code: u32, (index, status): Condition) -> bool {
     (code & (1 << index) != 0) == (status != 0)
 }
 
+/// The number of the module that loads a kind of firearm.
+#[cfg(test)]
+pub(crate) fn reloader(kind: ItemType) -> u8 {
+    let def = definition(kind).unwrap();
+    def.modules.iter().position(|m| m.contains("ReloaderModule")).unwrap() as u8
+}
 fn definition(kind: ItemType) -> Option<&'static Definition> {
     template(kind)?.firearm.as_ref()
 }
@@ -529,6 +535,17 @@ impl Ctx<'_> {
     fn may_dry_fire(&mut self) -> bool {
         let (player, item, _) = self.handles();
         allowed!(self.world, self.srv, PlayerDryFiring { player, item })
+    }
+    /// PumpActionModule.UpdateServer: LabAPI's plugins hear of a shot, even if there is no round in any barrel.
+    fn may_pull_in_vain(&mut self) -> bool {
+        let (player, item, kind) = self.handles();
+        propose!(self.world, self.srv, false, true, PlayerShooting { player, item, kind }).allowed
+            && ask_others!(self.world, self.srv, PlayerDryFiring { player, item }).is_some()
+    }
+    fn tell_pulled_in_vain(&mut self) {
+        let (player, item, kind) = self.handles();
+        tell_more!(self.world, self.srv, false, PlayerShot { player, item, kind });
+        tell_others!(self.world, self.srv, PlayerDryFired { player, item });
     }
     fn tell_dry_fired(&mut self) {
         let (player, item, _) = self.handles();

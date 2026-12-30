@@ -4,7 +4,7 @@ use crate::{HashMap, V14};
 use super::{pickups::Info, template, ItemType, World};
 use crate::layout::{
     doors::{permissions::Requester, Policy},
-    geometry::{pose, slot, Pose, Scene, INTERACTABLE},
+    geometry::{pose, slot, Pose, Scene, Size, INTERACTABLE},
     rigs::{Instance, Mover},
 };
 use rapier3d::{
@@ -34,7 +34,7 @@ pub(crate) struct Data {
     /// ExperimentalWeaponLocker._globalLimits.
     limits: Vec<(i32, u32)>,
     /// LockerLoot: TargetItem, RemainingUses, MaxPerChamber, ProbabilityPoints, MinPerChamber.
-    loot: Vec<(i32, i32, i32, i32, i32)>,
+    loot: Vec<Loot>,
     min: i32,
     max: i32,
 }
@@ -141,6 +141,8 @@ pub(crate) struct Locker {
     component: usize,
     kind: Kind,
     data: &'static Data,
+    /// What a plugin wants in it instead.
+    own: Option<Own>,
     chambers: Vec<Chamber>,
     /// Remaining uses per loot entry.
     uses: Vec<i32>,
@@ -153,6 +155,30 @@ pub(crate) struct Locker {
     /// MicroHIDPedestal: _trackedPickup with its spawn pose, and !_hasHidDoorOpened.
     tracked: Option<(u32, WorldPose)>,
     hid_locked: bool,
+}
+
+/// LockerLoot as in [`Data`].
+type Loot = (i32, i32, i32, i32, i32);
+/// Locker.Loot, MinChambersToFill and MaxChambersToFill, and AcceptableItems of every chamber.
+#[derive(Deserialize)]
+pub(crate) struct Own {
+    loot: Vec<Loot>,
+    min: i32,
+    max: i32,
+    accept: Vec<Vec<i32>>,
+}
+impl Locker {
+    fn loot(&self) -> &[Loot] {
+        self.own.as_ref().map_or(&self.data.loot, |own| &own.loot)
+    }
+    /// How many of the chambers get something, if not all of them do.
+    fn filled(&self) -> (i32, i32) {
+        self.own.as_ref().map_or((self.data.min, self.data.max), |own| (own.min, own.max))
+    }
+    fn accept(&self, chamber: usize) -> &[i32] {
+        let own = self.own.as_ref().and_then(|own| own.accept.get(chamber));
+        own.unwrap_or(&self.chambers[chamber].data.accept)
+    }
 }
 
 impl Sleeper for Locker {
@@ -177,6 +203,26 @@ pub(crate) struct Lockers {
     buttons: HashMap<ColliderHandle, (usize, usize, bool)>,
 }
 impl Lockers {
+    /// Whether a plugin added some that nobody filled yet.
+    pub(crate) fn unfilled(&self) -> bool {
+        self.filled < self.list.len()
+    }
+    /// What goes into one of those.
+    pub(crate) fn stock(&mut self, net: u32, own: Own) {
+        let Some(&l) = self.by_net.get(&net).filter(|&&l| l >= self.filled) else { return };
+        let locker = &mut self.list[l];
+        locker.uses = own.loot.iter().map(|l| l.1).collect();
+        locker.own = Some(own);
+    }
+    /// Forgets the locker of an object that a plugin takes away. Its number stays, or others would get it.
+    pub(crate) fn remove(&mut self, net: u32) {
+        let Some(l) = self.by_net.remove(&net) else { return };
+        self.buttons.retain(|_, button| button.0 != l);
+        let locker = &mut self.list[l];
+        (locker.net, locker.position) = (0, [f32::NAN; 3]);
+        locker.colliders.clear();
+        locker.solids.clear();
+    }
     /// Takes out what goes with a locker that a plugin destroys.
     pub(crate) fn empty(&mut self, net: u32) -> Vec<u32> {
         let mut gone = Vec::new();
@@ -234,6 +280,10 @@ impl Lockers {
         let waiting = c.to_spawn.iter().map(|t| (t.created, t.kind as i8, t.ammo));
         Some((c.content.iter().map(|c| c.0).collect(), waiting.collect()))
     }
+    /// What the item is that waits with this serial for somebody to open its chamber.
+    pub(crate) fn kind(&self, created: u16) -> Option<ItemType> {
+        self.list.iter().flat_map(|l| &l.chambers).flat_map(|c| &c.to_spawn).find(|t| t.created == created).map(|t| t.kind)
+    }
     /// What plugins for LabAPI see of a chamber and can change with [`World::set_chamber_value`].
     pub(crate) fn chamber_values(&self, locker: usize, chamber: usize) -> Option<[f64; 4]> {
         let c = self.list.get(locker)?.chambers.get(chamber)?;
@@ -282,7 +332,7 @@ impl Lockers {
         (net, component): (u32, usize),
         kind: &str,
         data: &'static Data,
-        root: Pose,
+        (root, size): (Pose, Option<Size>),
         colliders: Vec<(u8, [f32; 3])>,
         scene: &Scene,
     ) {
@@ -305,7 +355,8 @@ impl Lockers {
             .iter()
             .map(|c| {
                 let mut bones = c.bones.iter().map(|&b| u8::try_from(b).ok());
-                let mut world = |&(p, q): &crate::layout::LocalPose| (root * pose(p, q), bones.next().flatten());
+                let at = |part: Pose| size.map_or_else(|| root * part, |size| size.pose(part));
+                let mut world = |&(p, q): &crate::layout::LocalPose| (at(pose(p, q)), bones.next().flatten());
                 Chamber {
                 data: c,
                 perms: c.perms,
@@ -314,7 +365,8 @@ impl Lockers {
                 overrides: c.overrides.iter().map(|(items, p)| (items.as_slice(), world(p))).collect(),
                 drawer: c.waypoint.as_ref().map(|(p, center, extents)| {
                     let (rest, bone) = world(p);
-                    let (center, extents) = ((*center).into(), (*extents).into());
+                    let by = size.map_or(Vector::repeat(1.), |size| size.of(&pose(p.0, p.1)));
+                    let (center, extents) = (Vector::from(*center).component_mul(&by), Vector::from(*extents).component_mul(&by));
                     Drawer { rest, bone, center, extents, id: None, moving: false, adopted: Vec::new() }
                 }),
                 mover: c.rig.map(|rig| Mover::new(rig, root)),
@@ -341,6 +393,7 @@ impl Lockers {
             component,
             kind,
             data,
+            own: None,
             chambers,
             uses: data.loot.iter().map(|l| l.1).collect(),
             colliders,
@@ -392,10 +445,10 @@ impl World {
     fn fill_locker(&mut self, srv: &mut Server, l: usize) {
         let locker = &self.inventory.lockers.list[l];
         let mut list: Vec<usize> = (0..locker.chambers.len()).collect();
-        let data = locker.data;
-        if data.min != 0 && data.max >= data.min {
-            let remove = list.len() as i32 - crate::unity_random::stream().int(data.min, data.max + 1);
-            for _ in 0..remove {
+        let (min, max) = locker.filled();
+        if min != 0 && max >= min {
+            let remove = list.len() as i32 - crate::unity_random::stream().int(min, max.saturating_add(1));
+            for _ in 0..remove.min(list.len() as i32) {
                 let i = crate::unity_random::stream().index(list.len());
                 list.remove(i);
             }
@@ -418,7 +471,7 @@ impl World {
             let limit = data.limits.iter().find(|limit| limit.0 == *item);
             limit.is_none_or(|limit| lockers.globally.get(item).copied().unwrap_or_default() < limit.1)
         };
-        let items: Vec<i32> = data.loot.iter().map(|loot| loot.0).filter(under_limit).collect();
+        let items: Vec<i32> = lockers.list[l].loot().iter().map(|loot| loot.0).filter(under_limit).collect();
         if items.is_empty() {
             return;
         }
@@ -494,12 +547,12 @@ impl World {
     /// Locker.FillChamber.
     fn fill_chamber(&mut self, srv: &mut Server, l: usize, c: usize) {
         let locker = &self.inventory.lockers.list[l];
-        let accept = &locker.chambers[c].data.accept;
+        let accept = locker.accept(c);
         // Locker.Start of 14.2.9 replaces the flashlights at Halloween.
         let lanterns = V14 && matches!(self.holiday, crate::layout::Holiday::Halloween);
         let target = |item: i32| if lanterns && item == ItemType::Flashlight as i32 { ItemType::Lantern as i32 } else { item };
         let mut list = Vec::new();
-        for (i, loot) in locker.data.loot.iter().enumerate() {
+        for (i, loot) in locker.loot().iter().enumerate() {
             if locker.uses[i] > 0 && (accept.is_empty() || accept.contains(&target(loot.0))) {
                 for _ in 0..=loot.3 {
                     list.push(i);
@@ -510,9 +563,9 @@ impl World {
             return;
         }
         let i = list[crate::unity_random::stream().index(list.len())];
-        let (item, _, max, _, min) = locker.data.loot[i];
+        let (item, _, max, _, min) = locker.loot()[i];
         let item = target(item);
-        let amount = crate::unity_random::stream().int(min, max + 1);
+        let amount = crate::unity_random::stream().int(min, max.saturating_add(1).max(min));
         if let Some(kind) = ItemType::from_i32(item) {
             self.chamber_spawn_item(srv, l, c, kind, amount, 0);
         }
@@ -537,7 +590,8 @@ impl World {
             };
             let first = chamber.data.first;
             let position = components(&point.0).0.into();
-            let Some(asked) = ask!(self, srv, ItemSpawning { kind, position }) else {
+            // In the game nobody hears of what gets into lockers.
+            let Some(asked) = ask_others!(self, srv, ItemSpawning { kind, position }) else {
                 continue;
             };
             let kind = asked.kind;
@@ -578,7 +632,7 @@ impl World {
             // LockerChamber.SpawnItem: BodiesToUnfreeze.
             body.frozen = frozen;
         }
-        tell!(self, srv, ItemSpawned { pickup: api::Pickup(net), kind });
+        tell_others!(self, srv, ItemSpawned { pickup: api::Pickup(net), kind });
         Some(net)
     }
 

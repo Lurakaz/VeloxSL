@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using PlayerRoles.FirstPersonControl.NetworkMessages;
 using VeloxSL.Bridge.Server;
 using P = Patina;
 
@@ -17,7 +18,7 @@ namespace VeloxSL.Bridge.Game
         {
             Prescan, AdminConfig, Title, TitleCommand, PlayerLists, AdminData, Authenticated, Sight,
             Consumed, Goggles, MicroExplodes, MicroEnergy, HatCooldown, Thrown, Dropped, BladeKill, BladeRevives, Lockers, Achieved, Detonated, Footstep, SearchTime, MayPickUp, Damage,
-            Strangle, Flashed, Terminated, DoorOpens, VoiceSent, VoiceHeard, Roles, Deadman, Unit, Hint, Struck, Wear, Blast, Swing, Primed,
+            Strangle, Flashed, Terminated, DoorOpens, VoiceSent, VoiceHeard, Roles, Deadman, Unit, Hint, Struck, Wear, Blast, Swing, Primed, Posing,
         }
         /// <summary>Where the numbers for these begin among those of the events.</summary>
         public const int First = 1 << 21;
@@ -62,6 +63,8 @@ namespace VeloxSL.Bridge.Game
         private static T Judge<T>(Patched.Kind how, T own, Func<T> call) => (how & Patched.Kind.Inside) != 0 ? call() : Gate.Judge(own, call);
 
         private static (ulong, ulong) told;
+        /// <summary>Those who say what role somebody is shown with. Nobody tells when they change.</summary>
+        private static Delegate posing;
         private static bool changed = true;
         /// <summary>Plugins patched something, or no longer do.</summary>
         public static void Choose() => changed = true;
@@ -69,6 +72,7 @@ namespace VeloxSL.Bridge.Game
         public static void Look()
         {
             Round();
+            if (!ReferenceEquals(FpcServerPositionDistributor._roleSyncEvent, posing)) { posing = FpcServerPositionDistributor._roleSyncEvent; changed = true; }
             if (!changed) return;
             changed = false;
             var wanted = (0ul, 0ul);

@@ -719,9 +719,9 @@ impl World {
         };
         panes.dedup_by_key(|p| p.window);
         if !panes.is_empty() {
-            let attacker = self.footprint(owner);
+            let h = DamageHandler::new(Kind::MicroHid { mode, prevent_ragdoll: false }, settings.damage * dt, self.footprint(owner));
             for pane in panes {
-                if self.damage_window(srv, pane.window, settings.damage * dt, Some(&attacker)) {
+                if self.damage_window(srv, pane.window, h.damage, Some(&h)) {
                     self.sized_hitmarker(srv, owner, HITMARKER_SIZE, true);
                 }
             }

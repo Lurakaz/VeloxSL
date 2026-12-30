@@ -80,6 +80,7 @@ events! {
     /// Comes with every frame. Change `players`: whom the hazard goes on to do something to.
     change HazardStaying { hazard: Hazard, players: Vec<Player> }
     cancel ItemThrowing { player: Player, pickup: Pickup }
+    after ItemThrown { player: Player, pickup: Pickup }
     /// `kind`: 0 killing an enemy, 1 escaping, 2 a generator, 3 damage to an SCP, 4 an item of an SCP.
     /// Change `player`, `faction`, `influence`, `time` and `show`.
     cancel ObjectiveCompleting { player: Player, kind: u8, faction: Faction, influence: f32, time: f32, target: Option<Player>, generator: Option<Generator>, item: Option<Item>, old: RoleTypeId, new: RoleTypeId, show: bool }
@@ -204,4 +205,22 @@ events! {
     cancel ShotLanding { player: Player, item: Item, hits: Vec<(u8, u32, u8, Vec3, Vec3, f32)>, kept: Vec<bool> }
     /// The round is over, and its summary comes next. Change `show`.
     change SummaryShowing { leading: LeadingTeam, show: bool }
+    /// Somebody is gone, who may never have been a player. A new round does not end connections.
+    after ConnectionLost { connection: i32 }
+    /// Somebody did nothing for too long and is about to be kicked.
+    after AfkKicking { player: Player }
+    /// DoorEvents.TriggerAction: a door opened, closed or broke, let nobody in, or was locked or unlocked.
+    after DoorActed { door: Door, action: u8, player: Option<Player> }
+    /// DoorVariant.ServerChangeLock, whether or not it changed something.
+    after DoorLockSet { door: Door, reason: u16, on: bool }
+    /// The warhead or the decontamination opens and locks doors.
+    after DoorsTriggered { kind: u8 }
+    /// SCP-079 opened or closed a door (0), or a lockdown locked one (1).
+    after ComputerUsedDoor { player: Player, door: Door, kind: u8 }
+    /// A flamingo called.
+    after Vocalized { player: Player }
+    /// A shot did its damage. The hits are those of ShotLanding.
+    after ShotLanded { player: Player, item: Item, hits: Vec<(u8, u32, u8, Vec3, Vec3, f32)> }
+    /// An item of the map was made that waits for somebody to open a door.
+    after ItemHidden { serial: u32 }
 }

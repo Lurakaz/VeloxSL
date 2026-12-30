@@ -77,8 +77,10 @@ impl World {
                 timer.elapsed = self.auth.config.constantly_check_afk.then_some(0.);
             } else if elapsed >= limit {
                 timer.elapsed = None;
-                if let Some(s) = self.sessions.get(&id).filter(|s| !s.dummy) {
-                    srv.kick(s.conn, &format!("You have been kicked. Reason: {}", self.auth.config.afk_kick_message));
+                if self.sessions.get(&id).is_some_and(|s| !s.dummy) {
+                    lab_tell!(self, srv, AfkKicking { player: sl_plugin::api::Player(id) });
+                    let message = self.auth.config.afk_kick_message.clone();
+                    self.kick_player(srv, None, id, &message);
                 }
             }
         }

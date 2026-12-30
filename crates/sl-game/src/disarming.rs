@@ -136,17 +136,21 @@ impl World {
             return;
         }
         let (by, prisoner) = (Player(id), Player(target));
-        if disarm && self.can_start_disarming(id, target) {
-            if allowed!(self, srv, PlayerCuffing { player: by, target: prisoner }) {
+        // LabAPI's plugins hear of the try, whether it can be done or not.
+        if disarm {
+            let can = self.can_start_disarming(id, target);
+            if propose!(self, srv, can, true, PlayerCuffing { player: by, target: prisoner }).allowed && can {
                 self.set_disarmed(srv, target, Some(id));
                 self.achievements_disarmed(srv, id, target);
                 tell!(self, srv, PlayerCuffed { player: by, target: prisoner });
             }
-        } else if !disarm && self.can_undisarm(id, target)
-            && allowed!(self, srv, PlayerUncuffing { player: Some(by), target: prisoner })
-        {
-            self.set_disarmed(srv, target, None);
-            tell!(self, srv, PlayerUncuffed { player: Some(by), target: prisoner });
+        } else {
+            let can = self.can_undisarm(id, target);
+            self.lab_extra(&can);
+            if propose!(self, srv, can, true, PlayerUncuffing { player: Some(by), target: prisoner }).allowed && can {
+                self.set_disarmed(srv, target, None);
+                tell!(self, srv, PlayerUncuffed { player: Some(by), target: prisoner });
+            }
         }
     }
 
@@ -171,7 +175,8 @@ impl World {
                 return self.sync_disarmed(srv);
             }
             let scp = self.current_role(id).is_some_and(|r| r.role.team() == Team::Scps);
-            if !allowed!(self, srv, PlayerUncuffing { player: Some(by), target: prisoner }) || scp {
+            self.lab_extra(&!scp);
+            if !propose!(self, srv, !scp, true, PlayerUncuffing { player: Some(by), target: prisoner }).allowed || scp {
                 return;
             }
             self.set_disarmed(srv, target, None);

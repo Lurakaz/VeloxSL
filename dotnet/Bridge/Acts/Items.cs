@@ -30,12 +30,16 @@ namespace VeloxSL.Bridge.Acts
     {
         public const byte Magazine = 0, Chambered = 1, Cocked = 2, Bolt = 3, Code = 4, Light = 5, Battery = 6, Range = 7, Enabled = 8, Energy = 9, Broken = 10, Charges = 11, Damage = 12, Wear = 13,
             Phase = 14, Wind = 15, Mode = 16, Since = 17, Held = 18, Charging = 19, Worn = 20, Tier = 21, Experience = 22, Busy = 23, Firing = 24, Chambers = 25, Single = 26, Size = 27, Resurrects = 28, State = 29, Aim = 30;
+        /// <summary>What plugins wrote while the game waited for an answer. It happens after that, but they want to read it at once.</summary>
+        public static readonly Dictionary<(ushort Serial, byte Field), double> Soon = new Dictionary<(ushort, byte), double>();
+        public static void Later(ushort serial, byte field, double value) { if (!Copies.Calm && !Handlers.Quiet) { Soon[(serial, field)] = value; Players.Promising = true; } }
         private static readonly double[] last = new double[32];
         private static ushort of;
         private static int version = -1;
         public static double Get(ushort serial, byte field, double otherwise = 0)
         {
             if (serial == 0) return otherwise;
+            if (Soon.Count > 0 && Soon.TryGetValue((serial, field), out var soon)) return soon;
             if (of != serial || version != Native.Version)
             {
                 (of, version) = (serial, Native.Version);
@@ -47,7 +51,18 @@ namespace VeloxSL.Bridge.Acts
             }
             return double.IsNaN(last[field]) ? otherwise : last[field];
         }
-        public static void Set(ushort serial, byte field, double value) => Act.Do(Act.SetItem, w => { w.UInt(serial); w.Byte(field); w.Double(value); });
+        public static void Set(ushort serial, byte field, double value)
+        {
+            Later(serial, field, value);
+            Act.Do(Act.SetItem, w => { w.UInt(serial); w.Byte(field); w.Double(value); });
+        }
+        /// <summary>The rounds in a magazine. If there is none, one is put in.</summary>
+        public static void SetMagazine(ushort serial, int rounds)
+        {
+            rounds = Math.Max(0, rounds);
+            Later(serial, Magazine, rounds + 1);
+            Item(serial).Magazine = rounds;
+        }
         public static P.Item Item(ushort serial) => new P.Item(serial);
         public static ushort Of(SubcomponentBase part) => part.Item != null ? part.Item.ItemSerial : (ushort)0;
     }
@@ -62,9 +77,9 @@ namespace VeloxSL.Bridge.Acts
             if (player is null || Handlers.Quiet || !InventoryItemLoader.AvailableItems.TryGetValue(type, out var template)) return null;
             if (template.Category == ItemCategory.Ammo) { Players.SetAmmo(inv, type, Players.GetAmmo(inv, type) + 1); return null; }
             if (itemSerial == 0) itemSerial = ItemSerialGenerator.GenerateNext();
-            player.Give(itemSerial, Kind(type));
+            Act.Do(Act.Give, w => { w.UInt(player.Id); w.UInt(itemSerial); w.Byte((byte)(sbyte)(int)type); w.Byte((byte)addReason); w.UInt(pickup == null ? 0 : pickup.netId); });
             // During an event it comes later, but plugins expect it to be there.
-            return Players.Item(itemSerial) ?? Players.Expect(inv._hub, itemSerial, type);
+            return Players.Item(itemSerial) ?? Players.Expect(inv._hub, itemSerial, type, addReason);
         }
         [Replace] static void ServerRemoveItem(Inventory inv, ushort itemSerial, ItemPickupBase ipb) => Values.Item(itemSerial).Remove();
         [Replace] static ItemPickupBase ServerDropItem(Inventory inv, ushort itemSerial) => Drop(itemSerial);
@@ -153,18 +168,26 @@ namespace VeloxSL.Bridge.Acts
     internal static class MagazinePatches
     {
         [Replace] static int get_AmmoStored(MagazineModule self) => Math.Max(0, (int)Values.Get(Values.Of(self), Values.Magazine) - 1);
-        [Replace] static void set_AmmoStored(MagazineModule self, int value) => Values.Item(Values.Of(self)).Magazine = Math.Max(0, value);
+        [Replace] static void set_AmmoStored(MagazineModule self, int value) => Values.SetMagazine(Values.Of(self), value);
         [Replace] static bool get_MagazineInserted(MagazineModule self) => Values.Get(Values.Of(self), Values.Magazine) > 0;
         [Replace] static bool GetMagazineInserted(ushort serial) => Values.Get(serial, Values.Magazine) > 0;
         [Replace] static int get_AmmoMax(MagazineModule self) => Size(self, self._defaultCapacity);
         /// <summary>How many rounds go into a firearm. The server knows that, unless patches say what its attachments do.</summary>
         public static int Size(FirearmSubcomponentBase part, int plain) =>
-            Tuned.Fitted() && part.Firearm != null ? plain + (int)part.Firearm.AttachmentsValue(AttachmentParam.MagazineCapacityModifier) : (int)Values.Get(Values.Of(part), Values.Size);
+            part.Firearm != null && (Tuned.Fitted() || part is MagazineModule magazine && Tuned.Resized(magazine)) ? plain + (int)part.Firearm.AttachmentsValue(AttachmentParam.MagazineCapacityModifier) : (int)Values.Get(Values.Of(part), Values.Size);
         [Replace] static void ServerModifyAmmo(MagazineModule self, int amt) => self.AmmoStored += amt;
+        [Replace] static void ServerSetInstanceAmmo(MagazineModule self, ushort serial, int amount) => Values.SetMagazine(serial, amount);
         [Replace] static int GetAmmoStoredForSerial(MagazineModule self, ushort serial) => Math.Max(0, (int)Values.Get(serial, Values.Magazine) - 1);
-        [Replace] static void ServerInsertEmptyMagazine(MagazineModule self) => Values.Item(Values.Of(self)).Magazine = 0;
+        [Replace] static void ServerInsertEmptyMagazine(MagazineModule self) => Values.SetMagazine(Values.Of(self), 0);
         [Replace] static void ServerRemoveMagazine(MagazineModule self) => Values.Set(Values.Of(self), Values.Magazine, 0);
-        [Replace] static void ServerResyncData(MagazineModule self) { }
+        /// <summary>What somebody wrote into the game's own list goes out with this.</summary>
+        [Replace] static void ServerResyncData(MagazineModule self)
+        {
+            foreach (var pair in MagazineModule.SyncData)
+                if (pair.Value > 0) Values.SetMagazine(pair.Key, pair.Value - 1);
+                else Values.Set(pair.Key, Values.Magazine, 0);
+            MagazineModule.SyncData.Clear();
+        }
     }
     /// <summary>What a held weapon can be made to do.</summary>
     internal static class Working
@@ -334,7 +357,11 @@ namespace VeloxSL.Bridge.Acts
     internal static class RadioPatches
     {
         [Replace] static byte get_BatteryPercent(RadioItem self) => (byte)Mathf.RoundToInt((float)Values.Get(self.ItemSerial, Values.Battery, self._battery * 100));
-        [Replace] static void set_BatteryPercent(RadioItem self, byte value) => Values.Item(self.ItemSerial).Battery = value;
+        [Replace] static void set_BatteryPercent(RadioItem self, byte value)
+        {
+            Values.Later(self.ItemSerial, Values.Battery, value);
+            Values.Item(self.ItemSerial).Battery = value;
+        }
         [Replace] static bool get_IsUsable(RadioItem self) => Values.Get(self.ItemSerial, Values.Enabled) != 0 && Values.Get(self.ItemSerial, Values.Battery) > 0;
         [Replace] static RadioMessages.RadioRangeLevel get_RangeLevel(RadioItem self) => (RadioMessages.RadioRangeLevel)(sbyte)Values.Get(self.ItemSerial, Values.Range, 1);
     }

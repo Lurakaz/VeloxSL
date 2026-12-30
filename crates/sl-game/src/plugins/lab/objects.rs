@@ -7,7 +7,7 @@ use crate::{
     World,
 };
 use sl_core::{ComponentMeta, Identity, Server};
-use sl_mirror::NetworkWriter;
+use sl_mirror::{NetworkReader, NetworkWriter};
 use sl_plugin::{math::Quat, types::ItemType};
 
 /// A component the server has no code for. The clients get what the plugin writes.
@@ -81,7 +81,9 @@ impl World {
         } else if Self::is_hazard(asset) {
             self.spawn_given_hazard(srv, asset, point(place.0.into()), turn(place.1), states.first().map_or(&[][..], |s| s.1))
         } else {
-            Some(self.spawn_foreign(srv, asset, place, states))
+            // Doors, lockers and workstations work like those of the map.
+            let known = self.add_to_map(srv, id, asset, pose(place), size(place), states);
+            known.or_else(|| Some(self.spawn_foreign(srv, asset, place, states)))
         };
         srv.use_net_id(None);
         if spawned.is_some() && waypoint {
@@ -108,13 +110,28 @@ impl World {
             return true;
         }
         if self.get::<Foreign>(id, component.into()).is_none() {
-            return false;
+            return self.take_fields(id, component.into(), news).unwrap_or(false);
         }
         let foreign = self.edit::<Foreign>(id, component.into(), 1);
         foreign.state = state.to_vec();
         // Two changes in one frame are two pieces of news, and only the last one counts for a field that is in both.
         *foreign.news.get_mut() = news.to_vec();
         true
+    }
+    /// Fields of the server's own objects that nothing here depends on. The clients see what a plugin writes into them, as in the original.
+    fn take_fields(&mut self, id: u32, component: usize, news: &[u8]) -> sl_mirror::Result<bool> {
+        use crate::state::{EncryptedChannelManager, Inventory, ReferenceHub};
+        // What somebody holds, who they are and what their messages are signed with is more than a field.
+        let more = self.get::<Inventory>(id, component).is_some() || self.get::<ReferenceHub>(id, component).is_some() || self.get::<EncryptedChannelManager>(id, component).is_some();
+        if more {
+            return Ok(false);
+        }
+        let mut r = NetworkReader::new(news);
+        // None of them has lists.
+        if r.read_u64()? != 0 {
+            return Ok(false);
+        }
+        self.update_component(id, component, &mut r)
     }
     /// Removes an object of any kind.
     pub(super) fn lab_destroy(&mut self, srv: &mut Server, id: u32) -> bool {
@@ -125,7 +142,8 @@ impl World {
             return false;
         }
         self.plugins.lab.returning.retain(|r| r.id != id);
-        if self.inventory.pickups.bodies.contains_key(&id) {
+        if self.take_from_map(srv, id) {
+        } else if self.inventory.pickups.bodies.contains_key(&id) {
             self.destroy_pickup(srv, id);
         } else if self.remove_hazard(srv, id) {
         } else if self.is_loose(srv, id) || self.deaths.ragdolls.contains_key(&id) {
@@ -156,6 +174,9 @@ impl World {
             return false;
         }
         self.plugins.lab.returning.retain(|r| r.id != id);
+        if self.take_from_map(srv, id) {
+            return true;
+        }
         if self.is_loose(srv, id) || self.remove_hazard(srv, id) {
             // If the plugin spawns it again, it brings all there is to know.
             if srv.identity(id).is_some() {

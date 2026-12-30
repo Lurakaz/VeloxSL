@@ -847,7 +847,8 @@ fn crush(l: &mut Lobby, i: usize, seconds: f32) -> usize {
     let mut enabled = 0;
     for _ in 0..(seconds / DT).round() as usize {
         step_door(l, i);
-        enabled += usize::from(l.world.doors.crushing(i));
+        let between = l.world.hazards.triggers.crusher_values().find(|c| c.0 == i).map(|(_, [min, max, ..])| (min as f32, max as f32));
+        enabled += usize::from(between.is_some_and(|between| l.world.doors.crushing(i, between)));
         l.world.update_hazards(&mut l.server, &ids, DT);
     }
     enabled

@@ -11,16 +11,44 @@ pub(crate) struct Unspawned {
     kind: ItemType,
     position: [f32; 3],
     rotation: [f32; 4],
-    /// The ServerCreatePickup serial of a firearm, holding its distributed state.
-    created: Option<u16>,
+    /// The ServerCreatePickup serial. That of a firearm holds its distributed state.
+    created: u16,
 }
+/// The serial of something that waits for a door, what it is, and where.
+pub(crate) type Waiting = (u16, i8, [f32; 3], [f32; 4]);
 
 #[derive(Default)]
 pub(crate) struct Distributor {
     /// SpawnablesDistributorBase._unspawnedObjects by door index.
     unspawned: HashMap<usize, Vec<Unspawned>>,
+    /// How often something came to them or left them.
+    pub(crate) changes: u32,
     /// Doors opened or destroyed since the last update (DoorEvents.OnDoorAction).
     pub(crate) opened: Vec<usize>,
+}
+
+impl Distributor {
+    /// What no client knows yet, for plugins, which find it on the map.
+    pub(crate) fn waiting(&self) -> impl Iterator<Item = Waiting> + '_ {
+        self.unspawned.values().flatten().map(|u| (u.created, u.kind as i8, u.position, u.rotation))
+    }
+    pub(crate) fn kind(&self, created: u16) -> Option<ItemType> {
+        self.unspawned.values().flatten().find(|u| u.created == created).map(|u| u.kind)
+    }
+    /// A plugin puts something of that somewhere else, or takes it away.
+    pub(crate) fn place(&mut self, created: u16, to: Option<([f32; 3], [f32; 4])>) {
+        for pending in self.unspawned.values_mut() {
+            let Some(index) = pending.iter().position(|u| u.created == created) else { continue };
+            match to {
+                Some((position, rotation)) => (pending[index].position, pending[index].rotation) = (position, rotation),
+                None => {
+                    pending.remove(index);
+                    self.changes += 1;
+                }
+            }
+            return;
+        }
+    }
 }
 
 fn world_pose(local: LocalPose, room: [f32; 3], yaw: f32) -> ([f32; 3], [f32; 4]) {
@@ -165,31 +193,35 @@ impl World {
             return;
         }
         let created = self.inventory.next_serial();
-        let firearm = t.firearm.is_some();
-        if firearm {
+        if t.firearm.is_some() {
             self.distribute_firearm(srv, created, kind, blacklist);
         }
-        let pending = Unspawned { kind, position, rotation, created: firearm.then_some(created) };
+        let pending = Unspawned { kind, position, rotation, created };
         match door.and_then(|name| self.doors.named(name)) {
-            Some(door) => self.inventory.distributor.unspawned.entry(door).or_default().push(pending),
-            None => self.spawn_map_pickup(srv, pending),
+            Some(door) => {
+                self.inventory.distributor.unspawned.entry(door).or_default().push(pending);
+                self.inventory.distributor.changes += 1;
+                lab_tell!(self, srv, ItemHidden { serial: created.into() });
+            }
+            None => {
+                if let Some((net, kind)) = self.spawn_map_pickup(srv, pending) {
+                    tell!(self, srv, ItemSpawned { pickup: Pickup(net), kind });
+                }
+            }
         }
     }
 
     /// ItemDistributor.SpawnPickup.
-    fn spawn_map_pickup(&mut self, srv: &mut Server, pending: Unspawned) {
-        let Some(t) = template(pending.kind) else {
-            return;
-        };
+    fn spawn_map_pickup(&mut self, srv: &mut Server, pending: Unspawned) -> Option<(u32, ItemType)> {
+        let t = template(pending.kind)?;
         let serial = self.inventory.next_serial();
-        if let Some(created) = pending.created {
-            self.rename_map_gun(srv, created, serial);
+        if t.firearm.is_some() {
+            self.rename_map_gun(srv, pending.created, serial);
         }
         let info = Info { kind: pending.kind, serial, weight: t.weight, flags: 0 };
         // Nothing reads InitiallySpawnedItems.
-        if let Some(net) = self.spawn_pickup(srv, info, pending.position, pending.rotation, |_| {}) {
-            tell!(self, srv, ItemSpawned { pickup: Pickup(net), kind: pending.kind });
-        }
+        let net = self.spawn_pickup(srv, info, pending.position, pending.rotation, |_| {})?;
+        Some((net, pending.kind))
     }
 
     /// SpawnablesDistributorBase.SpawnForDoor for the doors opened or destroyed
@@ -199,8 +231,15 @@ impl World {
         let opened = std::mem::take(&mut self.inventory.distributor.opened);
         for door in opened {
             self.spawn_structures_for_door(srv, door);
-            for pending in self.inventory.distributor.unspawned.remove(&door).unwrap_or_default() {
-                self.spawn_map_pickup(srv, pending);
+            let Some(waiting) = self.inventory.distributor.unspawned.remove(&door) else { continue };
+            self.inventory.distributor.changes += 1;
+            for pending in waiting {
+                let created = pending.created;
+                if let Some((net, kind)) = self.spawn_map_pickup(srv, pending) {
+                    // LabAPI's plugins heard of it when it was made.
+                    self.lab_was(net, created);
+                    tell_others!(self, srv, ItemSpawned { pickup: Pickup(net), kind });
+                }
             }
         }
     }

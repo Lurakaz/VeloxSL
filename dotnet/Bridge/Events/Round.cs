@@ -146,7 +146,12 @@ namespace VeloxSL.Bridge.Events
 
             Before(ServerEvents.DeadmanSequenceActivating, (P.DeadmanActivating e) => new());
             After<P.DeadmanActivated>(ServerEvents.DeadmanSequenceActivated);
+#if V14
             After(ServerEvents.LczDecontaminationAnnounced, (P.DecontaminationAnnounced e) => new((int)e.Phase));
+#else
+            // The number of the phase that comes now, except for the last one.
+            After(ServerEvents.LczDecontaminationAnnounced, (P.DecontaminationAnnounced e) => new(Math.Min((int)e.Phase + 1, LightContainmentZoneDecontamination.DecontaminationController.Singleton.DecontaminationPhases.Length - 1)));
+#endif
             Before(ServerEvents.LczDecontaminationStarting, (P.DecontaminationStarting e) => new());
             After<P.DecontaminationStarted>(ServerEvents.LczDecontaminationStarted);
 

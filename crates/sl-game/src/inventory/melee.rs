@@ -144,7 +144,7 @@ impl World {
         for pane in panes {
             // Glass is never the primary target.
             let h = handler(pane.center.into(), false);
-            if !self.damage_window(srv, pane.window, h.damage, Some(&h.attacker)) {
+            if !self.damage_window(srv, pane.window, h.damage, Some(&h)) {
                 swing.play_audio = Some(false);
                 continue;
             }

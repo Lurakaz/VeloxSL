@@ -18,6 +18,9 @@ namespace VeloxSL.Bridge.Game
     {
         public readonly uint Id;
         private int version = -1;
+        /// <summary>Where a plugin put it while the game waited for an answer. It is only there afterwards, but whoever asks has to hear this.</summary>
+        private Vector3? soon;
+        private int since;
         public Linked(uint id) => Id = id;
         public override unsafe void Pull(Place place)
         {
@@ -28,6 +31,11 @@ namespace VeloxSL.Bridge.Game
             var r = Patina.Wire.Ask(Native.Op.Pose, w);
             if (r.Left == 0) return;
             var (at, turn, scale) = (r.Vector3(), r.Quaternion(), r.Vector3());
+            if (soon.HasValue)
+            {
+                if (since == Players.Settles) at = soon.Value;
+                else soon = null;
+            }
             // The server knows nothing of what is above it.
             place.LocalPosition = place.Parent == null ? at : place.Parent.WorldToLocal(at);
             place.LocalRotation = place.Parent == null ? turn : Quaternion.Inverse(place.Parent.Rotation) * turn;
@@ -37,6 +45,7 @@ namespace VeloxSL.Bridge.Game
         {
             var above = place.Parent;
             var at = above == null ? place.LocalPosition : above.LocalToWorld(place.LocalPosition);
+            if (position && !Copies.Calm) (soon, since, Players.Promising) = (at, Players.Settles, true);
             if (Copies.Hub(Id) != null)
             {
                 var player = new Patina.Player(Id);
@@ -50,6 +59,48 @@ namespace VeloxSL.Bridge.Game
             // Clients only see it when they get the pickup again.
             if (scale) Acts.Act.Do(Acts.Act.Scale, w => { w.UInt(Id); w.Vector3(above == null ? place.LocalScale : Vector3.Scale(above.LossyScale, place.LocalScale)); });
         }
+    }
+
+    /// <summary>An object of the server that does not move by itself. In the game, whoever joins later gets it like a plugin left it, and the others when it is
+    /// spawned again.</summary>
+    internal sealed class Standing : Stands
+    {
+        private readonly uint id;
+        public Standing(uint id) => this.id = id;
+        public override void Pull(Place place) { }
+        public override void Moved(Place place, bool position, bool rotation, bool scale)
+        {
+            if (!Handlers.Quiet && Copies.Find(id) is NetworkIdentity identity) Acts.Act.Do(Acts.Act.Place, w => { w.UInt(id); Copies.Place(w, identity.transform); });
+        }
+    }
+
+    /// <summary>The camera of a player, or what holds it: the game moves them in every frame.</summary>
+    internal sealed class Eyes : Stands
+    {
+        private readonly uint id;
+        private readonly bool holder;
+        private int version = -1;
+        private Eyes(uint id, bool holder) => (this.id, this.holder) = (id, holder);
+        public static void Give(ReferenceHub hub, uint id)
+        {
+            var camera = hub.PlayerCameraReference;
+            if (camera == null) return;
+            World.Of<Place>(camera).Live = new Eyes(id, false);
+            if (camera.parent != null && camera.parent != hub.transform) World.Of<Place>(camera.parent).Live = new Eyes(id, true);
+        }
+        public override void Pull(Place place)
+        {
+            if (version == Native.Version) return;
+            version = Native.Version;
+            var w = Patina.Wire.Args();
+            w.UInt(id);
+            var r = Patina.Wire.Ask(Native.Op.Eyes, w);
+            // Nobody walks: it stays as it was.
+            if (r.Left == 0) return;
+            var (height, up) = (r.Float(), r.Float());
+            if (holder) place.LocalPosition = Vector3.up * height; else place.LocalRotation = Quaternion.Euler(Vector3.left * up);
+        }
+        public override void Moved(Place place, bool position, bool rotation, bool scale) { }
     }
 
     internal static class Copies
@@ -80,6 +131,7 @@ namespace VeloxSL.Bridge.Game
         {
             // What is new now is part of what is being read, or comes with the next look.
             if (reading) return;
+            if (Players.Promising) Players.Kept();
             reading = true;
             try
             {
@@ -154,6 +206,7 @@ namespace VeloxSL.Bridge.Game
                         case 17: Units.News(ref r); break;
                         case 18: Players.Searching(ref r, todo); break;
                         case 19: Waypoints.News(ref r); break;
+                        case 20: Hidden.News(ref r, todo); break;
                         default: throw new InvalidOperationException("The server told news of the unknown kind " + kind + ".");
                     }
                 }
@@ -178,6 +231,7 @@ namespace VeloxSL.Bridge.Game
             leaving.Clear();
             adopted.Clear();
             shown.Clear();
+            added.Clear();
             todo.Clear();
             Net.Everyone.Clear();
             NetworkServer.connections.Clear();
@@ -185,6 +239,7 @@ namespace VeloxSL.Bridge.Game
             SeedSynchronizer.Seed = seed;
             Map.Reset();
             Shelves.Reset();
+            Hidden.Reset();
             Then(SceneManagerPatches.Loaded);
             Then(Gate.Again);
         }
@@ -193,20 +248,28 @@ namespace VeloxSL.Bridge.Game
         /// <summary>Whether the map was made in the look that is being read: what comes with it was there from the beginning.</summary>
         private static bool built;
         /// <summary>Nothing in the game asks for these, but plugins can.</summary>
-        public static void Initial(ushort serial)
+        private static void Initial(ushort serial)
         {
             if (InitiallySpawnedItems.Singleton != null) InitiallySpawnedItems.Singleton.AddInitial(serial);
+        }
+        /// <summary>LabAPI looks for pickups by the serial they had at first, so it would not find those that get another one with the players.</summary>
+        private static void Renumbered(InventorySystem.Items.Pickups.ItemPickupBase pickup, ushort before)
+        {
+            var serials = LabApi.Features.Wrappers.Pickup.SerialCache;
+            if (!serials.TryGetValue(before, out var known) || !ReferenceEquals(known.Base, pickup)) return;
+            serials.Remove(before);
+            serials[pickup.Info.Serial] = known;
         }
         private static void Build(ref Patina.Reader r)
         {
             built = true;
             new GameObject("InitiallySpawnedItems").AddComponent<InitiallySpawnedItems>();
             SeedSynchronizer.Seed = r.Int();
-            var made = new List<RoomIdentifier>();
+            var made = new List<(RoomIdentifier, Bounds)>();
             var numbers = new Dictionary<uint, int>();
             for (var count = r.UInt(); count > 0; count--)
             {
-                var key = r.UInt(); var zone = r.Byte(); var position = r.Vector3(); var yaw = r.Float(); var first = r.UInt(); var objects = r.UInt();
+                var key = r.UInt(); var zone = r.Byte(); var position = r.Vector3(); var yaw = r.Float(); var first = r.UInt(); var objects = r.UInt(); var low = r.Vector3(); var high = r.Vector3();
                 var prefab = Assets.At(Rooms, key);
                 if (prefab == null) { Once("room " + key, "The game's files have no room " + key + "."); rooms.Add(null); continue; }
                 Assets.Fill(prefab);
@@ -215,7 +278,7 @@ namespace VeloxSL.Bridge.Game
                 numbers.TryGetValue(key, out var copies);
                 numbers[key] = copies + 1;
                 if (room.TryGetComponent<SpawnableRoom>(out var spawnable)) spawnable.DuplicateId = copies;
-                if (room.TryGetComponent<RoomIdentifier>(out var identifier)) made.Add(identifier);
+                if (room.TryGetComponent<RoomIdentifier>(out var identifier)) made.Add((identifier, new Bounds((low + high) / 2, high - low)));
                 var identities = room.GetComponentsInChildren<NetworkIdentity>(true);
                 if (identities.Length != objects) Once("objects " + key, room.name + " has " + identities.Length + " objects instead of " + objects + ".");
                 for (var i = 0u; i < identities.Length; i++)
@@ -231,9 +294,17 @@ namespace VeloxSL.Bridge.Game
                 one.ConnectedRooms.Add(other);
                 other.ConnectedRooms.Add(one);
             }
+            if (SeedSynchronizer.OnBeforeGenerated != null) Handlers.Tell(SeedSynchronizer.OnBeforeGenerated);
             foreach (var phase in (MapGenerationPhase[])Enum.GetValues(typeof(MapGenerationPhase)))
                 if (SeedSynchronizer.OnGenerationStage != null) Handlers.Tell(SeedSynchronizer.OnGenerationStage, phase);
             SeedSynchronizer.MapGenerated = true;
+            // The game measures what can be seen of a room.
+            foreach (var (room, box) in made)
+#if V14
+                room.WorldspaceBounds = box;
+#else
+                room._worldspaceBounds = box;
+#endif
             foreach (var room in rooms) World.StartNow(World.Of<Body>(room));
             todo.Enqueue(Map.Finish);
         }
@@ -251,7 +322,7 @@ namespace VeloxSL.Bridge.Game
             // Plugins go on using the object they made.
             var own = adopted.TryGetValue(id, out var identity);
             if (own) adopted.Remove(id);
-            else identity = Shelves.Take(was);
+            else if (was != 0) identity = Shelves.Take(was) ?? Hidden.Take(was);
             if (identity == null) identity = Make(asset, scene, position, rotation, scale);
             else if (!own) identity.transform.SetPositionAndRotation(position, rotation);
             var pickup = identity.GetComponent<InventorySystem.Items.Pickups.ItemPickupBase>();
@@ -259,10 +330,17 @@ namespace VeloxSL.Bridge.Game
             Register(identity, id, asset);
             if (player || host) Players.Joined(identity, host, connection, dummy, address, end);
             foreach (var (component, state) in states) Apply(identity, component, state);
-            if (built && pickup != null) Initial(pickup.Info.Serial);
+            if ((built || was != 0) && pickup != null) Initial(pickup.Info.Serial);
+            if (was != 0 && pickup != null) Renumbered(pickup, was);
             if (back != null) back();
             else if (pickup is InventorySystem.Items.Usables.Scp330.Scp330Pickup bag) Then(() => { if (bag != null) Acts.Sweets.Read(bag); });
             Map.Placed(identity);
+            if (pickup != null)
+            {
+                var initial = built;
+                todo.Enqueue(() => Acts.Pickups.Met(pickup, initial));
+            }
+            else if (!own && !player && !host && !identity.TryGetComponent<AdminToys.AdminToyBase>(out _)) World.Of<Part>(identity).Body.Place.Live = new Standing(id);
             todo.Enqueue(() =>
             {
                 if (identity == null) return;
@@ -350,6 +428,7 @@ namespace VeloxSL.Bridge.Game
                 if (reader.Remaining > 0) Once("state " + component.GetType().Name, "The state of a " + component.GetType().Name + " has " + reader.Remaining + " bytes more than expected.");
                 component.syncVarDirtyBits = 0;
                 component.syncObjectDirtyBits = 0;
+                if (component is InventorySystem.Items.Pickups.ItemPickupBase pickup) Acts.Pickups.Said(pickup);
                 Map.Read(component);
             }
             catch (Exception e) { Once("state " + component.GetType().Name, "The state of a " + component.GetType().Name + " could not be read: " + e); }
@@ -384,6 +463,7 @@ namespace VeloxSL.Bridge.Game
             away.Remove(identity);
             NetworkServer.spawned.Remove(id);
             shown.Remove(id);
+            Took(id, identity);
             // The copies may just be changing.
             if (Handlers.Quiet) Then(() => Acts.Act.Do(Acts.Act.Destroy, w => w.UInt(id)));
             else Acts.Act.Do(Acts.Act.Destroy, w => w.UInt(id));
@@ -400,7 +480,7 @@ namespace VeloxSL.Bridge.Game
             if (id == 0) return;
             if (Players.Hubs.ContainsKey(id)) { Missing.Game("NetworkServer.UnSpawn of a player"); return; }
             // Of toys and of what plugins made there is nothing on the server that is not here.
-            var own = IsServers(id) && !identity.TryGetComponent<AdminToys.AdminToyBase>(out _) && !identity.TryGetComponent<Hazards.EnvironmentalHazard>(out _);
+            var own = IsServers(id) && !Took(id, identity) && !identity.TryGetComponent<AdminToys.AdminToyBase>(out _) && !identity.TryGetComponent<Hazards.EnvironmentalHazard>(out _);
             NetworkServer.spawned.Remove(id);
             shown.Remove(id);
             identity.Reset();
@@ -426,11 +506,30 @@ namespace VeloxSL.Bridge.Game
         private static readonly Dictionary<uint, NetworkIdentity> adopted = new Dictionary<uint, NetworkIdentity>();
         /// <summary>What plugins put into the world and the server only shows. What it does is up to the classes of the game here.</summary>
         private static readonly HashSet<uint> shown = new HashSet<uint>();
+        /// <summary>Doors, lockers and workstations that plugins added to the map. The server treats them like the others.</summary>
+        private static readonly HashSet<uint> added = new HashSet<uint>();
+        private static readonly Dictionary<uint, bool> prefabs = new Dictionary<uint, bool>();
+        /// <summary>Whether the server makes an object of this kind a part of the map.</summary>
+        private static bool Adds(uint asset)
+        {
+            if (prefabs.TryGetValue(asset, out var adds)) return adds;
+            var w = Patina.Wire.Args();
+            w.UInt(asset);
+            return prefabs[asset] = Patina.Wire.Ask(Native.Op.Prefab, w).Bool();
+        }
+        /// <summary>A plugin takes something from the clients. True if it had added that to the map: then the server forgets it, too.</summary>
+        private static bool Took(uint id, NetworkIdentity identity)
+        {
+            if (!added.Remove(id)) return false;
+            Acts.Shared.Forget(identity.gameObject);
+            if (identity.TryGetComponent<BaseLocker>(out var locker)) Shelves.Forget(locker);
+            return true;
+        }
         /// <summary>A plugin has the copy of an object before the server has the object.</summary>
         public static void Promise(uint id, NetworkIdentity identity) => adopted[id] = identity;
         /// <summary>Whether an object is one of the server's own.</summary>
         public static bool IsServers(uint id) => id != 0 && !shown.Contains(id);
-        private static void Place(Patina.Writer w, Transform at)
+        public static void Place(Patina.Writer w, Transform at)
         {
             w.Vector3(at.position);
             w.Quaternion(at.rotation);
@@ -456,7 +555,9 @@ namespace VeloxSL.Bridge.Game
             else
             {
                 if (identity.NetworkBehaviours == null) identity.InitializeNetworkBehaviours();
-                if (pickup == null && identity.GetComponent<AdminToys.AdminToyBase>() == null) shown.Add(id);
+                var adds = pickup == null && identity.GetComponent<AdminToys.AdminToyBase>() == null;
+                if (adds && !(adds = Adds(asset))) shown.Add(id);
+                if (adds) { added.Add(id); Acts.Shared.Take(id); }
                 // What the parts of an object do when a server spawns it.
                 foreach (var part in identity.NetworkBehaviours) if (part is AdminToys.AdminToyBase toy) using (Handlers.Hush()) toy.UpdatePositionServer();
                 spawned = Acts.Act.DoBool(Acts.Act.Spawn, w =>
@@ -480,6 +581,7 @@ namespace VeloxSL.Bridge.Game
                 }) || !Calm;
             }
             if (spawned && identity.TryGetComponent<AdminToys.PrimitiveObjectToy>(out var primitive)) Engine.Looks.Spawned(primitive);
+            if (identity.TryGetComponent<MapGeneration.Distributors.Locker>(out var shelves) && added.Contains(id)) Shelves.Stock(id, shelves);
             if (!spawned) { adopted.Remove(id); Log.Write(Log.Warn, (Missing.Culprit() ?? "A plugin") + " spawned " + identity.name + ", which this server cannot show."); }
         }
         private static void States(Patina.Writer w, NetworkIdentity identity)
@@ -499,16 +601,28 @@ namespace VeloxSL.Bridge.Game
             var bytes = state.ToArraySegment();
             w.Bytes(bytes.Array, bytes.Offset, bytes.Count);
         }
-        /// <summary>Hands the synchronized fields of a component to the server. False if it does not take them.</summary>
-        public static bool Hand(NetworkBehaviour component)
+        /// <summary>The synchronized fields of a component as they are now: all of them, and those that changed.</summary>
+        public static (byte[], byte[]) Pack(NetworkBehaviour component)
         {
+            byte[] One(bool all)
+            {
+                state.Reset();
+                component.OnSerialize(state, all);
+                return state.ToArray();
+            }
+            return (One(true), One(false));
+        }
+        /// <summary>Hands the synchronized fields of a component to the server. False if it does not take them.</summary>
+        public static bool Hand(NetworkBehaviour component, (byte[] All, byte[] New)? packed = null)
+        {
+            var (all, news) = packed ?? Pack(component);
             var taken = Acts.Act.Do(Acts.Act.State, w =>
             {
                 w.UInt(component.netId);
                 w.Byte(component.ComponentIndex);
                 Place(w, component.transform);
-                Written(w, component, true);
-                Written(w, component, false);
+                w.Bytes(all, 0, all.Length);
+                w.Bytes(news, 0, news.Length);
             });
             return taken.Length == 0 || taken[0] != 0;
         }

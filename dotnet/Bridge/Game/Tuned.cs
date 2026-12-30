@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using InventorySystem;
 using InventorySystem.Configs;
 using InventorySystem.Items;
 using InventorySystem.Items.Armor;
@@ -56,7 +57,7 @@ namespace VeloxSL.Bridge.Game
 
             // Most numbers of a firearm depend on its attachments. Each question is asked, for asking also tells which patches count.
             Gun(5, () => Fitted() | Patched.In(typeof(AutomaticActionModule), "get_" + nameof(AutomaticActionModule.BaseFireRate)), gun => Module<AutomaticActionModule>(gun)?.BaseFireRate);
-            Gun(6, () => Fitted() | Patched.In(typeof(IAmmoContainerModule), "get_" + nameof(IAmmoContainerModule.AmmoMax)), gun =>
+            Gun(6, () => Fitted() | Patched.In(typeof(IAmmoContainerModule), "get_" + nameof(IAmmoContainerModule.AmmoMax)) | resized, gun =>
                 Module<MagazineModule>(gun) is MagazineModule magazine ? magazine.AmmoMax : Module<CylinderAmmoModule>(gun) is CylinderAmmoModule cylinder ? cylinder.AmmoMax : (float?)null);
             Gun(7, () => Patched.In(typeof(AutomaticActionModule), "get_" + nameof(AutomaticActionModule.ChamberSize)), gun => Module<AutomaticActionModule>(gun)?.ChamberSize);
             bool Exact(string which) => Fitted() | Patched.In(typeof(LinearAdsModule), "get_Base" + which) | Patched.In(typeof(LinearAdsModule), "get_Effective" + which);
@@ -98,10 +99,39 @@ namespace VeloxSL.Bridge.Game
             foreach (var hub in ReferenceHub.AllHubs)
                 foreach (var item in hub.inventory.UserInventory.Items.Values)
                     if (item is Scp1509Item blade) Tell(blade);
+                    else if (item is InventorySystem.Items.Usables.UsableItem usable) Use(usable);
+                    else if (item is Firearm gun) resized |= gun != null && Module(gun, out MagazineModule magazine) && Resized(magazine);
                     else if (item is BodyArmor armor && armor != null) armors.Add(armor);
             Own.Look(armors);
         }
         private static readonly List<BodyArmor> armors = new List<BodyArmor>();
+        private static bool Module<T>(Firearm gun, out T module) => gun.TryGetModule(out module);
+
+        // Plugins write into these fields without telling anybody. What is usual says the item every new one is made from.
+        private static bool resized;
+        private static readonly Dictionary<ItemType, int> sizes = new Dictionary<ItemType, int>();
+        /// <summary>Whether a plugin made a magazine larger or smaller than those of its kind.</summary>
+        public static bool Resized(MagazineModule magazine)
+        {
+            if (magazine.Firearm == null) return false;
+            var kind = magazine.Firearm.ItemTypeId;
+            if (!sizes.TryGetValue(kind, out var usual))
+                sizes[kind] = usual = InventoryItemLoader.TryGetItem<Firearm>(kind, out var template) && Module(template, out MagazineModule own) ? own._defaultCapacity : magazine._defaultCapacity;
+            return magazine._defaultCapacity != usual;
+        }
+        private static readonly Dictionary<ItemType, float> times = new Dictionary<ItemType, float>();
+        private static readonly Dictionary<ushort, float> given = new Dictionary<ushort, float>();
+        /// <summary>How long it takes to use an item.</summary>
+        public static void Use(InventorySystem.Items.Usables.UsableItem item)
+        {
+            if (item == null) return;
+            if (!given.TryGetValue(item.ItemSerial, out var known) && !times.TryGetValue(item.ItemTypeId, out known))
+                times[item.ItemTypeId] = known = InventoryItemLoader.TryGetItem<InventorySystem.Items.Usables.UsableItem>(item.ItemTypeId, out var template) ? template.UseTime : item.UseTime;
+            if (item.UseTime == known) return;
+            if (given.Count > 512) given.Clear();
+            given[item.ItemSerial] = item.UseTime;
+            Using.Set(item.ItemSerial, Using.Duration, item.UseTime);
+        }
         private static readonly List<(uint, ReferenceHub)> hubs = new List<(uint, ReferenceHub)>();
         private static List<(uint, ReferenceHub)> People()
         {

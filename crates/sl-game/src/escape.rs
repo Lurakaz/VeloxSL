@@ -32,23 +32,24 @@ impl World {
             let Some(at) = srv.identity(id).map(|i| i.position) else {
                 continue;
             };
-            let disarmed = self.is_disarmed(id);
-            if !self.plugins.rules.may_escape(at)
-                || alive < MIN_ALIVE
-                || (disarmed && !self.auth.config.cuffed_escapee_change_team)
-            {
+            if !self.plugins.rules.may_escape(at) {
                 continue;
             }
+            // ServerGetScenario.
+            let disarmed = self.is_disarmed(id);
             let old = self.current_role(id).map_or(Role::None, |r| r.role);
-            let Some((scenario, role)) = scenario(old, disarmed) else {
-                continue;
-            };
+            let stuck = alive < MIN_ALIVE || disarmed && !self.auth.config.cuffed_escapee_change_team;
+            let usual = scenario(old, disarmed).filter(|_| !stuck);
+            // LabAPI's plugins hear of everybody who is there, and can let anybody escape.
+            let (scenario, role) = usual.unwrap_or((0, Role::None));
             let kind = EscapeScenario::from_index(scenario.into()).unwrap_or_default();
             let player = Player(id);
             let jobs = self.plugin_jobs();
-            let Some(asked) = ask!(self, srv, PlayerEscaping { player, old, role, scenario: kind }) else {
+            let asked = propose!(self, srv, usual.is_some(), true, PlayerEscaping { player, old, role, scenario: kind });
+            let (scenario, kind) = (asked.scenario as u8, asked.scenario);
+            if !asked.allowed || kind == EscapeScenario::None {
                 continue;
-            };
+            }
             self.plugins_first(srv, jobs);
             if let Some(s) = self.sessions.get(&id) {
                 let mut w = NetworkWriter::new();

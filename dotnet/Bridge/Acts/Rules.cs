@@ -51,10 +51,56 @@ namespace VeloxSL.Bridge.Acts
         public static void Begin()
         {
             Read(last);
+            Items(kept);
             (server, title) = (ServerConsole.ServerName, PlayerList.Title.Value);
         }
+        /// <summary>What somebody with a role begins with: the role, how many items and which, how many kinds of ammo, and how much of each.</summary>
+        private static void Items(List<int> all)
+        {
+            all.Clear();
+            foreach (var pair in InventorySystem.Configs.StartingInventories.DefinedInventories)
+            {
+                all.Add((int)pair.Key);
+                all.Add(pair.Value.Items?.Length ?? 0);
+                if (pair.Value.Items != null) foreach (var item in pair.Value.Items) all.Add((int)item);
+                all.Add(pair.Value.Ammo?.Count ?? 0);
+                if (pair.Value.Ammo != null) foreach (var ammo in pair.Value.Ammo) { all.Add((int)ammo.Key); all.Add(ammo.Value); }
+            }
+        }
+        private static List<int> items = new List<int>(), kept = new List<int>();
+        /// <summary>Tells the server if a plugin has changed what somebody begins with.</summary>
+        public static void Loadouts()
+        {
+            Items(items);
+            var same = items.Count == kept.Count;
+            for (var i = 0; same && i < items.Count; i++) same = items[i] == kept[i];
+            if (same) return;
+            (items, kept) = (kept, items);
+            Act.Do(Act.Loadouts, w =>
+            {
+                w.UInt((uint)InventorySystem.Configs.StartingInventories.DefinedInventories.Count);
+                for (var i = 0; i < kept.Count;)
+                {
+                    w.Byte((byte)(sbyte)kept[i++]);
+                    var count = kept[i++];
+                    w.UInt((uint)count);
+                    while (count-- > 0) w.Int(kept[i++]);
+                    count = kept[i++];
+                    w.UInt((uint)count);
+                    while (count-- > 0) { w.Int(kept[i++]); w.UInt((uint)kept[i++]); }
+                }
+            });
+        }
+        private static int soon;
         public static void Look()
         {
+            Loadouts();
+            // The server learns its own address some time after the start.
+            if (string.IsNullOrEmpty(ServerConsole.Ip) && --soon < 0 && Patina.Server.IpAddress is string ip)
+            {
+                if (ip.Length > 0) ServerConsole.Ip = ip;
+                soon = 60;
+            }
             if (!ReferenceEquals(server, ServerConsole.ServerName) && server != ServerConsole.ServerName) Name(0, server = ServerConsole.ServerName);
             if (!ReferenceEquals(title, PlayerList.Title.Value) && title != PlayerList.Title.Value) Name(1, title = PlayerList.Title.Value);
             Read(now);

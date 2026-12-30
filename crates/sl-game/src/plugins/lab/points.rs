@@ -6,6 +6,10 @@ use serde::{de::DeserializeOwned, Serialize};
 
 /// Where the numbers for these begin among those of the events.
 pub(super) const FIRST: usize = 1 << 21;
+#[cfg(test)]
+pub(crate) fn number(point: Point) -> usize {
+    FIRST + point as usize
+}
 
 macro_rules! points {
     ($($(#[$doc:meta])* $name:ident,)*) => {
@@ -88,6 +92,8 @@ points! {
     Swing,
     /// Whether a vase that somebody drops is open.
     Primed,
+    /// FpcServerPositionDistributor.RoleSyncEvent: the roles somebody is shown others with.
+    Posing,
 }
 
 impl World {

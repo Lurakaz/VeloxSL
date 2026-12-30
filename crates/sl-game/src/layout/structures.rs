@@ -33,6 +33,10 @@ pub(super) struct Distributor {
 }
 
 impl Settings {
+    /// The number of every prefab, and what it is made of.
+    pub(super) fn prefabs(&'static self) -> impl Iterator<Item = (u32, &'static Template)> {
+        self.templates.iter().map(|s| (s.asset, &s.template))
+    }
     /// Draw every curve first. Guaranteed instances keep the prefab order.
     /// The remaining ones are removed at random, preserving the other indices.
     fn queue(&self, rng: &mut UnityRandom<impl crate::unity_random::Source>) -> Vec<usize> {
@@ -90,6 +94,8 @@ impl Settings {
                     template: &template.template,
                     position: world.translation.vector.into(),
                     rotation: [r.i, r.j, r.k, r.w],
+                    added: 0,
+                    size: None,
                 },
             ));
         }
@@ -101,6 +107,11 @@ impl World {
     /// SpawnablesDistributorBase.Update of the StructureDistributor and the
     /// ItemDistributor, which share their stopwatch and settings.
     pub(crate) fn update_structures(&mut self, srv: &mut Server) {
+        // Those a plugin added get what is in them in their first frame.
+        if self.inventory.lockers.unfilled() {
+            self.fill_lockers(srv);
+            self.patches_see_lockers(srv);
+        }
         if self.layout.structures.unfrozen || self.layout.rooms.is_empty() {
             return;
         }

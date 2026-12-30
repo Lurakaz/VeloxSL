@@ -208,7 +208,8 @@ impl World {
             }
         }
         if !hit {
-            hit = attack.strike_window(self, srv, id, OFFSET, RADIUS, DAMAGE);
+            let h = DamageHandler::new(Kind::Marshmallow, DAMAGE, self.footprint(id));
+            hit = attack.strike_window(self, srv, OFFSET, RADIUS, &h);
         }
         if hit {
             self.sized_hitmarker(srv, id, 1., true);

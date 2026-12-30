@@ -149,6 +149,16 @@ pub(super) struct Dog {
     /// SurfaceRippleTrigger and PickupRippleTrigger state.
     pub(super) ripples: super::ripples::Ripples,
 }
+impl Dog {
+    /// The cooldowns of the abilities by their names in the game.
+    pub(super) fn cooldown(&mut self, class: &str, field: &str) -> Option<&mut AbilityCooldown> {
+        Some(match (class, field) {
+            (CLOUD, "Cooldown") => &mut self.cloud_cd,
+            (ENVIRONMENTAL, "Cooldown") => &mut self.env_cd,
+            _ => return None,
+        })
+    }
+}
 
 impl Dog {
     fn new(base_speeds: [f32; 5]) -> Self {
@@ -590,7 +600,9 @@ impl World {
             .reduce(|best, x| if x.0 >= best.0 { x } else { best })
             .map(|(_, id)| id);
         let others = detected.len().saturating_sub(1) as f32;
-        let mut result = attack.strike_windows(self, srv, id, CLAW_OFFSET, CLAW_RADIUS, CLAW_DAMAGE);
+        let claw = Kind::Scp939 { kind: 14, rotation: 0, hit: SpawnPoint::default() };
+        let claw = DamageHandler::new(claw, CLAW_DAMAGE, self.footprint(id));
+        let mut result = attack.strike_windows(self, srv, CLAW_OFFSET, CLAW_RADIUS, &claw);
         for (_, target) in detected {
             let damage = if Some(target) == primary {
                 CLAW_DAMAGE

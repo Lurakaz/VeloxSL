@@ -407,7 +407,7 @@ impl Hostile {
             }
         }
         for (id, identity) in l.server.spawned() {
-            assert!(identity.position.iter().all(|v| v.is_finite()), "{id} left the world");
+            assert!(identity.position.iter().all(|v| v.is_finite()), "{id}, a {}, left the world", identity.asset_id);
         }
         self.sound();
         self.sent.clear();
@@ -571,7 +571,7 @@ async fn nothing_a_plugin_does_ends_the_process() {
     let mut hostile = Hostile::new(seed ^ 0xb1a5ed, Default::default()).await;
     hostile.admins = true;
     let (mut away, mut done) = (Vec::new(), std::collections::BTreeMap::new());
-    let toys = World::toy_assets();
+    let (toys, map) = (World::toy_assets(), World::addable());
     for round in 0..rounds {
         if hostile.connected() < ROLES.len() / 2 {
             hostile = Hostile::new((seed ^ 0xb1a5ed) + ((round + 1) << 32), Default::default()).await;
@@ -624,13 +624,24 @@ async fn nothing_a_plugin_does_ends_the_process() {
                         }
                         _ => {
                             let there = l.server.identity(net).map_or(0, |i| i.asset_id);
-                            let there = if rng.gen_bool(0.6) { *toys.choose(rng).unwrap() } else { there };
+                            let there = match rng.gen_range(0..10) {
+                                0..=3 => *toys.choose(rng).unwrap(),
+                                4..=6 => *map.choose(rng).unwrap(),
+                                _ => there,
+                            };
                             let thing = rng.gen_bool(0.5).then(|| (rng.gen_range(-1..80i8), l.world.inventory.next_serial(), amount, rng.gen::<u8>(), rng.gen_bool(0.5).then(|| rng.gen::<u16>())));
                             (209, postcard::to_stdvec(&(l.server.reserve_net_id(), there, place, states, thing, rng.gen_bool(0.3))).unwrap())
                         }
                     }
                 }
-                _ => (rng.gen_range(200..=crate::plugins::LAST_ACT), arguments(rng, known)),
+                _ => match rng.gen_range(200..=crate::plugins::LAST_ACT) {
+                    // An item with the number of another one would be two of the same, as in the original game.
+                    271 => {
+                        let serial = if rng.gen_bool(0.5) { l.world.inventory.next_serial() } else { 0 };
+                        (271, postcard::to_stdvec(&(net, serial, rng.gen_range(-1..80i8), rng.gen::<u8>(), *known.nets.choose(rng).unwrap())).unwrap())
+                    }
+                    id => (id, arguments(rng, known)),
+                },
             };
             sent.push(format!("plugin: {id} {args:?}"));
             if l.world.lab_act(&mut l.server, id, &args, &mut Vec::new()) {

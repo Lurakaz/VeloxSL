@@ -532,6 +532,10 @@ impl World {
         if self.wants::<crate::plugins::more::ShotLanding>() && !self.may_land(srv, aim, scan) {
             return;
         }
+        let landed = aim.id.filter(|_| self.wants::<crate::plugins::more::ShotLanded>()).map(|id| {
+            let hits = scan.destructibles.iter().chain(&scan.obstacles).map(|(hit, origin)| show(aim, hit, *origin)).collect::<Vec<_>>();
+            (Player(id), sl_plugin::api::Item(self.held_serial(id).into()), hits)
+        });
         let mut counts: Vec<(Struck, i32)> = Vec::new();
         for (hit, origin) in std::mem::take(&mut scan.destructibles) {
             let key = match hit.struck {
@@ -560,7 +564,7 @@ impl World {
             let damage = damage * bullet.damage_at(hit.distance) / bullet.damage;
             match hit.struck {
                 Struck::Window(window) => {
-                    if self.damage_window(srv, window, damage, Some(&aim.attacker)) {
+                    if self.damage_window(srv, window, damage, Some(&bullet.handler(aim, damage))) {
                         scan.damaged += 1;
                         scan.marker += damage;
                         self.impact(srv, aim, bullet, &hit, origin, false);
@@ -597,6 +601,9 @@ impl World {
             self.impact(srv, aim, bullet, hit, *origin, false);
         }
         self.send_indicators(srv, aim, scan);
+        if let Some((player, item, hits)) = landed {
+            lab_tell!(self, srv, ShotLanded { player, item, hits });
+        }
     }
 
     /// Shows LabAPI's plugins what a shot hits. False if it hits nothing then.
@@ -847,7 +854,8 @@ impl World {
                     self.impact(srv, aim, bullet, &hit, origin, V14 && damage > 0. || allowed);
                 }
                 Struck::Window(window) => {
-                    if self.damage_window(srv, window, damage, Some(&aim.attacker)) {
+                    let h = DamageHandler::new(Kind::Disruptor { state: beam.state }, damage, aim.attacker.clone());
+                    if self.damage_window(srv, window, damage, Some(&h)) {
                         scan.marker += damage;
                         self.impact(srv, aim, bullet, &hit, origin, false);
                     }

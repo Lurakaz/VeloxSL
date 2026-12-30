@@ -461,10 +461,9 @@ impl Equipped {
             DISRUPTOR if primary => self.disruptor_command(c, data),
             ADS => {
                 let aiming = first.is_some_and(|b| b != 0);
-                if std::mem::replace(&mut self.aim, aiming) != aiming {
-                    let (player, item, _) = c.handles();
-                    tell!(c.world, c.srv, PlayerAimed { player, item, aiming });
-                }
+                let changed = std::mem::replace(&mut self.aim, aiming) != aiming;
+                let (player, item, _) = c.handles();
+                tell_more!(c.world, c.srv, changed, PlayerAimed { player, item, aiming });
             }
             RELOAD | RELOAD_TOGGLE | RELOAD_CLIP => {
                 if let Some(header) = first {
@@ -543,13 +542,13 @@ impl Equipped {
         }
         let unload = header == 1;
         let (player, item, _) = c.handles();
+        // LabAPI's plugins hear of it even if it cannot be, and can have it anyway.
         let ready = self.validate(c, unload) && self.busy(c, "").is_none();
-        let allowed = ready
-            && if unload {
-                allowed!(c.world, c.srv, PlayerUnloading { player, item })
-            } else {
-                allowed!(c.world, c.srv, PlayerReloading { player, item })
-            };
+        let allowed = if unload {
+            propose!(c.world, c.srv, ready, ready, PlayerUnloading { player, item }).allowed
+        } else {
+            propose!(c.world, c.srv, ready, ready, PlayerReloading { player, item }).allowed
+        };
         if !allowed {
             c.private(module, &[3]);
             if !self.reloading && !self.unloading {

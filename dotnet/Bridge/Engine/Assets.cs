@@ -448,7 +448,8 @@ namespace VeloxSL.Bridge.Engine
                 return asset;
             }
             var native = TypeOf(file, entry.Type);
-            if (native == null || Useless(native)) return file.Made[id] = null;
+            if (native == null) return file.Made[id] = null;
+            if (Useless(native)) return file.Made[id] = Unseen(native);
             if (typeof(Component).IsAssignableFrom(native))
             {
                 var c = new Cursor(file.Read(entry, 12));
@@ -483,6 +484,18 @@ namespace VeloxSL.Bridge.Engine
             "KeycardScannerNfcIcon", "Decal", "BloodController", "SignCycle", "VFXParticleCollider", "BuoyantWater", "SpatialWaterfall", "WaysideFogEffect", "SurfaceLightmapTranslator",
             "SimpleStaticBatchingBlocker", "ToggleableLight", "CustomSkybox", "NoClipCamExtraPoint", "LockerAmbientSound", "DecontaminationElevatorScreen", "AlphaWarheadScreen", "HubertMoon",
         };
+        private static readonly Dictionary<Type, Component> unseen = new Dictionary<Type, Component>();
+        private static GameObject nobody;
+        /// <summary>One part stands for all that nobody sees, where a field of the game refers to one. Its code changes how they look without asking whether they are there.</summary>
+        private static Component Unseen(Type type)
+        {
+            if (type.IsAbstract || !typeof(Component).IsAssignableFrom(type)) return null;
+            if (unseen.TryGetValue(type, out var one) && one != null) return one;
+            if (nobody == null) Object.DontDestroyOnLoad(nobody = new GameObject("Unseen"));
+            one = (Component)FormatterServices.GetUninitializedObject(type);
+            World.Attach(World.Of<Body>(nobody), one);
+            return unseen[type] = one;
+        }
         /// <summary>Whether an object has to be there because it has a component of this type.</summary>
         private static bool Wanted(Type type) => typeof(MonoBehaviour).IsAssignableFrom(type) && !Useless(type);
 

@@ -124,6 +124,17 @@ impl World {
     pub(crate) fn decon_offset(&self) -> f32 {
         self.decon.older.offset
     }
+    /// RoundStartTime of 14.2.9. Plugins write into it: with -1 the clock never runs.
+    pub(crate) fn decon_start(&self) -> f64 {
+        self.decon.older.start
+    }
+    pub(crate) fn start_decon(&mut self, at: f64) {
+        self.decon.older.start = at;
+        #[cfg(feature = "v14")]
+        if let Some((n, c)) = self.decon_id {
+            self.edit::<Decontamination>(n, c, 1).start = at;
+        }
+    }
     pub(crate) fn offset_decon(&mut self, seconds: f32) {
         if !seconds.is_finite() {
             return;
@@ -257,13 +268,10 @@ impl World {
         }
         let running = self.decon_status() == 0;
         if running && self.decon.older.start == 0. && self.round_started() {
-            self.decon.older.start = srv.local_time();
-            #[cfg(feature = "v14")]
-            if let Some((n, c)) = self.decon_id {
-                self.edit::<Decontamination>(n, c, 1).start = srv.local_time();
-            }
+            self.start_decon(srv.local_time());
         }
-        if self.decon.older.start == 0. {
+        if self.decon.older.start <= 0. {
+            self.decon.older.stopped |= running && self.decon.older.start == -1.;
             return;
         }
         self.decon.elapsed = (srv.local_time() - self.decon.older.start) as f32 + self.decon.older.offset;

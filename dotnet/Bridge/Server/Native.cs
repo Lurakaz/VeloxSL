@@ -17,7 +17,7 @@ namespace VeloxSL.Bridge.Server
         /// <summary>The calls that are not part of the plugin API. Theirs are hashes, which are never that small.</summary>
         public static class Op
         {
-            public const uint Print = 1, Shutdown = 2, Answer = 3, Reply = 4, News = 5, Calm = 6, Send = 7, Listened = 8, Commands = 9, Pose = 10, Secret = 11, Run = 12, Item = 13, Value = 14, Ray = 15, Overlap = 16, Tls = 17, Relative = 18, Own = 19, Who = 20, Tell = 21, Forgive = 22, Again = 23, Affected = 24, Examined = 25, LetOn = 26, Points = 27, SendTo = 28, Admit = 29, GoOn = 30, Bounds = 31, Sweep = 32;
+            public const uint Print = 1, Shutdown = 2, Answer = 3, Reply = 4, News = 5, Calm = 6, Send = 7, Listened = 8, Commands = 9, Pose = 10, Secret = 11, Run = 12, Item = 13, Value = 14, Ray = 15, Overlap = 16, Tls = 17, Relative = 18, Own = 19, Who = 20, Tell = 21, Forgive = 22, Again = 23, Affected = 24, Examined = 25, LetOn = 26, Points = 27, SendTo = 28, Admit = 29, GoOn = 30, Bounds = 31, Sweep = 32, Pending = 33, Eyes = 34, Prefab = 35;
         }
 
         public static string DataPath, Managed, AppFolder, ConfigFolder, GameVersion, UnityVersion, VeloxSL;

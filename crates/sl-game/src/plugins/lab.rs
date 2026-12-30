@@ -14,7 +14,7 @@ mod messages;
 mod objects;
 pub(crate) mod points;
 mod rays;
-mod values;
+pub(in crate::plugins) mod values;
 #[cfg(test)]
 pub(crate) use acts::LAST_ACT;
 pub(super) use acts::{comes_first, is_act};
@@ -67,6 +67,12 @@ mod call {
     pub const BOUNDS: u32 = 31;
     /// What a shape meets on its way.
     pub const SWEEP: u32 = 32;
+    /// Whether changes plugins asked for still have to wait.
+    pub const WAITING: u32 = 33;
+    /// How high the eyes of a player are, and how far up they look.
+    pub const EYES: u32 = 34;
+    /// Whether an object of a prefab becomes a part of the map when a plugin adds it.
+    pub const PREFAB: u32 = 35;
     /// Shows everything again with the next [`SYNC`], which undoes what the copies in .NET only believe.
     pub const AGAIN: u32 = 23;
 }
@@ -104,6 +110,8 @@ mod news {
     pub const SHELVES: u8 = 15;
     /// The objects places can be relative to, in the order of their numbers from 32 on.
     pub const WAYPOINTS: u8 = 19;
+    /// The items of the map that wait for somebody to open a door: new ones, and the serials of those that do not wait any more.
+    pub const HIDDEN: u8 = 20;
 }
 /// Stands in the place of a permission for the commands of the game that a plugin patched. It is asked first.
 pub(crate) const PATCHED: &str = "patched";
@@ -150,6 +158,8 @@ struct Seen {
     parts: [usize; 9],
     /// What lies in the chambers of lockers, by the numbers they have in `lab/values.rs`.
     shelves: HashMap<u32, Shelf>,
+    /// The serials of the items that wait for a door, and how often they had changed then.
+    hidden: (u32, crate::HashSet<u16>),
     /// The numbers of `lab/values.rs`, one after the other, and the frame in which .NET got them.
     values: Vec<f64>,
     looked: Option<u64>,
@@ -157,7 +167,7 @@ struct Seen {
     units: usize,
     waypoints: Vec<u32>,
 }
-type Stock = (Vec<(u16, i8)>, Vec<(i8, u16)>);
+type Stock = (Vec<(u16, i8, u8)>, Vec<(i8, u16)>);
 type Shelf = (Vec<u32>, Vec<(u16, i8, u16)>);
 /// What the numbers of doors, lifts, generators, teslas, lockers, windows, doors of lifts and lights stand for: an object and
 /// one of its components.
@@ -237,6 +247,11 @@ impl Lab {
     pub fn groups_given(&self) -> bool {
         self.groups_given
     }
+    /// Lets a test stand in for a plugin that patched something.
+    #[cfg(test)]
+    pub(crate) fn patch(&mut self, point: points::Point) {
+        self.points |= 1 << point as u8;
+    }
     pub fn listens(&self, event: usize) -> bool {
         self.listened.get(event).copied().unwrap_or(false)
     }
@@ -256,6 +271,20 @@ impl Caller for LabAccess<'_> {
             call::SYNC => {
                 let news = world.lab_news(srv);
                 out.extend(news);
+                true
+            }
+            call::EYES => {
+                let Ok(player) = postcard::from_bytes::<u32>(args) else { return false };
+                out.extend(world.eyes(player).into_iter().flatten().flat_map(f32::to_le_bytes));
+                true
+            }
+            call::PREFAB => {
+                let Ok(asset) = postcard::from_bytes::<u32>(args) else { return false };
+                out.push(World::can_add(asset).into());
+                true
+            }
+            call::WAITING => {
+                out.push((world.plugin_jobs() > 0).into());
                 true
             }
             call::CALM => {
@@ -298,7 +327,7 @@ impl Caller for LabAccess<'_> {
             }
             call::VALUE => {
                 let Ok((kind, index, field)) = postcard::from_bytes::<(u8, u32, u8)>(args) else { return false };
-                out.extend(world.lab_value(kind, index, field).into_iter().flat_map(f64::to_le_bytes));
+                out.extend(world.lab_value(srv, kind, index, field).into_iter().flat_map(f64::to_le_bytes));
                 true
             }
             call::RAY => {
@@ -657,6 +686,7 @@ impl World {
             self.plugins.lab.seen.looked = frame;
             self.lab_say_values(&mut out);
             self.lab_say_shelves(&mut out);
+            self.lab_say_hidden(&mut out);
         }
         for id in self.hub_ids() {
             self.lab_person(id, &mut out);
@@ -714,7 +744,19 @@ impl World {
             say(out, news::SHELVES, &changed);
         }
     }
-    /// A pickup lay in a chamber until now, where plugins knew it by another serial.
+    /// Tells which items of the map wait for a door now.
+    fn lab_say_hidden(&mut self, out: &mut Vec<u8>) {
+        let (changes, known) = &mut self.plugins.lab.seen.hidden;
+        let distributor = &self.inventory.distributor;
+        if std::mem::replace(changes, distributor.changes) == distributor.changes {
+            return;
+        }
+        let new: Vec<_> = distributor.waiting().filter(|w| !known.contains(&w.0)).collect();
+        let now = distributor.waiting().map(|w| w.0).collect();
+        let gone: Vec<u16> = std::mem::replace(known, now).into_iter().filter(|serial| !known.contains(serial)).collect();
+        say(out, news::HIDDEN, &(new, gone));
+    }
+    /// A pickup lay in a chamber or behind a door until now, where plugins knew it by another serial.
     pub(crate) fn lab_was(&mut self, net: u32, serial: u16) {
         if self.lab_runs() {
             self.plugins.lab.were.push((net, serial));
@@ -842,7 +884,7 @@ impl World {
         }
         let known = self.plugins.lab.seen.items.get(&id);
         if let Some(inventory) = self.inventory(id) {
-            let items = || inventory.items.iter().map(|(serial, item)| (serial, item.kind as i8));
+            let items = || inventory.items.iter().map(|(serial, item)| (serial, item.kind as i8, item.reason as u8));
             let ammo = || inventory.ammo.iter().map(|(kind, count)| (*kind as i8, *count));
             if !known.is_some_and(|k| items().eq(k.0.iter().copied()) && ammo().eq(k.1.iter().copied())) {
                 let now: Stock = (items().collect(), ammo().collect());

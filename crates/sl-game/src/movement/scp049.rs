@@ -39,6 +39,20 @@ pub(super) struct Doctor {
     sensed: bool,
 }
 
+impl Doctor {
+    /// The cooldowns of the abilities by their names in the game.
+    pub(super) fn cooldown(&mut self, class: &str, field: &str) -> Option<&mut AbilityCooldown> {
+        Some(match (class, field) {
+            (CALL, "Cooldown") => &mut self.call,
+            (CALL, "Duration") => &mut self.marker,
+            (SENSE, "Cooldown") => &mut self.sense,
+            (SENSE, "Duration") => &mut self.tracking,
+            (ATTACK, "Cooldown") => &mut self.attack,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Bloodlust {
     growl: AbilityCooldown,
@@ -231,7 +245,7 @@ impl World {
         }
     }
 
-    fn lose_target(&mut self, srv: &mut Server, id: u32) {
+    pub(super) fn lose_target(&mut self, srv: &mut Server, id: u32) {
         let Some(doc) = self.movement.doctors.get_mut(&id) else {
             return;
         };

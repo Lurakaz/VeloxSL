@@ -74,7 +74,8 @@ namespace VeloxSL.Bridge.Game
             ["AdminToys.AdminToyBase"] = "Start OnDestroy LateUpdate OnTransformParentChanged",
             ["AdminToys.PrimitiveObjectToy"] = "Start",
             ["AdminToys.SpawnableCullingParent"] = "Start OnDestroy",
-            ["VoiceChat.Playbacks.SpeakerToyPlaybackBase"] = "OnEnable OnDisable OnDestroy",
+            ["AdminToys.CapybaraToy"] = "Awake",
+            ["VoiceChat.Playbacks.SpeakerToyPlaybackBase"] = "Awake OnEnable OnDisable OnDestroy",
             // These leave lists of their own, in which `Map.List` puts them.
             ["InventorySystem.Items.MicroHID.MicroHIDPickup"] = "OnDestroy",
             ["InventorySystem.Items.Usables.Scp244.Scp244DeployablePickup"] = "OnDestroy",
@@ -90,13 +91,24 @@ namespace VeloxSL.Bridge.Game
             "Facepunch.Steamworks.Win64", "UnityEngine.UI", "Unity.TextMeshPro", "Unity.RenderPipelines.Core.Runtime", "Unity.RenderPipelines.HighDefinition.Runtime", "Caress", "Northwood.Snake", "JigglePhysics",
             "Snake", "CustomPasses", "Unity.ProBuilder", "Unity.VisualEffectGraph.Runtime", "Unity.RenderPipelines.GPUDriven.Runtime",
         };
-        public static bool IsGames(string assembly) => games.Contains(assembly);
+        /// <summary>Parts of the game that only do something for plugins. The server has nothing of its own in their place, so they run like a plugin.</summary>
+        private static bool Serves(string space) =>
 #if V14
-        // There they are in a library of the game.
-        public static bool IsGames(Type type) => games.Contains(type.Assembly.GetName().Name) && type.Namespace != nameof(MEC);
+            // There the coroutines are in a library of the game.
+            space == nameof(MEC);
 #else
-        public static bool IsGames(Type type) => games.Contains(type.Assembly.GetName().Name);
+            space == nameof(DisplayKit) || space != null && space.StartsWith(nameof(DisplayKit) + ".");
 #endif
+        private static readonly Dictionary<Type, bool> known = new Dictionary<Type, bool>();
+        /// <summary>Whether the code of a class is the game's.</summary>
+        public static bool IsGames(Type type)
+        {
+            lock (known)
+            {
+                if (!known.TryGetValue(type, out var own)) known[type] = own = games.Contains(type.Assembly.GetName().Name) && !Serves(type.Namespace) && type != typeof(Interactables.Interobjects.DoorUtils.DoorScheduledUnlocker);
+                return own;
+            }
+        }
 
         /// <summary>Whether a method of the game runs here when the engine would call it.</summary>
         public static bool Runs(MethodInfo method) => table.TryGetValue(method.DeclaringType.FullName, out var names) && Array.IndexOf(names.Split(' '), method.Name) >= 0;

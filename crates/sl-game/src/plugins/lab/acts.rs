@@ -11,7 +11,10 @@ use crate::{
 };
 use sl_core::Server;
 use sl_mirror::NetworkReader;
-use sl_plugin::{api::Ban, types::Hitbox};
+use sl_plugin::{
+    api::Ban,
+    types::{AddReason, Hitbox},
+};
 
 /// The numbers of the calls, in `dotnet/Bridge/Acts/Act.cs`.
 const DAMAGE: u32 = 200;
@@ -87,8 +90,19 @@ const PAUSE_FALL_DAMAGE: u32 = 267;
 const SHOOT: u32 = 268;
 const WAY_OUT: u32 = 269;
 const RECONTAIN: u32 = 270;
+const GIVE: u32 = 271;
+const SET_ABILITY: u32 = 272;
+const PICKUP_OWNER: u32 = 273;
+const PERMISSIONS: u32 = 274;
+const GRANT_EXPERIENCE: u32 = 275;
+const PLACE: u32 = 276;
+const STOCK: u32 = 277;
+const CANDIES: u32 = 278;
+const EATEN: u32 = 279;
+const LOADOUTS: u32 = 280;
+const HIDDEN: u32 = 281;
 #[cfg(test)]
-pub(crate) const LAST_ACT: u32 = RECONTAIN;
+pub(crate) const LAST_ACT: u32 = HIDDEN;
 
 /// Whether a call belongs to these.
 pub(crate) fn is_act(id: u32) -> bool {
@@ -102,7 +116,7 @@ pub(crate) fn comes_first(world: &World, id: u32, args: &[u8]) -> bool {
         console_message hitmarker cuff uncuff set_god_mode set_bypass_mode allow_noclip set_badge set_custom_info set_info_area \
         set_emotion send_raw remove drop set_magazine set_attachments set_battery set_energy set_candies ";
     static FIRST: std::sync::LazyLock<crate::HashSet<u32>> = std::sync::LazyLock::new(|| {
-        let own = [NOCLIP, ADD_AHP, KILL_AHP, HUME_MAX, SET_ITEM, BODY_INFO, RENAME, TUNE_GUN, TUNE_BLADE, TUNE_ARMOR, PATCH_PLAYER, PATCH_GUN];
+        let own = [NOCLIP, ADD_AHP, KILL_AHP, HUME_MAX, SET_ITEM, BODY_INFO, RENAME, TUNE_GUN, TUNE_BLADE, TUNE_ARMOR, PATCH_PLAYER, PATCH_GUN, GIVE];
         let calls = sl_plugin::api::calls().filter(|(_, name)| {
             name.split_once('.').is_some_and(|(of, what)| matches!(of, "Player" | "Item") && CALLS.contains(&format!(" {what} ")))
         });
@@ -274,7 +288,7 @@ impl World {
             }
             BLAST_DOOR => {
                 let (door, open) = args::<(u32, bool)>(data)?;
-                self.set_blast_door(srv, door, open);
+                answer(out, self.set_blast_door(srv, door, open));
             }
             POCKET_EXIT => {
                 let (index, exit) = args::<(u32, bool)>(data)?;
@@ -295,7 +309,8 @@ impl World {
             }
             BODY_INFO => {
                 let (id, role, nickname, place, hurt): (u32, i8, &str, Place, Hurt<'_>) = args(data)?;
-                let (role, handler) = (Role::from_i8(role)?, self.lab_damage(hurt)?);
+                // Without a cause it can read, the body keeps the one it has.
+                let (role, handler) = (Role::from_i8(role)?, self.read_damage(hurt));
                 let place = (point(place.0.into()), super::objects::turn(place.1), super::objects::size(place));
                 self.change_body(srv, id, (role, fit(nickname), handler), place);
             }
@@ -336,9 +351,9 @@ impl World {
             }
             DAMAGE_WINDOW => {
                 let (window, amount, hurt): (u32, f32, Hurt<'_>) = args(data)?;
-                let attacker = hurt.2.map(|id| self.footprint(id));
+                let handler = self.lab_damage(hurt);
                 let window = window as usize;
-                let done = window < self.layout.scene.window_count() && self.damage_window(srv, window, finite(amount), attacker.as_ref());
+                let done = window < self.layout.scene.window_count() && self.damage_window(srv, window, finite(amount), handler.as_ref());
                 self.lab_look_again();
                 answer(out, done);
             }
@@ -394,6 +409,67 @@ impl World {
                 answer(out, place);
             }
             RECONTAIN => self.recontain(args(data)?),
+            PICKUP_OWNER => {
+                let (net, player) = args::<(u32, Option<u32>)>(data)?;
+                let player = player.filter(|id| self.sessions.contains_key(id));
+                if let Some(body) = self.inventory.pickups.bodies.get_mut(&net) {
+                    body.previous_owner = player;
+                }
+                let owner = player.map_or_else(crate::damage::Footprint::null, |id| self.footprint(id));
+                self.set_projectile_owner(net, owner);
+            }
+            PLACE => {
+                // Where it stands for the server itself is another matter: only spawning tells the clients of this.
+                let (id, place) = args::<(u32, Place)>(data)?;
+                let moves = self.sessions.contains_key(&id) || self.inventory.pickups.bodies.contains_key(&id);
+                if let Some(identity) = srv.identity_mut(id).filter(|_| !moves) {
+                    (identity.position, identity.rotation, identity.scale) = (point(place.0.into()), super::objects::turn(place.1), super::objects::size(place));
+                }
+            }
+            STOCK => {
+                let (net, own) = args(data)?;
+                self.inventory.lockers.stock(net, own);
+            }
+            CANDIES => {
+                let (net, taken) = args::<(u32, Vec<(u32, f64)>)>(data)?;
+                self.set_candies_taken(net, &taken);
+            }
+            EATEN => {
+                let (body, eaten) = args::<(u32, bool)>(data)?;
+                self.deaths.ragdolls.get_mut(&body)?.consumed = eaten;
+            }
+            HIDDEN => {
+                let (serial, to) = args::<(u16, Option<([f32; 3], [f32; 4])>)>(data)?;
+                let to = to.map(|(position, rotation)| (point(position.into()), super::objects::turn(rotation)));
+                self.inventory.distributor.place(serial, to);
+            }
+            LOADOUTS => {
+                let all: Vec<(i8, Vec<i32>, Vec<(i32, u16)>)> = args(data)?;
+                let one = |(role, items, ammo): (i8, Vec<i32>, Vec<(i32, u16)>)| {
+                    let items = items.into_iter().filter_map(ItemType::from_i32).filter(|k| *k != ItemType::None).collect();
+                    let ammo = ammo.into_iter().filter_map(|(kind, amount)| Some((ItemType::from_i32(kind)?, amount))).collect();
+                    Some((Role::from_i8(role)?, (items, ammo)))
+                };
+                self.plugins.rules.loadouts = Some(all.into_iter().filter_map(one).collect());
+            }
+            GRANT_EXPERIENCE => {
+                let (player, amount, reason, subject) = args::<(u32, u16, u8, i8)>(data)?;
+                self.server_grant_exp(srv, player, amount, reason, subject);
+            }
+            PERMISSIONS => {
+                let (player, bits) = args::<(u32, u64)>(data)?;
+                self.sessions.get_mut(&player)?.permissions = bits;
+            }
+            SET_ABILITY => {
+                let (player, class, field, value, start) = args::<(u32, &str, &str, f64, f64)>(data)?;
+                answer(out, self.set_ability(srv, player, class, field, [value, start]));
+            }
+            GIVE => {
+                let (player, serial, kind, reason, pickup) = args::<(u32, u16, i8, u8, u32)>(data)?;
+                here(self, player)?;
+                let kind = ItemType::from_i32(kind.into()).filter(|&kind| crate::inventory::available(kind, self.holiday))?;
+                self.give_item(srv, player, kind, serial, AddReason::from_index(reason.into()).unwrap_or_default(), pickup);
+            }
             SHOOT => {
                 let (serial, target) = args(data)?;
                 self.shoot_for_plugin(srv, serial, target);
@@ -526,15 +602,18 @@ impl World {
         self.plugins.lab.past = false;
         done
     }
-    /// Damage a plugin made.
-    pub(super) fn lab_damage(&mut self, (amount, hitbox, attacker, penetration, what, force, data): Hurt<'_>) -> Option<DamageHandler> {
+    fn read_damage(&mut self, (amount, hitbox, attacker, penetration, what, force, data): Hurt<'_>) -> Option<DamageHandler> {
         let attacker = attacker.map_or_else(Footprint::default, |id| self.footprint(id));
         let hitbox = Hitbox::from_index(hitbox.into()).unwrap_or_default();
-        let read = DamageHandler::read(&mut NetworkReader::new(data), finite(amount), hitbox, attacker, finite(penetration), (what, point(force.into())));
-        if !matches!(read, Ok(Some(_))) {
+        DamageHandler::read(&mut NetworkReader::new(data), finite(amount), hitbox, attacker, finite(penetration), (what, point(force.into()))).ok().flatten()
+    }
+    /// Damage a plugin made.
+    pub(super) fn lab_damage(&mut self, hurt: Hurt<'_>) -> Option<DamageHandler> {
+        let read = self.read_damage(hurt);
+        if read.is_none() {
             tracing::warn!("A plugin made damage of a kind that only the game can make. It is left out.");
         }
-        read.ok().flatten()
+        read
     }
     /// The damage a plugin put in the place of the one it was asked about.
     pub(crate) fn lab_other_damage(&mut self) -> Option<DamageHandler> {

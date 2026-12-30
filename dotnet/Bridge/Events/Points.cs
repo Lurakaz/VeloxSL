@@ -46,6 +46,30 @@ namespace VeloxSL.Bridge.Game
                 var connection = Early.Come(r.Int(), r.Text(), r.Text());
                 Say(Gate.Reaches(() => NetworkManager.singleton.OnServerAuthenticated(connection)));
             });
+            On(Point.Posing, () => Handlers.HasPlugins(FpcServerPositionDistributor._roleSyncEvent), (ref P.Reader r) =>
+            {
+                var receiver = Copies.Hub(r.UInt());
+                var shown = new (ReferenceHub Hub, RoleTypeId Role, byte[] Data)[r.UInt()];
+                for (var i = 0; i < shown.Length; i++) shown[i] = (Copies.Hub(r.UInt()), (RoleTypeId)(sbyte)r.Byte(), Array.Empty<byte>());
+                var handlers = FpcServerPositionDistributor._roleSyncEvent?.GetInvocationList();
+                if (handlers == null) return;
+                for (var i = 0; i < shown.Length && receiver != null; i++)
+                {
+                    ref var one = ref shown[i];
+                    if (one.Hub == null) continue;
+                    var (own, data) = (one.Role, NetworkWriterPool.Get());
+                    foreach (Func<ReferenceHub, ReferenceHub, RoleTypeId, NetworkWriter, RoleTypeId> handler in handlers)
+                        try { using (Handlers.Plugin()) one.Role = handler(one.Hub, receiver, own, data); }
+                        catch (Exception e) { Copies.Once("pose " + handler.Method.DeclaringType + e.GetType(), handler.Method.DeclaringType?.FullName + "." + handler.Method.Name + " failed: " + e); }
+                    if (data.Position > 0) one.Data = data.ToArray();
+                    NetworkWriterPool.Return(data);
+                }
+                Answer(w =>
+                {
+                    w.UInt((uint)shown.Length);
+                    foreach (var (_, role, data) in shown) { w.Byte((byte)(sbyte)role); w.Bytes(data); }
+                });
+            });
             On(Point.Sight, () => Patched.Is(typeof(FpcServerPositionDistributor), nameof(FpcServerPositionDistributor.WriteAll)), Look);
         }
         // ---- shots ------------------------------------------------------------------------------------------------------------------------

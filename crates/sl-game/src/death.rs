@@ -387,14 +387,17 @@ impl World {
         &mut self,
         srv: &mut Server,
         net: u32,
-        (role, nickname, handler): (Role, &str, DamageHandler),
+        (role, nickname, handler): (Role, &str, Option<DamageHandler>),
         (world, rotation, scale): ([f32; 3], [f32; 4], [f32; 3]),
     ) -> Option<()> {
         self.deaths.ragdolls.get(&net)?;
         let asset = srv.identity(net)?.asset_id;
         let (point, rotation, position, turned) = self.body_place(world, rotation);
         let body = self.deaths.ragdolls.get_mut(&net)?;
-        (body.role, body.nickname, body.handler) = (role, Some(nickname.to_owned()), handler);
+        (body.role, body.nickname) = (role, Some(nickname.to_owned()));
+        if let Some(handler) = handler {
+            body.handler = handler;
+        }
         (body.point, body.rotation, body.scale) = (point, rotation, scale);
         let identity = srv.identity_mut(net)?;
         (identity.position, identity.rotation, identity.scale) = (position, turned, scale);

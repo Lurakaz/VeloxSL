@@ -1,6 +1,7 @@
 // The copies of the players.
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using CentralAuth;
 using InventorySystem.Items;
 using Mirror;
@@ -12,6 +13,7 @@ using PlayerRoles.FirstPersonControl;
 using PlayerRoles.Subroutines;
 using RemoteAdmin;
 using VeloxSL.Bridge.Engine;
+using VeloxSL.Bridge.Server;
 using UnityEngine;
 using Object = UnityEngine.Object;
 
@@ -53,6 +55,7 @@ namespace VeloxSL.Bridge.Game
 
             var part = World.Of<Part>(hub);
             part.Body.Place.Live = new Linked(identity.netId);
+            Eyes.Give(hub, identity.netId);
             // What the components find out when they start.
             hub.characterClassManager._hub = hub;
             hub.nicknameSync._hub = hub;
@@ -135,6 +138,19 @@ namespace VeloxSL.Bridge.Game
 #endif
                     = watched.TryGetValue(hub.netId, out var target) ? target : 0;
         }
+        private static readonly Dictionary<uint, ulong> allowed = new Dictionary<uint, ulong>();
+        /// <summary>Plugins give rights to a player by writing into his roles. Nothing else happens then in the game, either.</summary>
+        public static void Allow()
+        {
+            foreach (var pair in Hubs)
+            {
+                if (pair.Value == null || !allowed.TryGetValue(pair.Key, out var last)) continue;
+                var now = pair.Value.serverRoles.Permissions;
+                if (now == last) continue;
+                allowed[pair.Key] = now;
+                Acts.Act.Do(Acts.Act.Permissions, w => { w.UInt(pair.Key); w.ULong(now); });
+            }
+        }
         /// <summary>Who somebody is.</summary>
         public static void Known(ref Patina.Reader r, Queue<Action> todo)
         {
@@ -158,6 +174,7 @@ namespace VeloxSL.Bridge.Game
             var roles = hub.serverRoles;
             roles._group = Groups.Named(group);
             roles.Permissions = permissions;
+            allowed[id] = permissions;
             (roles.GlobalHidden, roles.HiddenBadge) = (global, hidden);
             roles.RemoteAdmin = ServerStatic.PermissionsHandler?.IsRaPermitted(permissions) ?? false;
             roles.AdminChatPerms = PermissionsHandler.IsPermitted(permissions, (ulong)PlayerPermissions.AdminChat);
@@ -291,6 +308,8 @@ namespace VeloxSL.Bridge.Game
             Unit(hub);
             Told(hub, role);
             Roles.Prepare(made, hub);
+            // Some of them have a most that is only set here.
+            foreach (var stat in hub.playerStats.StatModules) stat.ClassChanged();
             Watch(hub);
             Acts.Shared.Fresh(Acts.Shared.Shield, hub.netId);
             return made;
@@ -306,11 +325,11 @@ namespace VeloxSL.Bridge.Game
         }
         /// <summary>Items plugins gave during an event. The server gives them when the event is over.</summary>
         private static readonly HashSet<ushort> expected = new HashSet<ushort>();
-        public static ItemBase Expect(ReferenceHub hub, ushort serial, ItemType kind)
+        public static ItemBase Expect(ReferenceHub hub, ushort serial, ItemType kind, ItemAddReason reason)
         {
             if (Copies.Calm || hub == null) return null;
             expected.Add(serial);
-            using (Handlers.Hush()) return Add(hub, serial, kind);
+            using (Handlers.Hush()) return Add(hub, serial, kind, reason);
         }
         /// <summary>Ammo plugins changed during an event. The server has it when the event is over.</summary>
         private static readonly Dictionary<(InventorySystem.Inventory, ItemType), ushort> promised = new Dictionary<(InventorySystem.Inventory, ItemType), ushort>();
@@ -366,17 +385,30 @@ namespace VeloxSL.Bridge.Game
             var count = (ushort)Mathf.Clamp(amount, 0, ushort.MaxValue);
             player.SetAmmo((Patina.ItemType)(int)kind, count);
             inventory.UserInventory.ReserveAmmo[kind] = count;
-            if (!Copies.Calm) promised[(inventory, kind)] = count;
+            if (!Copies.Calm) { promised[(inventory, kind)] = count; Promising = true; }
+        }
+        /// <summary>How often everything plugins asked for has happened.</summary>
+        public static int Settles;
+        /// <summary>Something was said to be so before the server had done it. This is over once it has.</summary>
+        public static bool Promising;
+        public static void Kept()
+        {
+            if (Patina.Wire.Ask(Native.Op.Pending, Patina.Wire.Args()).Bool()) return;
+            Promising = false;
+            Settles++;
+            promised.Clear();
+            Acts.Stats.Soon.Clear();
+            Acts.Values.Soon.Clear();
         }
         /// <summary>Whatever plugins asked for has happened by now.</summary>
         public static void Settled()
         {
             expected.Clear();
-            promised.Clear();
+            if (Promising) Kept();
             if (lately.Count == 0) return;
             foreach (var serial in new List<ushort>(lately.Keys)) if (lately[serial] == null) lately.Remove(serial);
         }
-        private static ItemBase Add(ReferenceHub hub, ushort serial, ItemType kind)
+        private static ItemBase Add(ReferenceHub hub, ushort serial, ItemType kind, ItemAddReason reason)
         {
             if (!InventorySystem.InventoryItemLoader.AvailableItems.TryGetValue(kind, out var template)) return null;
             var item = Object.Instantiate(template, hub.transform);
@@ -385,14 +417,17 @@ namespace VeloxSL.Bridge.Game
             item.transform.localRotation = Quaternion.identity;
             item.Owner = hub;
             item.ItemSerial = serial;
+            item.ServerAddReason = reason;
             Prepare(item);
             if (item is InventorySystem.Items.ThrowableProjectiles.ThrowableItem) Roles.Connect(item, hub);
             Map.List(item);
             hub.inventory.UserInventory.Items[serial] = item;
             World.StartNow(World.Of<Body>(item.gameObject));
-            if (InventorySystem.InventoryExtensions.OnItemAdded != null) Handlers.Tell(InventorySystem.InventoryExtensions.OnItemAdded, hub, item, null);
+            if (InventorySystem.InventoryExtensions.OnItemAdded != null) Handlers.Tell(InventorySystem.InventoryExtensions.OnItemAdded, hub, item, Lying(serial));
             return item;
         }
+        /// <summary>The pickup an item was until now, or became.</summary>
+        private static InventorySystem.Items.Pickups.ItemPickupBase Lying(ushort serial) => LabApi.Features.Wrappers.Pickup.Get(serial)?.Base;
         /// <summary>Tells the parts of an item where they belong. What they would do on their own happens on the server.</summary>
         public static void Prepare(ItemBase item, bool template = false)
         {
@@ -481,8 +516,8 @@ namespace VeloxSL.Bridge.Game
         public static void Items(ref Patina.Reader r, Queue<Action> todo)
         {
             var id = r.UInt();
-            var items = new (ushort Serial, ItemType Kind)[r.UInt()];
-            for (var i = 0; i < items.Length; i++) items[i] = ((ushort)r.UInt(), (ItemType)(sbyte)r.Byte());
+            var items = new (ushort Serial, ItemType Kind, ItemAddReason Reason)[r.UInt()];
+            for (var i = 0; i < items.Length; i++) items[i] = ((ushort)r.UInt(), (ItemType)(sbyte)r.Byte(), (ItemAddReason)r.Byte());
             var ammo = new (ItemType Kind, ushort Count)[r.UInt()];
             for (var i = 0; i < ammo.Length; i++) ammo[i] = ((ItemType)(sbyte)r.Byte(), (ushort)r.UInt());
             todo.Enqueue(() =>
@@ -493,11 +528,13 @@ namespace VeloxSL.Bridge.Game
                 var own = hub.inventory.UserInventory.ReserveAmmo;
                 own.Clear();
                 foreach (var (kind, count) in ammo) own[kind] = count;
+                var other = !said.TryGetValue(hub.inventory, out var last) || !last.SequenceEqual(ammo);
                 said[hub.inventory] = ammo;
                 foreach (var pair in promised) if (pair.Key.Item1 == hub.inventory) own[pair.Key.Item2] = pair.Value;
+                if (other && InventorySystem.Inventory.OnAmmoModified != null) Handlers.Tell(InventorySystem.Inventory.OnAmmoModified, hub);
             });
         }
-        private static void SetItems(ReferenceHub hub, (ushort Serial, ItemType Kind)[] items)
+        private static void SetItems(ReferenceHub hub, (ushort Serial, ItemType Kind, ItemAddReason Reason)[] items)
         {
             var inventory = hub.inventory;
             var own = inventory.UserInventory.Items;
@@ -507,15 +544,15 @@ namespace VeloxSL.Bridge.Game
                 var gone = own[serial];
                 own.Remove(serial);
                 if (inventory._curInstance == gone) inventory._curInstance = null;
-                if (InventorySystem.InventoryExtensions.OnItemRemoved != null) Handlers.Tell(InventorySystem.InventoryExtensions.OnItemRemoved, hub, gone, null);
+                if (InventorySystem.InventoryExtensions.OnItemRemoved != null) Handlers.Tell(InventorySystem.InventoryExtensions.OnItemRemoved, hub, gone, Lying(serial));
                 if (gone == null) continue;
                 lately[serial] = gone;
                 Object.Destroy(gone.gameObject);
             }
-            foreach (var (serial, kind) in items)
+            foreach (var (serial, kind, reason) in items)
             {
                 if (own.TryGetValue(serial, out var there)) { if (there is InventorySystem.Items.Firearms.Firearm firearm) Attach(firearm); continue; }
-                Add(hub, serial, kind);
+                Add(hub, serial, kind, reason);
             }
             Hold(inventory);
             if (InventorySystem.Inventory.OnItemsModified != null) Handlers.Tell(InventorySystem.Inventory.OnItemsModified, hub);
@@ -545,6 +582,8 @@ namespace VeloxSL.Bridge.Game
             if (hub.roleManager._anySet) Models.Gone(hub.roleManager._curRole);
             coming.Remove(hub);
             if (!ReferenceEquals(hub.inventory, null)) said.Remove(hub.inventory);
+            InventorySystem.Items.Firearms.Attachments.AttachmentsServerHandler.PlayerPreferences.Remove(hub);
+            allowed.Remove(id);
             watched.Remove(id);
             InventorySystem.Disarming.DisarmedPlayers.Entries.RemoveAll(e => e.DisarmedPlayer == id);
             if (ReferenceEquals(Host, hub)) Host = null;
@@ -603,6 +642,8 @@ namespace VeloxSL.Bridge.Game
             if (!PlayerRoleLoader.TryGetRoleTemplate<PlayerRoleBase>(targetId, out var template) && !PlayerRoleLoader.TryGetRoleTemplate(RoleTypeId.None, out template)) throw new NotImplementedException("Role change failed. Default role is not correctly implemented.");
             var made = Object.Instantiate(template.gameObject).GetComponent<PlayerRoleBase>();
             made.name = template.name;
+            // Whoever has no role yet gets one that does nothing, if somebody asks.
+            (made._poolSpawnables, made._poolResetables) = (new GameObjectPools.IPoolSpawnable[0], new GameObjectPools.IPoolResettable[0]);
             return made;
         }
     }

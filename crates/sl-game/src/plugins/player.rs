@@ -251,10 +251,11 @@ impl PlayerHost for Access<'_> {
     }
     fn look(&mut self, p: Player) -> Look {
         let angles = self.world.dummy_angles(p.0);
-        angles.map(|(pitch, yaw)| Look::new(yaw.rem_euclid(360.), pitch)).unwrap_or_default()
+        // The game counts up as more than zero, and the plugin API as less.
+        angles.map(|(pitch, yaw)| Look::new(yaw.rem_euclid(360.), -pitch)).unwrap_or_default()
     }
     fn set_look(&mut self, p: Player, look: Look) {
-        self.world.override_fpc_rotation(self.srv, p.0, [finite(look.pitch), finite(look.yaw)]);
+        self.world.override_fpc_rotation(self.srv, p.0, [-finite(look.pitch), finite(look.yaw)]);
     }
     fn velocity(&mut self, p: Player) -> Vec3 {
         self.world.motor_velocity(p.0).into()
@@ -592,7 +593,7 @@ impl PlayerHost for Access<'_> {
 
     fn dummy_look(&mut self, p: Player, look: Look) {
         if self.world.is_dummy(p.0) {
-            self.world.set_dummy_look(p.0, finite(look.pitch), finite(look.yaw));
+            self.world.set_dummy_look(p.0, -finite(look.pitch), finite(look.yaw));
         }
     }
     fn dummy_walk(&mut self, p: Player, forward: f32, right: f32) {
@@ -622,7 +623,7 @@ impl PlayerHost for Access<'_> {
 impl Access<'_> {
     fn mute(&mut self, p: Player, intercom: bool, muted: bool, lasting: bool) {
         if self.here(p) {
-            if let Err(e) = self.world.set_mute(self.srv, p.0, intercom, muted, lasting) {
+            if let Err(e) = self.world.set_mute(self.srv, p.0, intercom, muted, lasting, None) {
                 tracing::error!("Could not save a mute: {e}");
             }
         }

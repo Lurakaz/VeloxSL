@@ -10,12 +10,16 @@ use std::{
     sync::Mutex,
 };
 
+mod added;
 mod changes;
 mod commands;
 mod lab;
 mod lines;
+mod lists;
 mod reach;
 mod target;
+mod tries;
+mod wrote;
 
 pub(crate) use lab::LabSpy;
 

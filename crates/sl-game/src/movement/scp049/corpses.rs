@@ -160,15 +160,24 @@ impl World {
             self.consume_error(id, net)
         };
         let (player, ragdoll) = (Player(id), Ragdoll(net));
-        let allowed = error != 0
-            || if doctor {
-                let target = Some(self.deaths.ragdolls[&net].hub).filter(|h| self.sessions.contains_key(h));
-                allowed!(self, srv, Scp049StartingResurrection { player, ragdoll, target: target.map(Player) })
-            } else {
-                allowed!(self, srv, Scp0492ConsumingCorpse { player, ragdoll })
-            };
-        // ResurrectError.TargetInvalid and ConsumeError.TargetNotValid.
-        let mut error = if allowed { error } else if doctor { 5 } else { 3 };
+        let mut error = if doctor {
+            let target = Some(self.deaths.ragdolls[&net].hub).filter(|h| self.sessions.contains_key(h)).map(Player);
+            // LabAPI's plugins hear of every try, and can make any of them possible.
+            let can = error == 0;
+            self.lab_extra(&can);
+            let asked = propose!(self, srv, can, true, Scp049StartingResurrection { player, ragdoll, target });
+            match self.lab_answer().unwrap_or(can) {
+                // ResurrectError.TargetNull.
+                _ if !asked.allowed => 1,
+                true => 0,
+                false => 5,
+            }
+        } else if error != 0 || allowed!(self, srv, Scp0492ConsumingCorpse { player, ragdoll }) {
+            error
+        } else {
+            // ConsumeError.TargetNotValid.
+            3
+        };
         if !doctor && self.wants::<crate::plugins::more::CorpseTrying>() {
             let mut event = crate::plugins::more::CorpseTrying { player, ragdoll, error };
             self.emit(srv, &mut event);
@@ -265,6 +274,7 @@ impl World {
                     });
                     if !consumed || asked.again {
                         self.stats_mut(id).heal(crate::plugins::finite(asked.heal));
+                        self.lab_extra(&asked.add);
                         tell!(self, srv, Scp0492ConsumedCorpse { player, ragdoll });
                     }
                 }

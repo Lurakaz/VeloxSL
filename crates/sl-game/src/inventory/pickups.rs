@@ -259,6 +259,9 @@ pub(crate) struct Body {
     pub hits: Option<Vec<(sl_physics::Other, Vector<f32>, Vector<f32>)>>,
 }
 impl Body {
+    fn lost(&self) -> bool {
+        !(self.position + self.velocity + self.angular + self.rotation.coords.xyz()).iter().all(|v| v.is_finite())
+    }
     fn new(position: Vector<f32>, rotation: UnitQuaternion<f32>) -> Self {
         Self {
             collider_id: 0,
@@ -797,6 +800,12 @@ impl World {
         }
         let pickups = &mut self.inventory.pickups;
         pickups.waiting.extend(nets.drain(spawned..).filter_map(|net| pickups.bodies.remove_entry(&net)));
+        // Plugins can put things where no numbers are left to say where that is. Nobody could get them there.
+        let lost: Vec<u32> = nets.iter().copied().filter(|net| self.inventory.pickups.bodies.get(net).is_some_and(Body::lost)).collect();
+        for &net in &lost {
+            self.destroy_pickup(srv, net);
+        }
+        nets.retain(|net| !lost.contains(net));
         for &net in &nets {
             let body = self.inventory.pickups.bodies.get_mut(&net).unwrap();
             // BodyArmorPickup.Update.

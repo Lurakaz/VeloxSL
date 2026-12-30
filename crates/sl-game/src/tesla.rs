@@ -16,9 +16,12 @@ use sl_plugin::{api::{Player, Tesla}, events::TeslaTriggering};
 // Serialized TeslaGate fields, identical in every gate prefab
 // (resources.assets 85557/85558, sharedassets2 391456/392873/412250).
 pub(crate) const SIZE_OF_TRIGGER: f32 = 5.1;
-pub(crate) const DISTANCE_TO_IDLE: f32 = 6.55;
-pub(crate) const WINDUP_TIME: f32 = 0.75;
-pub(crate) const COOLDOWN_TIME: f32 = 1.0;
+/// sizeOfTrigger, distanceToIdle, windupTime and cooldownTime. Plugins can change them for a gate.
+pub(crate) const USUAL: [f32; 4] = [SIZE_OF_TRIGGER, 6.55, 0.75, 1.];
+const TRIGGER: usize = 0;
+const IDLE: usize = 1;
+const WINDUP: usize = 2;
+const COOLDOWN: usize = 3;
 
 pub(crate) const DO_IDLE: &str = "System.Void TeslaGate::RpcDoIdle()";
 pub(crate) const DONE_IDLING: &str = "System.Void TeslaGate::RpcDoneIdling()";
@@ -62,6 +65,8 @@ pub(crate) struct Gate {
     pub idling: bool,
     /// `TantrumsToBeDestroyed`, sizzled when the windup ends.
     pub tantrums: Vec<u32>,
+    /// Like [`USUAL`].
+    pub numbers: [f32; 4],
 }
 impl Gate {
     pub fn in_progress(&self) -> bool {
@@ -82,6 +87,7 @@ impl Teslas {
             progress: 0.,
             idling: false,
             tantrums: Vec::new(),
+            numbers: USUAL,
         });
     }
     pub fn find(&self, net_id: u32, component: u8) -> Option<usize> {
@@ -124,7 +130,7 @@ impl World {
             _ => {}
         }
         self.tesla_fpc_position(srv, id)
-            .is_some_and(|p| distance(gate.position, p) < SIZE_OF_TRIGGER)
+            .is_some_and(|p| distance(gate.position, p) < gate.numbers[TRIGGER])
     }
 
     /// TeslaGate.IsInIdleRange(ReferenceHub).
@@ -138,7 +144,7 @@ impl World {
             Role::Scp106 if self.motor_stalking(id) => false,
             _ => self
                 .tesla_fpc_position(srv, id)
-                .is_some_and(|p| distance(gate.position, p) < DISTANCE_TO_IDLE),
+                .is_some_and(|p| distance(gate.position, p) < gate.numbers[IDLE]),
         }
     }
 
@@ -154,7 +160,8 @@ impl World {
             let before = gate.progress;
             gate.progress = (gate.progress - dt).max(0.);
             // ServerSideWaitForAnimation: TantrumsToBeDestroyed after windupTime.
-            if before > COOLDOWN_TIME && gate.progress <= COOLDOWN_TIME && !gate.tantrums.is_empty() {
+            let cooldown = gate.numbers[COOLDOWN];
+            if before > cooldown && gate.progress <= cooldown && !gate.tantrums.is_empty() {
                 let tantrums = std::mem::take(&mut gate.tantrums);
                 for net in tantrums {
                     self.destroy_tantrum(srv, net, true);
@@ -167,7 +174,7 @@ impl World {
                 continue;
             }
             let gate = &self.teslas.gates[index];
-            let mut idle = false;
+            let mut idler = None;
             // The original asks for the first one near it, until nobody objects.
             let ask_idle = self.wants::<TeslaIdling>();
             let mut idlers = Vec::new();
@@ -178,18 +185,17 @@ impl World {
                 if !self.current_role(id).is_some_and(|r| r.role.is_alive()) {
                     continue;
                 }
-                if !idle && self.tesla_idle_range(srv, id, gate) {
-                    if ask_idle { idlers.push(id) } else { idle = true }
+                if idler.is_none() && self.tesla_idle_range(srv, id, gate) {
+                    if ask_idle { idlers.push(id) } else { idler = Some(id) }
                 }
                 if (choose || near.is_empty()) && !gate.in_progress() && self.tesla_player_in_range(srv, id, gate) {
                     near.push(id);
                 }
             }
             let tesla = Tesla(index as u32);
-            for player in idlers.into_iter().map(Player) {
-                if lab_ask!(self, srv, TeslaIdling { player, tesla }).is_some() {
-                    idle = true;
-                    lab_tell!(self, srv, TeslaIdled { player, tesla });
+            for id in idlers {
+                if lab_ask!(self, srv, TeslaIdling { player: Player(id), tesla }).is_some() {
+                    idler = Some(id);
                     break;
                 }
             }
@@ -200,10 +206,14 @@ impl World {
                     break;
                 }
             }
+            let idle = idler.is_some();
             if idle != self.teslas.gates[index].idling {
                 self.teslas.gates[index].idling = idle;
                 let name = if idle { DO_IDLE } else { DONE_IDLING };
                 self.tesla_rpc(srv, index, name, None);
+                if let Some(player) = idler.map(Player) {
+                    lab_tell!(self, srv, TeslaIdled { player, tesla });
+                }
             }
         }
     }
@@ -213,7 +223,8 @@ impl World {
         if self.teslas.gates[index].in_progress() {
             return;
         }
-        self.teslas.gates[index].progress = WINDUP_TIME + COOLDOWN_TIME;
+        let gate = &mut self.teslas.gates[index];
+        gate.progress = gate.numbers[WINDUP] + gate.numbers[COOLDOWN];
         self.tesla_rpc(srv, index, PLAY_ANIMATION, Some(TriggerReason::PlayerTriggering));
     }
 
@@ -276,8 +287,8 @@ impl World {
             return;
         };
         let position = srv.identity(id).map_or([f32::INFINITY; 3], |i| i.position);
-        let gate_pos = self.teslas.gates[index].position;
-        if distance(gate_pos, position) > SIZE_OF_TRIGGER * 2.2 {
+        let Gate { position: gate_pos, numbers, .. } = self.teslas.gates[index];
+        if distance(gate_pos, position) > numbers[TRIGGER] * 2.2 {
             self.sessions.get_mut(&id).unwrap().channel.console(
                 srv,
                 conn,

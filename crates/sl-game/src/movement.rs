@@ -624,23 +624,22 @@ impl World {
             m.pause_fall_damage();
         }
     }
-    /// FpcNoclipToggleMessage.ProcessMessage.
+    /// FpcNoclipToggleMessage.ProcessMessage. LabAPI's plugins hear of everybody who presses the key: some use it for something else.
     pub(crate) fn toggle_noclip(&mut self, srv: &mut Server, id: u32) {
-        if !self.movement.permitted.contains(&id) {
+        let permitted = self.movement.permitted.contains(&id);
+        let active = |world: &Self| world.stats(id).is_some_and(|s| s.has_flag(crate::stats::admin::NOCLIP));
+        let (player, enabled) = (sl_plugin::api::Player(id), !active(self));
+        let known = permitted && self.movement.motors.contains_key(&id);
+        if !propose!(self, srv, known, permitted, PlayerTogglingNoclip { player, enabled }).allowed {
             return;
         }
         if self.movement.motors.contains_key(&id) {
-            let active = self
-                .stats(id)
-                .is_some_and(|s| s.has_flag(crate::stats::admin::NOCLIP));
-            let (player, enabled) = (sl_plugin::api::Player(id), !active);
-            if allowed!(self, srv, PlayerTogglingNoclip { player, enabled }) {
-                self.set_noclip(id, enabled);
-                tell!(self, srv, PlayerToggledNoclip { player, enabled });
-            }
+            self.set_noclip(id, enabled);
         } else {
             self.game_console(srv, id, "Noclip is not supported for this class.", "yellow");
         }
+        let enabled = active(self);
+        tell_more!(self, srv, known, PlayerToggledNoclip { player, enabled });
     }
     pub(crate) fn reset_movement(
         &mut self,
@@ -1043,6 +1042,46 @@ impl World {
         let validated = self.seen_by_plugins(receiver, id, validated);
         (validated, query.hide_role(validated, links))
     }
+    /// FpcServerPositionDistributor.RoleSyncEvent: what plugins make of the roles `receiver` is about to get to know, and what comes
+    /// before the spawn data of each. None if no plugin listens.
+    fn poses(&mut self, srv: &mut Server, receiver: u32, roles: &[(u32, Role)]) -> Option<Vec<(Role, Vec<u8>)>> {
+        let point = crate::plugins::Point::Posing;
+        if roles.is_empty() || !self.patched(point) {
+            return None;
+        }
+        let about: Vec<_> = roles.iter().map(|&(id, role)| (id, role as i8)).collect();
+        let said = self.ask_patches::<Vec<(i8, Vec<u8>)>>(srv, point, &(receiver, about))?;
+        (said.len() == roles.len()).then(|| said.into_iter().zip(roles).map(|((role, data), own)| (Role::from_i8(role).unwrap_or(own.1), data)).collect())
+    }
+    /// The same for everybody `receiver` hears of now, with whether he sees them.
+    fn poses_around(
+        &mut self,
+        srv: &mut Server,
+        receiver: u32,
+        viewer: &Viewer,
+        subjects: &[Subject],
+        decided: Option<&HashMap<u32, (bool, Option<Role>)>>,
+    ) -> HashMap<u32, (bool, Role, Vec<u8>)> {
+        if !self.patched(crate::plugins::Point::Posing) {
+            return HashMap::default();
+        }
+        let (mut roles, mut seen) = (Vec::with_capacity(subjects.len()), Vec::with_capacity(subjects.len()));
+        let host = self.host;
+        for subject in subjects.iter().filter(|s| s.id != receiver && Some(s.id) != host) {
+            let (visible, role) = match decided.and_then(|d| d.get(&subject.id)) {
+                Some(&(visible, role)) => (visible, role.unwrap_or(subject.role.role)),
+                None => {
+                    let (validated, hidden) = self.validate(srv, receiver, viewer, subject);
+                    let visible = self.movement.visibility_event.map_or(validated, |f| f(receiver, subject.id, validated));
+                    (visible, if hidden { Role::Spectator } else { subject.role.visible_role(false, viewer.gameplay) })
+                }
+            };
+            roles.push((subject.id, role));
+            seen.push(visible);
+        }
+        let Some(said) = self.poses(srv, receiver, &roles) else { return HashMap::default() };
+        roles.iter().zip(seen).zip(said).map(|((&(id, _), visible), (role, data))| (id, (visible, role, data))).collect()
+    }
     /// The role `receiver` gets to know of a player and whether it is news.
     fn resolve_role(&mut self, receiver: u32, id: u32, role: &PlayerRoleManager, gameplay: bool, hidden: bool) -> (Role, bool) {
         let mut resolved = role.visible_role(id == receiver, gameplay);
@@ -1064,7 +1103,13 @@ impl World {
     ) {
         let (_, hidden) = self.validate_visibility(srv, receiver, id);
         let current = *self.current_role(id).unwrap();
-        let (resolved, _) = self.resolve_role(receiver, id, &current, self.gameplay_data(receiver), hidden);
+        let (mut resolved, _) = self.resolve_role(receiver, id, &current, self.gameplay_data(receiver), hidden);
+        if let Some((role, data)) = self.poses(srv, receiver, &[(id, resolved)]).and_then(|mut said| said.pop()) {
+            resolved = role;
+            self.cache_role(receiver, id, role);
+            self.movement.spoofed.reset();
+            self.movement.spoofed.write_bytes(&data);
+        }
         self.send_resolved(srv, receiver, id, role, resolved);
         if resolved == role.role {
             let conn = self.sessions[&receiver].conn;
@@ -1160,6 +1205,7 @@ impl World {
         // What plugins say about whom he sees.
         let sight = self.take_sight(receiver);
         let decided = sight.as_ref().and_then(|s| s.others.as_ref());
+        let poses = self.poses_around(srv, receiver, &viewer, subjects, decided);
         let mut count = 0;
         let mut body = std::mem::take(&mut self.movement.body);
         let mut end = 0;
@@ -1170,6 +1216,7 @@ impl World {
         let anywhere = motor.is_none();
         // Whoever is not special sees whoever is not special by the distance alone: `Query::visible` and `hide_role`.
         let plain = decided.is_none()
+            && poses.is_empty()
             && !matches!(viewer.role, Role::Scp939 | Role::Scp096 | Role::Scp0492)
             && !visibility::flamingo(viewer.role)
             && motor.is_none_or(|m| !m.modifiers.scp1344)
@@ -1192,7 +1239,11 @@ impl World {
                 continue;
             }
             let role = &subject.role;
-            let (visible, resolved, changed) = if let Some(&(visible, role)) = decided.and_then(|d| d.get(&id)) {
+            let (visible, resolved, changed) = if let Some((visible, role, data)) = poses.get(&id) {
+                self.movement.spoofed.reset();
+                self.movement.spoofed.write_bytes(data);
+                (*visible, *role, self.cache_role(receiver, id, *role))
+            } else if let Some(&(visible, role)) = decided.and_then(|d| d.get(&id)) {
                 let resolved = role.unwrap_or(subject.role.role);
                 self.movement.spoofed.reset();
                 (visible, resolved, self.cache_role(receiver, id, resolved))

@@ -380,7 +380,7 @@ impl World {
             asked.position = crate::plugins::point(to.into()).into();
         }
         self.override_position(srv, id, asked.position.into());
-        tell!(self, srv, Scp914ProcessedPlayer { player, knob });
+        tell_others!(self, srv, Scp914ProcessedPlayer { player, knob });
         let setting = asked.knob as u8;
         if mode & INVENTORY != INVENTORY {
             return;
@@ -399,6 +399,8 @@ impl World {
             }
         }
         self.inventory.armor_dirty.push(id);
+        // The game tells once his items are done, too.
+        tell_more!(self, srv, false, Scp914ProcessedPlayer { player, knob: asked.knob });
     }
 
     /// Scp914ItemProcessor.UpgradeInventoryItem.

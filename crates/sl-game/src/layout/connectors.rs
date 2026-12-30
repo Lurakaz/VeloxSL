@@ -23,6 +23,12 @@ pub(super) struct Socket {
     fallback: u8,
     choices: Vec<(u8, f32)>,
 }
+impl Connector {
+    /// The number of the prefab, and what it is made of.
+    pub(super) fn prefab(&'static self) -> (u32, &'static Template) {
+        (self.asset, &self.template)
+    }
+}
 impl Socket {
     fn weight(&self, kind: u8) -> f32 {
         if self.advanced && !self.choices.iter().any(|v| v.1 > 0.) {
@@ -59,6 +65,8 @@ impl Socket {
             template: &c.template,
             position: self.point,
             rotation: self.rotation,
+            added: 0,
+            size: None,
         }
     }
 }

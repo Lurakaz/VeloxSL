@@ -87,6 +87,26 @@ pub(super) struct Statue {
     fast: f32,
     jump: f32,
 }
+impl Statue {
+    /// The cooldowns of the abilities by their names in the game.
+    pub(super) fn cooldown(&mut self, class: &str, field: &str) -> Option<&mut AbilityCooldown> {
+        Some(match (class, field) {
+            (BREAKNECK, "Cooldown") => &mut self.breakneck_cd,
+            (TANTRUM, "Cooldown") => &mut self.tantrum_cd,
+            _ => return None,
+        })
+    }
+    /// The numbers of Scp173BlinkTimer.
+    pub(super) fn set_blink(&mut self, field: &str, value: f64) -> bool {
+        match field {
+            "_initialStopTime" => self.initial_stop = value,
+            "_endSustainTime" => self.end_sustain = value,
+            "_totalCooldown" => self.total_cooldown = value as f32,
+            _ => return false,
+        }
+        true
+    }
+}
 
 impl Statue {
     fn new(now: f64, speeds: [f32; 5]) -> Self {
@@ -316,7 +336,7 @@ impl World {
     }
 
     /// Scp173BreakneckSpeedsAbility.IsActive setter on the server.
-    fn set_breakneck(&mut self, srv: &mut Server, id: u32, active: bool) {
+    pub(super) fn set_breakneck(&mut self, srv: &mut Server, id: u32, active: bool) {
         let now = srv.local_time();
         let st = self.movement.statues.get_mut(&id).unwrap();
         if st.breakneck.is_some() == active {
@@ -391,8 +411,8 @@ impl World {
                 let ray = rapier3d::prelude::Ray::new(at.position.into(), dir);
                 let reach = m.body().1 + GLASS_REACH;
                 if let Some((window, _)) = self.layout.scene.raycast_glass(ray, reach) {
-                    let attacker = self.footprint(id);
-                    self.damage_window(srv, window, self.window_health(window), Some(&attacker));
+                    let handler = DamageHandler::scp(self.footprint(id), KILL, translations::SCP173);
+                    self.damage_window(srv, window, self.window_health(window), Some(&handler));
                 }
             }
         }
@@ -565,7 +585,7 @@ impl World {
         }
         let at = srv.identity(id).map_or([0.; 3], |i| i.position);
         let panes = self.layout.scene.glass_in_sphere(at.into(), GLASS_DESTROY_RADIUS);
-        self.shatter_windows(srv, panes, &self.footprint(id));
+        self.shatter_windows(srv, panes, &DamageHandler::scp(self.footprint(id), KILL, translations::SCP173));
         let Ok(Some(target)) = self.read_hub(r) else {
             return;
         };
@@ -595,15 +615,13 @@ impl World {
 
     fn snap_kill(&mut self, srv: &mut Server, id: u32, target: u32) -> bool {
         let (player, hub) = (Player(id), Player(target));
-        if !allowed!(self, srv, Scp173Snapping { player, target: hub }) {
+        if ask_others!(self, srv, Scp173Snapping { player, target: hub }).is_none() {
             return false;
         }
-        let target = self.lab_answer().filter(|&other| self.movement.active(other)).unwrap_or(target);
-        let hub = Player(target);
         let handler = DamageHandler::scp(self.footprint(id), KILL, translations::SCP173);
         if self.deal_damage(srv, target, handler) {
             self.hitmarker(srv, id, true);
-            tell!(self, srv, Scp173Snapped { player, target: hub });
+            tell_others!(self, srv, Scp173Snapped { player, target: hub });
             return true;
         }
         false
@@ -652,6 +670,12 @@ impl World {
         if st.observed() || st.breakneck.is_some() || !self.movement.active(target) {
             return;
         }
+        // LabAPI's plugins hear of every try, whether somebody is in reach or not.
+        let player = Player(id);
+        if !propose!(self, srv, false, true, Scp173Snapping { player, target: Player(target) }).allowed {
+            return;
+        }
+        let named = Player(self.lab_answer().unwrap_or(target));
         let (Some(target_claim), Some(owner_claim)) = (self.read_position(r), self.read_position(r))
         else {
             return;
@@ -679,6 +703,7 @@ impl World {
                 self.scp173_sound(srv, id, SOUND_SNAP);
             }
         }
+        tell_more!(self, srv, false, Scp173Snapped { player, target: named });
     }
 
     /// Scp173SnapAbility.TryHitTarget: the first SnapMask hit must be an enemy hitbox.

@@ -203,7 +203,12 @@ impl World {
                 }
                 continue;
             }
-            if let Err(e) = self.ban_player(srv, n, target, seconds, &reason) {
+            if self.auth.verified() && self.sessions.get(&target).is_some_and(|s| s.bypass_bans) {
+                self.kick_player(srv, n, target, &reason);
+                continue;
+            }
+            let told = self.broadcast_ban(srv, target, seconds == 0);
+            if let Err(e) = told.and_then(|()| self.ban_player(srv, n, target, seconds, &reason)) {
                 failures += 1;
                 last_error = format!("Error occured during banning: {e}");
             }
@@ -240,9 +245,7 @@ impl World {
             let reason = "You have been Globally Banned.";
             let issuer = self.sender_name(Some(n));
             let address = peer.address();
-            self.bans()?
-                .issue(BanType::Ip, &address, &name, &issuer, reason, u32::MAX)
-                .map_err(|e| e.to_string())?;
+            self.issue_ban(srv, BanKind::Ip, &address, (&name, &issuer), reason, u32::MAX).map_err(|e| e.to_string())?;
         }
         srv.kick(conn, &String::from_utf8_lossy(&text));
         Ok(format!("Done! Globally banned and kicked {target}."))

@@ -143,6 +143,19 @@ pub struct AhpProcess {
     pub persistent: bool,
     pub kill_code: i32,
 }
+impl AhpProcess {
+    /// The numbers plugins change: CurrentAmount, Limit, DecayRate, Efficacy and SustainTime.
+    pub(crate) fn number(&mut self, which: u8) -> Option<&mut f32> {
+        Some(match which {
+            0 => &mut self.amount,
+            1 => &mut self.limit,
+            2 => &mut self.decay,
+            3 => &mut self.efficacy,
+            4 => &mut self.sustain,
+            _ => return None,
+        })
+    }
+}
 
 pub(crate) struct PlayerStats {
     stats: [Synced; 7],

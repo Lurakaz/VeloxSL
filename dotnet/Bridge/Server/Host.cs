@@ -56,8 +56,6 @@ namespace VeloxSL.Bridge.Server
             Ready();
             Texts();
             Engine.Loop.Step = Events.Table.Fixed;
-            Mirror.NetworkServer.ReplaceHandler<SSSClientResponse>(ServerSpecificSettingsSync.ServerProcessClientResponseMsg, true);
-            Mirror.NetworkServer.ReplaceHandler<SSSUserStatusReport>(ServerSpecificSettingsSync.ServerProcessClientStatusMsg, true);
             Game.Gate.Begin();
             Game.Groups.Load();
             CommandList.Begin();
@@ -229,13 +227,19 @@ namespace VeloxSL.Bridge.Server
             }
             CommandList.As = null;
             Engine.Clock.Unscaled = now;
+            Game.Abilities.Look();
+            Acts.Pickups.Look();
+            Game.Players.Allow();
             Game.Copies.Look();
             Game.Units.Frame();
             Game.Players.Settled();
             Game.Peers.Frame(now);
             Acts.Shared.Look();
+            Acts.Bowls.Look();
+            Acts.Places.Corpses.Look();
             Acts.Rules.Look();
             Game.Shelves.Look();
+            Game.Hidden.Look();
             Game.Groups.Look();
             Game.Patched.Look(now);
             Game.Gate.Look();
@@ -248,6 +252,8 @@ namespace VeloxSL.Bridge.Server
             Game.Copies.Bury();
             Engine.Loop.Frame(now, delta, delta);
             Acts.Healing.Frame();
+            Game.Abilities.Look();
+            Game.Abilities.Frame();
             Events.Table.Frame();
         }
         public static void Command(int list, byte* data, int length)

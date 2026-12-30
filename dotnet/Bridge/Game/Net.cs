@@ -221,7 +221,13 @@ namespace VeloxSL.Bridge.Game
         private static readonly HashSet<string> said = new HashSet<string>();
         public static void Write(NetworkBehaviour component)
         {
-            var taken = Acts.Shared.Written(component) || Copies.Hand(component);
+            // What the server makes of the first can overwrite the rest here, so that is put aside before.
+            var written = component.syncVarDirtyBits;
+            (byte[], byte[])? rest = null;
+            if ((component.syncVarDirtyBits = written & Acts.Shared.Rest(component)) != 0) rest = Copies.Pack(component);
+            component.syncVarDirtyBits = written;
+            var taken = Acts.Shared.Written(component);
+            if (!taken || rest != null) taken = Copies.Hand(component, taken ? rest : null);
             component.syncVarDirtyBits = 0;
             component.syncObjectDirtyBits = 0;
             // What a plugin has not spawned yet goes to the players as a whole when it does.

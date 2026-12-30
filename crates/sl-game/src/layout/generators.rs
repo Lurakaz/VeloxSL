@@ -56,11 +56,14 @@ pub(super) struct Controller {
     flags: u8,
     last_activator: Footprint,
     unlock_after: f64,
+    /// How long it is busy after something was tried, even in vain.
+    cooldown: f32,
     deny_after: f64,
     lever_at: f64,
     current: f32,
+    /// How long it takes to be engaged, and to fall back all the way.
     total: f32,
-    dropdown: f32,
+    fall: f32,
     post_time: Option<f32>,
     forced: bool,
     /// EmergencyGenerator._wasActivated.
@@ -92,6 +95,10 @@ impl Generator {
 }
 
 impl Controller {
+    /// DropdownSpeed.
+    fn dropdown(&self) -> f32 {
+        if self.emergency.is_some() { 0. } else { self.total / self.fall }
+    }
     fn can_switch(&self, scp: bool, detonated: bool) -> bool {
         if self.flags & ENGAGED != 0 || self.forced {
             return false;
@@ -120,7 +127,7 @@ impl Controller {
             }
             self.current = (self.current + dt).min(self.total);
         } else if !full && self.current > 0. {
-            self.current = (self.current - self.dropdown * dt).max(0.);
+            self.current = (self.current - self.dropdown() * dt).max(0.);
         }
         if let (Some(cfg), Some(mut elapsed)) = (self.emergency, self.post_time) {
             elapsed += dt;
@@ -148,11 +155,6 @@ impl World {
     ) {
         let config = *part.generator.as_ref().unwrap();
         let data = self.get::<Generator>(net, component).unwrap();
-        let dropdown = if part.emergency.is_some() {
-            0.
-        } else {
-            data.activation / data.deactivation
-        };
         self.layout.generators.push(Controller {
             net,
             component,
@@ -166,11 +168,12 @@ impl World {
             flags: data.flags,
             last_activator: Footprint::default(),
             unlock_after: 0.,
+            cooldown: 0.,
             deny_after: srv.local_time() + f64::from(config.denied),
             lever_at: 0.,
             current: 0.,
             total: data.activation,
-            dropdown,
+            fall: data.deactivation,
             post_time: None,
             forced: false,
             was_activated: false,
@@ -179,15 +182,16 @@ impl World {
 
     fn sync_generator(&mut self, i: usize, remaining: Option<i16>) {
         let g = &self.layout.generators[i];
-        let (net, component, flags) = (g.net, g.component, g.flags);
+        let (net, component, flags, total, fall) = (g.net, g.component, g.flags, g.total, g.fall);
         let Some(sync) = self.get::<Generator>(net, component) else {
             return;
         };
         let remaining = remaining.unwrap_or(sync.remaining);
-        let dirty =
-            (u64::from(sync.flags != flags) << 2) | (u64::from(sync.remaining != remaining) << 3);
+        let changed = [sync.activation != total, sync.deactivation != fall, sync.flags != flags, sync.remaining != remaining];
+        let dirty = changed.iter().enumerate().fold(0, |bits, (i, &on)| bits | u64::from(on) << i);
         if dirty != 0 {
             let sync = self.edit::<Generator>(net, component, dirty);
+            (sync.activation, sync.deactivation) = (total, fall);
             sync.remaining = remaining;
             sync.flags = flags;
         }
@@ -215,12 +219,19 @@ impl World {
         if now < g.unlock_after || (collider != 0 && g.flags & OPEN == 0) {
             return true;
         }
+        // EmergencyGenerator, which nobody unlocks.
+        if g.emergency.is_some() && collider == 0 && g.flags & UNLOCKED == 0 {
+            return true;
+        }
         let (by, generator, lever) = (Player(player), api::Generator(i as u32), collider == 1);
+        self.lab_extra(&collider);
         if !allowed!(self, srv, PlayerInteractingGenerator { player: by, generator, lever }) {
+            self.generator_busy(i, now, None);
             return true;
         }
         let before = self.layout.generators[i].flags;
         let g = &self.layout.generators[i];
+        // What it is busy with now, or nothing if that was in vain.
         let delay = match collider {
             0 if g.flags & UNLOCKED != 0 => {
                 let allowed = if g.flags & OPEN == 0 {
@@ -234,14 +245,12 @@ impl World {
                     let component = self.layout.generators[i].component as u8;
                     srv.send_rpc(net, component, function_hash(DENIED), &flags.to_le_bytes(), RELIABLE, true);
                 }
-                if !allowed {
-                    return true;
-                }
                 let g = &mut self.layout.generators[i];
-                g.flags ^= OPEN;
-                g.config.toggle
+                allowed.then(|| {
+                    g.flags ^= OPEN;
+                    g.config.toggle
+                })
             }
-            0 if g.emergency.is_some() => return true,
             0 => {
                 let (flags, callback) = self.facility_permissions(player);
                 let policy = Policy {
@@ -249,72 +258,71 @@ impl World {
                     require_all: false,
                     bypass_2176: false,
                 };
-                let ok = policy.check(flags);
-                if !ok && now < g.deny_after {
-                    return true;
-                }
-                let asked = ask!(self, srv, PlayerUnlockingGenerator { player: by, generator, can_open: ok });
-                let Some(ok) = asked.map(|e| e.can_open) else { return true };
+                let (ok, heard) = (policy.check(flags), now >= g.deny_after);
+                let asked = propose!(self, srv, ok || heard, true, PlayerUnlockingGenerator { player: by, generator, can_open: ok });
                 // Scp079Generator RequesterLogSignature.
-                let signature = "GEN_EMERGENCY_POWER_STATION".into();
-                self.permission_used(srv, callback, ok, &Requester { required: policy.required, signature });
-                let g = &mut self.layout.generators[i];
-                if !ok {
-                    srv.send_rpc(
-                        net,
-                        g.component as u8,
-                        function_hash(DENIED),
-                        &flags.to_le_bytes(),
-                        RELIABLE,
-                        true,
-                    );
-                    g.deny_after = now + f64::from(g.config.denied);
-                    return true;
+                let requester = Requester { required: policy.required, signature: "GEN_EMERGENCY_POWER_STATION".into() };
+                if !asked.allowed {
+                    None
+                } else if asked.can_open {
+                    self.permission_used(srv, callback, true, &requester);
+                    let g = &mut self.layout.generators[i];
+                    g.flags |= UNLOCKED;
+                    Some(g.config.unlock)
+                } else {
+                    if heard {
+                        let g = &mut self.layout.generators[i];
+                        g.deny_after = now + f64::from(g.config.denied);
+                        let component = g.component as u8;
+                        self.permission_used(srv, callback, false, &requester);
+                        srv.send_rpc(net, component, function_hash(DENIED), &flags.to_le_bytes(), RELIABLE, true);
+                    }
+                    None
                 }
-                g.flags |= UNLOCKED;
-                g.config.unlock
             }
             1 => {
                 let scp = self
                     .current_role(player)
                     .is_some_and(|r| r.role.team() == Team::Scps);
                 if !g.can_switch(scp, self.warhead.detonated) {
-                    return true;
-                }
-                let allowed = if g.flags & ACTIVATING == 0 {
-                    allowed!(self, srv, PlayerActivatingGenerator { player: by, generator })
+                    if !V14 {
+                        return true;
+                    }
+                    None
                 } else {
-                    allowed!(self, srv, PlayerDeactivatingGenerator { player: by, generator })
-                };
-                if !allowed {
-                    return true;
+                    let allowed = if g.flags & ACTIVATING == 0 {
+                        allowed!(self, srv, PlayerActivatingGenerator { player: by, generator })
+                    } else {
+                        allowed!(self, srv, PlayerDeactivatingGenerator { player: by, generator })
+                    };
+                    let activator = if self.layout.generators[i].flags & ACTIVATING == 0 {
+                        self.footprint(player)
+                    } else {
+                        Footprint::default()
+                    };
+                    let g = &mut self.layout.generators[i];
+                    allowed.then(|| {
+                        g.last_activator = activator;
+                        g.flags ^= ACTIVATING;
+                        g.lever_at = now;
+                        g.config.toggle
+                    })
                 }
-                let activator = if self.layout.generators[i].flags & ACTIVATING == 0 {
-                    self.footprint(player)
-                } else {
-                    Footprint::default()
-                };
-                let g = &mut self.layout.generators[i];
-                g.last_activator = activator;
-                g.flags ^= ACTIVATING;
-                g.lever_at = now;
-                g.config.toggle
             }
             // The cancel button of 14.2.9.
             2 if V14 => {
-                if g.flags & ACTIVATING != 0 && g.flags & ENGAGED == 0 {
-                    if !allowed!(self, srv, PlayerDeactivatingGenerator { player: by, generator }) {
-                        return true;
-                    }
-                    let g = &mut self.layout.generators[i];
+                let running = g.flags & ACTIVATING != 0 && g.flags & ENGAGED == 0;
+                let allowed = running && allowed!(self, srv, PlayerDeactivatingGenerator { player: by, generator });
+                let g = &mut self.layout.generators[i];
+                allowed.then(|| {
                     g.last_activator = Footprint::default();
                     g.flags &= !ACTIVATING;
-                }
-                self.layout.generators[i].config.unlock
+                    g.config.unlock
+                })
             }
-            _ => 1.,
+            _ => Some(1.),
         };
-        self.layout.generators[i].unlock_after = now + f64::from(delay);
+        self.generator_busy(i, now, delay);
         self.sync_generator(i, None);
         self.emergency_activating(i);
         let flags = self.layout.generators[i].flags;
@@ -326,8 +334,16 @@ impl World {
             (ACTIVATING, _) => tell!(self, srv, PlayerDeactivatedGenerator { player: by, generator }),
             _ => {}
         }
-        tell!(self, srv, PlayerInteractedGenerator { player: by, generator, lever });
+        self.lab_extra(&collider);
+        // The game says this of what was refused, too.
+        tell_more!(self, srv, delay.is_some(), PlayerInteractedGenerator { player: by, generator, lever });
         true
+    }
+    /// Nobody can use a generator for a while. Without a new `delay` that is as long as the last time.
+    fn generator_busy(&mut self, i: usize, now: f64, delay: Option<f32>) {
+        let g = &mut self.layout.generators[i];
+        g.cooldown = delay.unwrap_or(g.cooldown);
+        g.unlock_after = now + f64::from(g.cooldown);
     }
 
     /// The object and component of every generator, by its number.
@@ -353,7 +369,7 @@ impl World {
     pub(crate) fn generator_values(&self, i: usize) -> [f64; 6] {
         let g = &self.layout.generators[i];
         let left = f64::from((g.total - g.current).max(0.));
-        [g.flags.into(), left, g.total.into(), g.dropdown.into(), g.config.permission.into(), g.config.lever_delay.into()]
+        [g.flags.into(), left, g.total.into(), g.fall.into(), g.config.permission.into(), g.config.lever_delay.into()]
     }
     pub(crate) fn set_generator_value(&mut self, srv: &Server, i: usize, field: u8, value: f64) {
         match field {
@@ -376,8 +392,8 @@ impl World {
             _ => {
                 let g = &mut self.layout.generators[i];
                 match field {
-                    2 => g.total = value as f32,
-                    3 => g.dropdown = value as f32,
+                    2 => g.total = (value as f32).max(0.),
+                    3 => g.fall = (value as f32).max(0.),
                     4 => g.config.permission = value as u16,
                     5 => g.config.lever_delay = value as f32,
                     _ => return,
@@ -477,7 +493,10 @@ impl World {
             let generator = api::Generator(i as u32);
             let engaged = engaged && {
                 let allowed = allowed!(self, srv, GeneratorEngaging { generator });
-                if !allowed {
+                if !allowed && self.lab_wants::<sl_plugin::events::GeneratorEngaging>() {
+                    // The game goes on asking until nobody objects.
+                    self.layout.generators[i].flags = self.layout.generators[i].flags & !ENGAGED | ACTIVATING;
+                } else if !allowed {
                     self.layout.generators[i].flags &= !(ENGAGED | ACTIVATING);
                 }
                 allowed

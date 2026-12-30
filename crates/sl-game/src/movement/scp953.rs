@@ -317,6 +317,18 @@ pub(super) struct Fox {
     slowdown: f32,
 }
 impl Fox {
+    /// The cooldowns of the abilities by their names in the game.
+    pub(super) fn cooldown(&mut self, class: &str, field: &str) -> Option<&mut AbilityCooldown> {
+        Some(match (class, field) {
+            ("Scp953BewitchAbility", "Cooldown") => &mut self.bewitch_cooldown,
+            ("Scp953FoxHuntAbility", "Cooldown") => &mut self.hunt_cooldown,
+            ("Scp953PolymorphicAbility", "_cooldown") => &mut self.polymorphic,
+            ("Scp953PounceAbility", "_recoveryCooldown") => &mut self.recovery,
+            _ => return None,
+        })
+    }
+}
+impl Fox {
     fn new(form: usize) -> Self {
         Self {
             form,
@@ -979,7 +991,8 @@ impl World {
             }
         }
         let amount = if zombie { ZOMBIE_DAMAGE } else { SLASH_DAMAGE };
-        let mut result = attack.strike_windows(self, srv, id, offset, radius, amount);
+        let strike = DamageHandler::new(Kind::Scp953 { kind: 1, rotation: 0 }, amount, self.footprint(id));
+        let mut result = attack.strike_windows(self, srv, offset, radius, &strike);
         if let Some((_, target)) = best.filter(|_| !hunting) {
             let damage = if self.effect(target, HEXED) != 0 {
                 SLASH_HEXED_DAMAGE

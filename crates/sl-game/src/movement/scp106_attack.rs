@@ -173,16 +173,18 @@ impl World {
             if !crate::V14 && last
                 && self.deal_damage(srv, target, DamageHandler::scp(attacker, KILL, translations::POCKET_DECAY))
             {
+                tell_others!(self, srv, Scp106Attacked { player, target: hub });
+                return;
+            }
+            if !crate::V14 && !allowed!(self, srv, Scp106Teleporting { player, target: hub }) {
                 self.lab_extra(&(false, true));
                 tell!(self, srv, Scp106Attacked { player, target: hub });
                 return;
             }
-            if crate::V14 || allowed!(self, srv, Scp106Teleporting { player, target: hub }) {
-                if !(crate::V14 && last) {
-                    self.enable_pocket_corroding(target);
-                }
-                tell!(self, srv, Scp106Teleported { player, target: hub });
+            if !(crate::V14 && last) {
+                self.enable_pocket_corroding(target);
             }
+            tell!(self, srv, Scp106Teleported { player, target: hub });
             // Scp106Attack.OnPlayerTeleported: TerminationRewards treats the
             // capture as a PocketDecay ScpDamageHandler termination.
             let handler = DamageHandler::scp(self.footprint(id), KILL, translations::POCKET_DECAY);

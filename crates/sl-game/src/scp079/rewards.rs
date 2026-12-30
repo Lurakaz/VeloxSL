@@ -116,7 +116,7 @@ impl World {
         let total = match command {
             "addexperience" => {
                 let amount = value.clamp(0, i32::from(u16::MAX)) as u16;
-                self.grant_exp(srv, id, amount, reason::ADMIN_COMMAND, Role::None);
+                self.server_grant_exp(srv, id, amount, reason::ADMIN_COMMAND, Role::None as i8);
                 return true;
             }
             // SetLevelCommand decrements the level twice before indexing AbsoluteThresholds.
@@ -171,8 +171,7 @@ impl World {
         })
     }
 
-    /// Scp079RewardManager.GrantExp through Scp079TierManager.ServerGrantExperience.
-    /// The queued notification and the new total go to everyone (ServerSendRpc(toAll)).
+    /// Scp079RewardManager.GrantExp.
     pub(crate) fn grant_exp(&mut self, srv: &mut Server, id: u32, amount: u16, reason: u8, subject: Role) {
         if amount == 0 || !self.computers.contains_key(&id) {
             return;
@@ -184,7 +183,15 @@ impl World {
         };
         let (reason, subject): (u8, i8) = self.lab_answer().unwrap_or((reason, subject as i8));
         let amount = u16::try_from(asked.amount).unwrap_or(u16::MAX);
-        let total = self.computers[&id].xp.saturating_add(amount.into());
+        self.server_grant_exp(srv, id, amount, reason, subject);
+        self.lab_extra(&(reason, subject));
+        tell!(self, srv, Scp079GainedExperience { player, amount: amount.into() });
+    }
+    /// Scp079TierManager.ServerGrantExperience.
+    /// The queued notification and the new total go to everyone (ServerSendRpc(toAll)).
+    pub(crate) fn server_grant_exp(&mut self, srv: &mut Server, id: u32, amount: u16, reason: u8, subject: i8) {
+        let Some(computer) = self.computers.get(&id).filter(|_| amount != 0) else { return };
+        let total = computer.xp.saturating_add(amount.into());
         self.set_exp(srv, id, total, |world, srv, total| {
             world.server_send_rpc(srv, id, TIER, Recipients::Ready, |w| {
                 w.write_u16(total);
@@ -193,8 +200,6 @@ impl World {
                 w.write_i8(subject)
             });
         });
-        self.lab_extra(&(reason, subject));
-        tell!(self, srv, Scp079GainedExperience { player, amount: amount.into() });
     }
 
     /// TerminationRewards.OnHumanTerminated for every active instance.

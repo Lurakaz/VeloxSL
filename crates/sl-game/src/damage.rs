@@ -1175,15 +1175,23 @@ impl World {
         let mut handler = self.role_process_handler(id, handler);
         let (player, attacker) = (Player(id), handler.source());
         if self.wants::<PlayerHurting>() {
+            let jobs = self.plugin_jobs();
             let damage = self.show_damage(&handler);
             let Some(asked) = ask!(self, srv, PlayerHurting { player, attacker, damage }) else { return false };
             handler.damage = crate::plugins::finite(asked.damage.amount);
             if let Some(other) = self.lab_other_damage() {
                 handler = other;
             }
+            // Who is healed before it hits him loses some of that again.
+            self.plugins_first(srv, jobs);
+            if self.current_role(id).is_none() {
+                return false;
+            }
         }
         let output = self.apply_damage(srv, id, &mut handler);
         if output == Output::Nothing {
+            // The game tells plugins all the same, for example of a shot at a teammate.
+            tell_more!(self, srv, false, PlayerHurt { player, attacker, damage: self.show_damage(&handler) });
             return false;
         }
         self.on_damaged(srv, id);

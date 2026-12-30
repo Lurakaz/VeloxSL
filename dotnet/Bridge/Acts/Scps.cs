@@ -36,7 +36,11 @@ namespace VeloxSL.Bridge.Acts
         [Replace] static void set_TotalExp(Scp079TierManager self, int value) { if (Of.To(self.Owner) is P.Player player) P.Scp079.SetExperience(player, value); }
         [Replace] static int get_AccessTierIndex(Scp079TierManager self) => Of.To(self.Owner) is P.Player player ? System.Math.Max(0, P.Scp079.GetLevel(player) - 1) : 0;
         [Replace] static void set_AccessTierIndex(Scp079TierManager self, int value) { if (Of.To(self.Owner) is P.Player player) P.Scp079.SetLevel(player, value + 1); }
-        [Replace] static void ServerGrantExperience(Scp079TierManager self, int amount, Scp079HudTranslation reason, RoleTypeId subject) { if (amount > 0) self.TotalExp += amount; }
+        [Replace] static void ServerGrantExperience(Scp079TierManager self, int amount, Scp079HudTranslation reason, RoleTypeId subject)
+        {
+            if (amount <= 0 || !(Of.To(self.Owner) is P.Player player)) return;
+            Act.Do(Act.GrantExperience, w => { w.UInt(player.Id); w.UInt((uint)System.Math.Min(amount, ushort.MaxValue)); w.Byte((byte)reason); w.Byte((byte)(sbyte)subject); });
+        }
     }
     [On(typeof(Scp079AuxManager))]
     internal static class PowerPatches

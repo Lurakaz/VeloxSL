@@ -31,13 +31,7 @@ namespace VeloxSL.Bridge.Game
             public void Dispose() => quiet = before;
         }
 
-        private static readonly Dictionary<Module, bool> games = new Dictionary<Module, bool>();
-        private static bool OfGame(Delegate handler)
-        {
-            var module = handler.Method.Module;
-            if (!games.TryGetValue(module, out var own)) games[module] = own = handler.Method.DeclaringType == null || Lives.IsGames(module.Assembly.GetName().Name);
-            return own;
-        }
+        private static bool OfGame(Delegate handler) => !(handler.Method.DeclaringType is Type type) || Lives.IsGames(type);
 
         /// <summary>Whether a plugin waits for something of the game.</summary>
         public static bool HasPlugins(Delegate handlers)

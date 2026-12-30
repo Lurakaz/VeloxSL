@@ -42,6 +42,14 @@ namespace VeloxSL.Bridge.Events
     {
         private static Subtitles.SubtitlePart[] Parts(List<(int, List<string>)> parts) => parts.Select(part => new Subtitles.SubtitlePart((Subtitles.SubtitleType)part.Item1, part.Item2.ToArray())).ToArray();
 
+        /// <summary>AttachmentsServerHandler.PlayerPreferences.</summary>
+        private static void Prefer(ReferenceHub hub, ItemType weapon, uint code)
+        {
+            if (hub == null) return;
+            var all = InventorySystem.Items.Firearms.Attachments.AttachmentsServerHandler.PlayerPreferences;
+            if (!all.TryGetValue(hub, out var own)) all[hub] = own = new Dictionary<ItemType, uint>();
+            own[weapon] = code;
+        }
         private static void Others()
         {
             // Voices.
@@ -66,11 +74,13 @@ namespace VeloxSL.Bridge.Events
                     // Whatever plugins put into it stays for the next listener, like in the original.
                     message = a.Message;
                     var heard = a.IsAllowed ? (int)message.Channel : 0;
+                    if (heard != 0 && VoiceTransceiver.OnVoiceMessageReceiving != null) Handlers.ToPlugins(VoiceTransceiver.OnVoiceMessageReceiving, message, Of.Hub(to));
                     var same = ReferenceEquals(message.Speaker, speaker) && ReferenceEquals(message.Data, e.Data) && message.DataLength == e.Data.Length;
                     e.Listeners[i] = (to, same ? heard : 0);
                     if (!same && heard != 0 && Of.To(message.Speaker) is P.Player other) e.Own.Add((to, other, heard, Bytes(message, e.Data)));
                 }
             }, PlayerEvents.ReceivingVoiceMessage);
+            Also<P.VoiceReceiving>(() => VoiceTransceiver.OnVoiceMessageReceiving);
             Before(PlayerEvents.UsingRadio, (P.RadioDraining e) => new(Of.Hub(e.Player), Of.Item<RadioItem>(e.Item), e.Drain / 100), (a, e) => e.Drain = a.Drain * 100);
             After(PlayerEvents.UsedRadio, (P.RadioDrained e) => new(Of.Hub(e.Player), Of.Item<RadioItem>(e.Item), e.Drain / 100));
 
@@ -98,10 +108,16 @@ namespace VeloxSL.Bridge.Events
             // Things.
             Before(PlayerEvents.ThrowingItem, (P.ItemThrowing e) =>
             {
-                if (dropped == e.Pickup.Id) return Refused<PlayerThrowingItemEventArgs>(e);
+                if (dropped == e.Pickup.Id)
+                {
+                    // It stays where it is. What is refused with the event itself goes back to the player.
+                    Give(w => w.Bool(true));
+                    return Refused<PlayerThrowingItemEventArgs>(e);
+                }
                 return Of.Pickup(e.Pickup) is InventorySystem.Items.Pickups.ItemPickupBase pickup ? new PlayerThrowingItemEventArgs(Of.Hub(e.Player), pickup, pickup.GetComponent<UnityEngine.Rigidbody>()) : null;
             });
             Also<P.ItemThrowing>(() => Any(PlayerEvents.DroppedItem));
+            After(PlayerEvents.ThrewItem, (P.ItemThrown e) => Of.Pickup(e.Pickup) is ItemPickupBase pickup ? new(Of.Hub(e.Player), pickup, pickup.GetComponent<UnityEngine.Rigidbody>()) : null);
             After(ServerEvents.ProjectileExploded, (P.GrenadeExploded e) => Of.Pickup(e.Pickup) is TimeGrenade grenade ? new(grenade, Of.Hub(e.Player), e.Position) : null);
 
             // SCPs.
@@ -201,6 +217,11 @@ namespace VeloxSL.Bridge.Events
             After(PlayerEvents.ToggledDisruptorFiringMode, (P.DisruptorModeChanged e) => new(Of.Hub(e.Player), Of.Item<Firearm>(e.Item), e.Single));
             Before(PlayerEvents.SendingAttachmentsPrefs, (P.AttachmentsWanting e) => new(Of.Hub(e.Player), (ItemType)(int)e.Kind, (uint)e.Old, (uint)e.Code), (a, e) => e.Code = (int)a.NewAttachments);
             After(PlayerEvents.SentAttachmentsPrefs, (P.AttachmentsWanted e) => new(Of.Hub(e.Player), (ItemType)(int)e.Kind, (uint)e.Old, (uint)e.Code));
+            // Plugins give weapons with what somebody likes on them.
+            Also<P.AttachmentsWanted>(() => true);
+            ((Row<P.AttachmentsWanted>)rows[Index<P.AttachmentsWanted>()]).What += e => Prefer(Of.Hub(e.Player), (ItemType)(int)e.Kind, (uint)e.Code);
+            Also<P.PlayerChangedAttachments>(() => true);
+            ((Row<P.PlayerChangedAttachments>)rows[Index<P.PlayerChangedAttachments>()]).What += e => { if (Of.Item<Firearm>(e.Item) is Firearm gun) Prefer(Of.Hub(e.Player), gun.ItemTypeId, (uint)e.Code); };
             Add<P.BladeUsing>(e =>
             {
                 var (hub, item) = (Of.Hub(e.Player), Of.Item(e.Item));

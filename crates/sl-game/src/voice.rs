@@ -30,7 +30,7 @@ pub(crate) const PROXIMITY_RANGE: f32 = 22.;
 const RADIO_SOUND: f32 = 8.645 + 1.;
 
 /// RadioItem.Ranges: MinuteCostWhenIdle, MinuteCostWhenTalking, MaximumRange and VerticalPenetration.
-const RANGES: &[(f32, f32, f32, i32)] = if V14 {
+pub(crate) const RANGES: &[(f32, f32, f32, i32)] = if V14 {
     &[(0.5, 40., 85., 0), (1.2, 60., 175., 0), (2.5, 120., 300., 1), (13.5, 240., 10000., 10)]
 } else {
     &[(1.2, 60., 175., 0), (10., 200., 10000., 10)]
@@ -57,6 +57,14 @@ impl Voice {
     #[cfg(test)]
     pub(crate) fn talk(&mut self, until: f64) {
         (self.channel, self.until) = (PROX, until);
+    }
+    /// Every role has a voice of its own.
+    pub(crate) fn begin(&mut self) {
+        (self.channel, self.until) = (0, 0.);
+    }
+    /// VoiceModuleBase.CurrentChannel, which goes on after the last word.
+    pub(crate) fn last_channel(&self) -> u8 {
+        self.channel
     }
     /// VoiceModuleBase.ServerIsSending.
     pub(crate) fn sending(&self, now: f64) -> bool {
@@ -209,11 +217,20 @@ impl World {
                 if enabled && radio.battery <= 0. {
                     return;
                 }
-                if allowed!(self, srv, PlayerTogglingRadio { player, item, enabled }) {
+                // The game does nothing about a radio that is switched on or off already.
+                let known = radio.enabled != enabled;
+                let fine = match known {
+                    true => allowed!(self, srv, PlayerTogglingRadio { player, item, enabled }),
+                    false => ask_others!(self, srv, PlayerTogglingRadio { player, item, enabled }).is_some(),
+                };
+                if fine {
                     if let Some(radio) = self.inventory.radios.get_mut(&serial) {
                         radio.enabled = enabled;
                     }
-                    tell!(self, srv, PlayerToggledRadio { player, item, enabled });
+                    match known {
+                        true => tell!(self, srv, PlayerToggledRadio { player, item, enabled }),
+                        false => tell_others!(self, srv, PlayerToggledRadio { player, item, enabled }),
+                    }
                 }
             }
             2 => {
@@ -417,21 +434,27 @@ impl World {
         match ic.state {
             icom::READY => {
                 // ReferenceHub.AllHubs.TryGetFirst(_checkPlayer).
-                let Some(id) = self.hub_ids().into_iter().find(|&n| self.intercom_check(srv, n, now)) else {
-                    return;
-                };
-                if !allowed!(self, srv, PlayerUsingIntercom { player: Player(id), state: IntercomState::Starting }) {
-                    return;
+                for id in self.hub_ids() {
+                    if self.intercom_check(srv, id, now)
+                        && allowed!(self, srv, PlayerUsingIntercom { player: Player(id), state: IntercomState::Starting })
+                    {
+                        self.intercom.speaker = id;
+                        self.set_intercom_state(srv, icom::STARTING);
+                        break;
+                    }
                 }
-                self.intercom.speaker = id;
-                self.set_intercom_state(srv, icom::STARTING);
             }
             icom::STARTING if ic.next <= now => {
                 self.intercom.sustain = now;
                 self.set_intercom_state(srv, icom::IN_USE);
             }
             icom::IN_USE => {
-                let active = if ic.speaker != 0 && self.intercom_check(srv, ic.speaker, now) {
+                let player = Player(ic.speaker);
+                let active = if ic.speaker != 0
+                    && self.intercom_check(srv, ic.speaker, now)
+                    // LabAPI's plugins can take it away from somebody.
+                    && propose!(self, srv, false, true, PlayerUsingIntercom { player, state: IntercomState::InUse }).allowed
+                {
                     self.intercom.sustain = now;
                     true
                 } else {
@@ -633,7 +656,8 @@ impl World {
         for to in self.hub_ids() {
             let resolved = self.voice_heard(srv, id, to, channel, global).unwrap_or(0);
             let heard = resolved == 0 || allowed!(self, srv, PlayerReceivingVoice { player: Player(to), sender: Player(id) });
-            if !self.sessions.get(&to).is_none_or(|s| s.dummy) {
+            // Dummies hear nothing, but plugins that move them want to know.
+            if self.sessions.get(&to).is_some_and(|s| s.user.is_some() || s.dummy) {
                 listeners.push((Player(to), if heard { resolved } else { 0 }));
             }
         }

@@ -596,7 +596,8 @@ impl World {
         let danger = 1. + dangers.active(now).map(|d| d.1).sum::<f32>();
         let intensity = (danger.clamp(1., 5.) / 0.25) as u8;
         if intensity != self.effect(id, SCP1853) {
-            self.server_set_effect(id, SCP1853, intensity);
+            // Whoever has it for a while keeps it for no longer.
+            self.set_effect_intensity(id, SCP1853, intensity);
         }
     }
 

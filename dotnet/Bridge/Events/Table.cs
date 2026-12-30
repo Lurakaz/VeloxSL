@@ -116,8 +116,10 @@ namespace VeloxSL.Bridge.Events
             var other = row.Also;
             row.Also = () => other != null && other() || why();
         }
+        /// <summary>Whether the server put a yes behind the event.</summary>
+        private static bool Marked => Extra != null && Extra.Length > 0 && Extra[0] != 0;
         /// <summary>Whether this is about something a plugin wanted, so that patches of the game's code have seen it.</summary>
-        private static bool Past => Extra != null && Extra.Length > 0 && Extra[0] != 0;
+        private static bool Past => Marked;
         /// <summary>No event, because a patch took care of it.</summary>
         private static A Refused<A>(CancellableEvent e) where A : class
         {

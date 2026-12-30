@@ -89,8 +89,10 @@ These came up while VeloxSL was compared with the code of the official server fo
 
 | | What rust-sl 1.6.0 does |
 |---|---|
-| **Effects** | Bleeding, hemorrhage, asphyxiation, barbed wire and decontamination hurt nobody if an admin gives them. Exhaustion takes no stamina at first, and anomalous regeneration does not fill the shield. |
+| **Effects** | Bleeding, hemorrhage, asphyxiation, barbed wire and decontamination hurt nobody if an admin gives them. Exhaustion takes no stamina at first, and anomalous regeneration does not fill the shield. SCP-1853 never wears off, even if it was given for some seconds only. |
 | **Phones** | Players do not learn that one rings. |
+| **Lifts** | Whoever is in handcuffs can use them. |
+| **Generators** | After somebody tried in vain to do something with one, it can be tried again at once. |
 | **Radios** | Only who carries one hears it, not those who stand next to a radio in somebody's hand or on the floor. One on the floor never runs out. |
 | **Jailbirds** | One that lies on the floor is sent in a way the game cannot read. |
 | **Roles** | Admins can make flamingos outside of Christmas, when the game has none. Whoever gets a role of the MTF from an admin belongs to the first unit instead of the latest. |
@@ -100,7 +102,7 @@ These came up while VeloxSL was compared with the code of the official server fo
 | **Reloading** | What the games of the players know of the settings, like the reasons for bans in the panel, stays as it was after `reload config`. |
 | **C.A.S.S.I.E.** | A long text with many glitches gets larger than a message may be. |
 | **Console** | Messages of PhysX go past the log, with paths from the computer it was built on. |
-| **Its own plugins** | Some events do not come: for candies, for looking at SCP-1509, for what somebody keeps when he escapes, and for the last victim of SCP-106. |
+| **Its own plugins** | Some events do not come: for candies, for looking at SCP-1509, for what somebody keeps when he escapes, for the last victim of SCP-106, and for kicks and bans that no plugin wanted, like those for standing around too long or for shooting at friends. Where somebody looks is upside down. |
 
 ## Why the game stays the same
 
@@ -118,7 +120,7 @@ apart, or with another contact. In 48 of those the player stands exactly on an e
 hundredths of a millimeter to the side. That leaves 3. For comparison: rust-sl ends up more than a centimeter from the original server in 0.05% of the
 steps, which is about 165 of as many.
 
-**The tests.** All tests of rust-sl and of the new parts pass on Linux: 807 for 15.0, and 767 for 14.2.9, which does not have everything the others
+**The tests.** All tests of rust-sl and of the new parts pass on Linux: 835 for 15.0, and 795 for 14.2.9, which does not have everything the others
 are about. For Windows 800 of them ran under Wine, before 14.2.9 was added. Since then both servers were tried there with simulated players.
 
 ## What is different after all

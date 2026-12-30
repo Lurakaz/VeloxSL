@@ -247,8 +247,8 @@ impl World {
                 j.cooldown.trigger(now, MELEE_COOLDOWN);
                 self.jailbird_rpc(srv, serial, header, &[]);
             }
-            msg::ATTACK_PERFORMED if allow_attack => {
-                if !j.charging && !std::mem::take(&mut j.triggered) {
+            msg::ATTACK_PERFORMED => {
+                if !allow_attack || !j.charging && !std::mem::take(&mut j.triggered) {
                     return false;
                 }
                 self.jailbird_attack(srv, id, serial, Some(reader));

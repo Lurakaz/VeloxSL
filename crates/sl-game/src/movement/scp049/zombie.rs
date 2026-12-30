@@ -38,9 +38,9 @@ impl World {
                 best = Some((score, other));
             }
         }
-        let mut result = attack.strike_windows(self, srv, id, 0.5, 0.7, 40.);
+        let h = DamageHandler::new(Kind::Scp049(2), 40., self.footprint(id));
+        let mut result = attack.strike_windows(self, srv, 0.5, 0.7, &h);
         if let Some((_, target)) = best {
-            let h = DamageHandler::new(Kind::Scp049(2), 40., self.footprint(id));
             result |= if !self.deal_damage(srv, target, h) {
                 MISSED
             } else if self.is_dead(target) {

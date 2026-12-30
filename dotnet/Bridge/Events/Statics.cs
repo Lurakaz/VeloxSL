@@ -16,7 +16,12 @@ using PlayerRoles.PlayableScps.Scp106;
 using PlayerRoles.RoleAssign;
 using InventorySystem.Items.Firearms;
 using InventorySystem.Items.Firearms.Modules;
+using InventorySystem.Items.Firearms.Modules.Misc;
 using InventorySystem.Items.Firearms.ShotEvents;
+using Interactables.Interobjects;
+using Interactables.Interobjects.DoorUtils;
+using PlayerRoles.PlayableScps.Scp079;
+using PlayerRoles.PlayableScps.Scp173;
 using PlayerRoles.Ragdolls;
 using Respawning;
 using RoundRestarting;
@@ -38,10 +43,24 @@ namespace VeloxSL.Bridge.Events
             };
         }
         private static object[] With(params object[] what) => what;
+        /// <summary>Does something about an event of the server before any plugin hears of it, also if none does.</summary>
+        private static void First<E>(Action<E> what) where E : P.Event
+        {
+            Also<E>(() => true);
+            var row = (Row<E>)rows[Index<E>()];
+            row.What = what + row.What;
+        }
+        private static void Watch(ReferenceHub scp, ReferenceHub who, bool looks)
+        {
+            if (who == null || !(scp?.roleManager.CurrentRole is Scp173Role role) || !role.SubroutineModule.TryGetSubroutine<Scp173ObserversTracker>(out var tracker)) return;
+            if (looks) tracker.Observers.Add(who); else tracker.Observers.Remove(who);
+        }
+        private static object[] Computer(P.Player player, P.Door door) => Of.Hub(player)?.roleManager.CurrentRole is Scp079Role role && Of.Door(door) is DoorVariant own ? With(role, own) : null;
 
         private static void Statics()
         {
             // The round. Everybody has a role by the end of its start.
+            Raise<P.WaitingForPlayers>(() => CharacterClassManager.ServerWaitingForPlayers, e => With());
             Raise<P.RoundBegan>(() => CharacterClassManager.ServerOnRoundStartTriggered, e => With());
             Raise<P.RoundBegan>(() => RoleAssigner.OnBeforePlayersSpawned, e => With());
             Raise<P.RoundStarted>(() => RoleAssigner.OnPlayersSpawned, e => With());
@@ -73,6 +92,26 @@ namespace VeloxSL.Bridge.Events
             Raise<P.Scp106Teleported>(() => Scp106Attack.OnPlayerTeleported, e => With(Of.Hub(e.Player), Of.Hub(e.Target)));
             Raise<P.Scp096AddedTarget>(() => Scp096TargetsTracker.OnTargetAdded, e => With(Of.Hub(e.Player), Of.Hub(e.Target)));
 
+            // A new round keeps the connections, and forgets their objects until everybody is back.
+            Raise<P.ConnectionLost>(() => Mirror.NetworkServer.OnDisconnectedEvent, e => With(Net.Everyone.TryGetValue(e.Connection, out var gone) ? gone : new Mirror.NetworkConnectionToClient(e.Connection)));
+
+            Raise<P.PlayerLeftPocket>(() => PocketDimensionTeleport.OnPlayerEscapePocketDimension, e => e.Success ? With(Of.Hub(e.Player)) : null);
+            Raise<P.PlayerMuted>(() => VoiceChat.VoiceChatMutes.OnFlagsSet, e => With(Of.Hub(e.Player), VoiceChat.VoiceChatMutes.GetFlags(Of.Hub(e.Player))));
+            Raise<P.PlayerUnmuted>(() => VoiceChat.VoiceChatMutes.OnFlagsSet, e => With(Of.Hub(e.Player), VoiceChat.VoiceChatMutes.GetFlags(Of.Hub(e.Player))));
+            Raise<P.AfkKicking>(() => AFK.AFKManager.OnAFKKick, e => With(Of.Hub(e.Player)));
+#if !V14
+            Raise<P.PlayerChangedSpectator>(() => PlayerRoles.Spectating.SpectatorRole.OnServerSpectatorChanged, e => With(Of.Hub(e.Player), Of.Hub(e.Target)));
+#endif
+            Also<P.PlayerReceivedLoadout>(() => InventoryItemProvider.OnItemProvided);
+            ((Row<P.PlayerReceivedLoadout>)rows[Index<P.PlayerReceivedLoadout>()]).What += e =>
+            {
+                if (!Handlers.HasPlugins(InventoryItemProvider.OnItemProvided) || !(Of.Hub(e.Player) is ReferenceHub hub)) return;
+                foreach (var item in new List<InventorySystem.Items.ItemBase>(hub.inventory.UserInventory.Items.Values))
+                    if (item != null && item.ServerAddReason == InventorySystem.Items.ItemAddReason.StartingItem) Handlers.ToPlugins(InventoryItemProvider.OnItemProvided, hub, item);
+            };
+            Raise<P.PlayerDied>(() => InventoryExtensions.OnInventoryDropped, e => With(Of.Hub(e.Player)));
+            Raise<P.PlayerCuffed>(() => InventoryExtensions.OnInventoryDropped, e => With(Of.Hub(e.Target)));
+
             Raise<P.PlayerUsedIntercom>(() => PlayerRoles.Voice.Intercom.OnServerBeginUsage, e => (int)e.State == (int)PlayerRoles.Voice.IntercomState.Starting ? With(Of.Hub(e.Player)) : null);
 
             // Things.
@@ -87,6 +126,57 @@ namespace VeloxSL.Bridge.Events
             Raise<P.PlayerFlippedCoin>(() => Coin.OnFlipped, e => With((ushort)e.Item.Id, e.Tails));
             Raise<P.GrenadeExploded>(() => ExplosionGrenade.OnExploded, e => Of.Pickup(e.Pickup) is ExplosionGrenade grenade ? With(grenade.PreviousOwner, (UnityEngine.Vector3)e.Position, grenade) : null);
             Raise<P.TeslaTriggered>(() => TeslaGate.OnBursted, e => With(Of.Tesla(e.Tesla)));
+            Raise<P.ShotLanded>(() => HitscanHitregModuleBase.ServerAnyPlayerFired, e =>
+            {
+                var result = new HitscanResult();
+                foreach (var (what, who, part, from, to, distance) in e.Hits)
+                    if (Struck((byte)what, (uint)who, (byte)part, from, to, distance) is DestructibleHitPair pair) result.Destructibles.Add(pair);
+                    else result.Obstacles.Add(new HitRayPair(new UnityEngine.Ray(from, (UnityEngine.Vector3)to - from), new UnityEngine.RaycastHit { m_Point = to, m_Distance = distance }));
+                return With(Of.Hub(e.Player), result);
+            });
+            Raise<P.Scp127LeveledUp>(() => InventorySystem.Items.Firearms.Modules.Scp127.Scp127TierManagerModule.ServerOnLevelledUp, e => Of.Item<Firearm>(e.Item) is Firearm gun ? With(gun) : null);
+
+            // Lists of the game that nobody but the server can fill: who took candies, which bodies were eaten, and who looks at SCP-173.
+            First<P.PlayerTookCandy>(e => Acts.Bowls.Took(Of.Hub(e.Player), e.LoseHands));
+            First<P.Scp0492ConsumedCorpse>(e => { if (More(Yes)) Acts.Places.Corpses.Eaten(Of.Ragdoll(e.Ragdoll)); });
+            First<P.Scp173AddedObserver>(e => Watch(Of.Hub(e.Player), Of.Hub(e.Target), true));
+            First<P.Scp173RemovedObserver>(e => Watch(Of.Hub(e.Player), Of.Hub(e.Target), false));
+
+            // Places. The doors have events of their own, which nobody can see from outside.
+            Raise<P.DoorActed>(() => DoorEvents.OnDoorAction, e => Of.Door(e.Door) is DoorVariant door ? With(door, (DoorAction)e.Action, Of.Hub(e.Player)) : null);
+            Also<P.DoorActed>(() => true);
+            ((Row<P.DoorActed>)rows[Index<P.DoorActed>()]).What += e =>
+            {
+                if (e.Action <= (int)DoorAction.Closed && Of.Door(e.Door) is DoorVariant door && door.OnStateChanged != null) Handlers.ToPlugins(door.OnStateChanged);
+            };
+#if !V14
+            Raise<P.DoorLockSet>(() => DoorVariant.OnAnyLockChanged, e => Of.Door(e.Door) is DoorVariant door ? With(door, (DoorLockReason)e.Reason, e.On) : null);
+#endif
+            Also<P.DoorLockChanged>(() => true);
+            ((Row<P.DoorLockChanged>)rows[Index<P.DoorLockChanged>()]).What += e =>
+            {
+                if (Of.Door(e.Door) is DoorVariant door && door.OnLockChanged != null) Handlers.ToPlugins(door.OnLockChanged);
+            };
+            Raise<P.DoorsTriggered>(() => DoorEventOpenerExtension.OnDoorsTriggerred, e => With((DoorEventOpenerExtension.OpenerEventType)e.Kind));
+#if V14
+            Raise<P.GeneratorEngaged>(() => Scp079Generator.OnGeneratorEngaged, e => Of.Generator(e.Generator) is Scp079Generator generator ? With(generator, generator._lastActivator) : null);
+#else
+            Raise<P.GeneratorEngaged>(() => GeneratorBase.OnGeneratorEngaged, e => Of.Generator(e.Generator) is Scp079Generator generator ? With(generator, generator.LastActivator) : null);
+#endif
+
+            // SCPs.
+            Raise<P.Scp079LockedDoor>(() => Scp079DoorLockChanger.OnServerDoorLocked, e => Computer(e.Player, e.Door));
+            Raise<P.Scp079LockedDoor>(() => Scp079DoorAbility.OnServerAnyDoorInteraction, e => Computer(e.Player, e.Door));
+            Raise<P.ComputerUsedDoor>(() => Scp079DoorStateChanger.OnServerDoorToggled, e => e.Kind == 0 ? Computer(e.Player, e.Door) : null);
+            Raise<P.ComputerUsedDoor>(() => Scp079LockdownRoomAbility.OnServerDoorLocked, e => e.Kind == 1 ? Computer(e.Player, e.Door) : null);
+            Raise<P.ComputerUsedDoor>(() => Scp079DoorAbility.OnServerAnyDoorInteraction, e => Computer(e.Player, e.Door));
+            Raise<P.Scp079LockedRoom>(() => Scp079LockdownRoomAbility.OnServerLockdown, e => Of.Hub(e.Player)?.roleManager.CurrentRole is Scp079Role role ? With(role, Of.Room(e.Room)) : null);
+#if !V14
+            Raise<P.Scp096PriedGate>(() => Scp096PrygateAbility.OnPrygateActivated, e =>
+                Of.Hub(e.Player)?.roleManager.CurrentRole is Scp096Role role && role.SubroutineModule.TryGetSubroutine<Scp096PrygateAbility>(out var ability) ? With(ability, Of.Door(e.Door) as PryableDoor) : null);
+#endif
+            Raise<P.SinkholeChanged>(() => Scp106SinkholeController.OnSubmergeStateChange, e => Of.Hub(e.Player)?.roleManager.CurrentRole is Scp106Role role ? With(role, e.Submerged) : null);
+            Raise<P.Vocalized>(() => PlayerRoles.PlayableScps.Scp1507.Scp1507VocalizeAbility.OnServerVocalize, e => With(Of.Hub(e.Player)));
         }
 
         // Those of every frame.

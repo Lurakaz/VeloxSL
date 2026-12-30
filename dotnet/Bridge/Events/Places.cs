@@ -1,5 +1,6 @@
 // Doors, lifts, generators, lockers, SCP-914 and everything else that is built into the facility.
 using System;
+using System.Linq;
 using AdminToys;
 using Interactables.Interobjects;
 using Interactables.Interobjects.DoorUtils;
@@ -76,7 +77,8 @@ namespace VeloxSL.Bridge.Events
 #if !V14
             Before(PlayerEvents.UnlockingWarheadButton, (P.PlayerUnlockingWarhead e) => new(Of.Hub(e.Player), e.CanOpen), (a, e) => e.CanOpen = a.CanOpen);
 #else
-            Before(PlayerEvents.UnlockingWarheadButton, (P.PlayerUnlockingWarhead e) => new(Of.Hub(e.Player)));
+            // There it is refused from the start without the rights, and nothing else says so.
+            Before(PlayerEvents.UnlockingWarheadButton, (P.PlayerUnlockingWarhead e) => { e.Allowed = e.CanOpen; return new(Of.Hub(e.Player)); }, (a, e) => (e.CanOpen, e.Allowed) = (a.IsAllowed, true));
 #endif
             After(PlayerEvents.UnlockedWarheadButton, (P.PlayerUnlockedWarhead e) => new(Of.Hub(e.Player)));
 
@@ -107,10 +109,8 @@ namespace VeloxSL.Bridge.Events
             {
                 var door = Of.Door(e.Door);
                 if (door == null) return;
-                if (DoorEvents.OnDoorAction != null) Handlers.ToPlugins(DoorEvents.OnDoorAction, door, (ushort)e.Locks != 0 ? DoorAction.Locked : DoorAction.Unlocked, null);
                 ServerEvents.OnDoorLockChanged(new(door, (ushort)e.Old, (ushort)e.Locks));
             }, ServerEvents.DoorLockChanged);
-            Also<P.DoorLockChanged>(() => DoorEvents.OnDoorAction);
             After(ServerEvents.ElevatorSequenceChanged, (P.ElevatorChanged e) => new(Of.Lift(e.Elevator), (ElevatorChamber.ElevatorSequence)(int)e.Old, (ElevatorChamber.ElevatorSequence)(int)e.Sequence));
             After(ServerEvents.RoomLightChanged, (P.RoomLightsChanged e) => new(Of.Room(e.Room), e.On));
             After(ServerEvents.RoomColorChanged, (P.RoomColorChanged e) => new(Of.Room(e.Room), e.Color ?? Color.white));
@@ -122,10 +122,12 @@ namespace VeloxSL.Bridge.Events
             Before(Scp914Events.ProcessingPickup, (P.Scp914ProcessingPickup e) => Of.Pickup(e.Pickup) is ItemPickupBase pickup ? new(e.Position, (Scp914KnobSetting)(int)e.Knob, pickup) : null, (a, e) =>
             {
                 e.Position = a.NewPosition;
+                if (e.Allowed && Scp914Upgrader.OnPickupUpgraded != null) Handlers.ToPlugins(Scp914Upgrader.OnPickupUpgraded, a.Pickup.Base, a.KnobSetting);
                 if (e.Allowed && Acts.Recipes.Upgrade(a.Pickup.Base, a.KnobSetting, a.NewPosition)) e.Allowed = false;
                 else if ((int)a.KnobSetting != (int)e.Knob) Give(w => w.Byte((byte)a.KnobSetting));
             });
             Also<P.Scp914ProcessingPickup>(() => Acts.Recipes.Any);
+            Also<P.Scp914ProcessingPickup>(() => Scp914Upgrader.OnPickupUpgraded);
             Add<P.Scp914ProcessedPickup>(e =>
             {
                 var pickup = e.Pickups.Count > 0 ? Of.Pickup(e.Pickups[0]) : null;
@@ -138,10 +140,15 @@ namespace VeloxSL.Bridge.Events
             After(Scp914Events.ProcessedPlayer, (P.Scp914ProcessedPlayer e) => new(Of.Hub(e.Player)?.transform.position ?? Vector3.zero, (Scp914KnobSetting)(int)e.Knob, Of.Hub(e.Player)));
             Before(Scp914Events.ProcessingInventoryItem, (P.Scp914ProcessingItem e) => new(Of.Item(e.Item), (Scp914KnobSetting)(int)e.Knob, Of.Hub(e.Player)), (a, e) =>
             {
+                if (e.Allowed && Scp914Upgrader.OnInventoryItemUpgraded != null) Handlers.ToPlugins(Scp914Upgrader.OnInventoryItemUpgraded, a.Item.Base, a.KnobSetting);
                 if (e.Allowed && Acts.Recipes.Upgrade(a.Item.Base, a.KnobSetting, a.Player.ReferenceHub)) e.Allowed = false;
                 else if ((int)a.KnobSetting != (int)e.Knob) Give(w => w.Byte((byte)a.KnobSetting));
             });
             Also<P.Scp914ProcessingItem>(() => Acts.Recipes.Any);
+            Also<P.Scp914ProcessingItem>(() => Scp914Upgrader.OnInventoryItemUpgraded);
+            // What went in is gone by then.
+            Raise<P.Scp914ProcessedPickup>(() => Scp914Upgrader.OnUpgraded, e => With(new Scp914Result(default(ItemPickupBase), Array.Empty<InventorySystem.Items.ItemBase>(), e.Pickups.Select(p => Of.Pickup(p)).Where(p => p != null).ToArray()), (Scp914KnobSetting)(int)e.Knob));
+            Raise<P.Scp914ProcessedItem>(() => Scp914Upgrader.OnUpgraded, e => With(new Scp914Result(default(InventorySystem.Items.ItemBase), Of.Item(e.Item) is InventorySystem.Items.ItemBase made ? new[] { made } : Array.Empty<InventorySystem.Items.ItemBase>(), Array.Empty<ItemPickupBase>()), (Scp914KnobSetting)(int)e.Knob));
             After(Scp914Events.ProcessedInventoryItem, (P.Scp914ProcessedItem e) => Of.Item(e.Item) is InventorySystem.Items.ItemBase item ? new((ItemType)(int)e.Old, item, (Scp914KnobSetting)(int)e.Knob, Of.Hub(e.Player)) : null);
         }
         private static void Own(Action<ReferenceHub> handlers, P.Player player)
@@ -150,7 +157,8 @@ namespace VeloxSL.Bridge.Events
                 try { ((Action<ReferenceHub>)handler)(Of.Hub(player)); }
                 catch (Exception e) { Log.Write(Log.Error, handler.Method.DeclaringType?.FullName + "." + handler.Method.Name + " failed: " + e); }
         }
-        private static Scp079Generator.GeneratorColliderId Button(bool lever) => lever ? Scp079Generator.GeneratorColliderId.Switch : Scp079Generator.GeneratorColliderId.Door;
+        /// <summary>What of a generator somebody uses. The server adds the number, because 14.2.9 has one more.</summary>
+        private static Scp079Generator.GeneratorColliderId Button(bool lever) => (Scp079Generator.GeneratorColliderId)More((ref P.Reader r) => r.Byte(), (byte)(lever ? 1 : 0));
         /// <summary>What damages a door, and who.</summary>
         private static unsafe DoorDamageType Force(byte[] extra, out ReferenceHub hub)
         {

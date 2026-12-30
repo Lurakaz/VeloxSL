@@ -42,6 +42,11 @@ impl LabSpy {
         };
         self.rules.borrow_mut().insert(E::INDEX, Box::new(rule));
     }
+    /// The same for a method of the game that plugins patched, or a delegate they filled.
+    pub fn on_point(&self, l: &mut Lobby, point: crate::plugins::Point, f: impl FnMut(&mut Vec<u8>) + 'static) {
+        l.world.plugins.lab.patch(point);
+        self.rules.borrow_mut().insert(crate::plugins::lab::points::number(point), Box::new(f));
+    }
     /// The events of a kind since the last look, as they were when they arrived.
     pub fn took<E: Event>(&self) -> Vec<E> {
         let mut found = Vec::new();
@@ -61,8 +66,13 @@ impl Nested for LabSpy {
     fn emit(&self, event: usize, data: &mut Vec<u8>, server: &mut dyn Caller) -> bool {
         // Whether changes wait is only for real plugins.
         let (said, event) = (event, event & !crate::plugins::lab::FREE);
-        // Only real plugins patch something.
         if event >= more::FIRST + more::NAMES.len() {
+            let rule = self.rules.borrow_mut().remove(&event);
+            if let Some(mut rule) = rule {
+                lend(server, || rule(data));
+                self.rules.borrow_mut().entry(event).or_insert(rule);
+                return true;
+            }
             return self.real.as_ref().is_some_and(|real| real.emit(said, data, server));
         }
         if let Some(name) = event.checked_sub(more::FIRST).map(|i| more::NAMES[i]) {

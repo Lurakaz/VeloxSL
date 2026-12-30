@@ -21,6 +21,10 @@ pub(crate) trait Behaviour: Any {
     fn deserialize_client(&mut self, _r: &mut NetworkReader<'_>) -> Result<()> {
         Err(Error::Invalid("server-only component"))
     }
+    /// Takes over synchronized fields a plugin wrote, in the form of an update. Says which they were.
+    fn take(&mut self, _r: &mut NetworkReader<'_>) -> Result<u64> {
+        Ok(0)
+    }
     fn clear(&mut self) {}
     fn handle_command(
         &mut self,
@@ -418,6 +422,16 @@ impl World {
         (&mut *b.behaviour as &mut dyn Any)
             .downcast_mut()
             .expect("prefab type")
+    }
+    /// Hands an update of its synchronized fields to a component, and the clients get what it takes over.
+    pub(crate) fn update_component(&mut self, n: u32, index: usize, r: &mut NetworkReader<'_>) -> Result<bool> {
+        let part = self.component(n, index)?;
+        let taken = part.behaviour.take(r)?;
+        part.dirty |= taken;
+        if taken != 0 {
+            self.entities.list(n);
+        }
+        Ok(taken != 0)
     }
     /// The components of an object go on under another number.
     pub(crate) fn renumber_components(&mut self, old: u32, new: u32) {

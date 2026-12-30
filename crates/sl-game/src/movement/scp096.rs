@@ -79,6 +79,18 @@ pub(super) struct Rage {
     /// Scp096TryNotToCryAbility._syncPoint and _syncRot in world space.
     cry: Option<([f32; 3], UnitQuaternion<f32>)>,
 }
+impl Rage {
+    /// The cooldowns of the abilities by their names in the game.
+    pub(super) fn cooldown(&mut self, class: &str, field: &str) -> Option<&mut AbilityCooldown> {
+        Some(match (class, field) {
+            ("Scp096RageCycleAbility", "_activationTime") => &mut self.activation,
+            ("Scp096TargetsTracker", "PostRageCooldown") => &mut self.post_rage,
+            ("Scp096ChargeAbility", "Cooldown") => &mut self.cooldown,
+            ("Scp096ChargeAbility", "Duration") => &mut self.charge,
+            _ => return None,
+        })
+    }
+}
 
 impl Rage {
     /// Scp096AttackAbility: Attacking, and whether it is the left hand's turn.
@@ -299,6 +311,35 @@ impl World {
     /// Scp096RageManager.EnragedTimeLeft and TotalRageTime.
     pub(crate) fn scp096_rage(&self, id: u32) -> (f32, f32) {
         self.movement.motors.get(&id).map_or((0., 0.), |m| (m.rage.remaining, m.rage.total))
+    }
+    /// Scp096StateController.RageState and AbilityState as plugins set them.
+    pub(super) fn set_096_state(&mut self, srv: &mut Server, id: u32, ability: bool, state: u8) -> bool {
+        let now = srv.local_time();
+        let Some(m) = self.movement.motors.get_mut(&id) else { return false };
+        let raging = matches!(m.effects.scp096, Enraged | Charging | PryingGate);
+        m.effects.scp096 = match (ability, state) {
+            (false, 0) => Calm,
+            (false, 1) => {
+                m.rage.transition = 6.1;
+                Distressed
+            }
+            (false, 2) => Enraged,
+            (false, 3) => {
+                m.rage.transition = 5.;
+                Calming
+            }
+            (true, 0) if raging => Enraged,
+            (true, 0) if m.effects.scp096 == TryingNotToCry => Calm,
+            (true, 1) if raging => {
+                m.rage.hits.clear();
+                m.rage.door_hits.clear();
+                m.rage.charge.trigger(now, 1.);
+                Charging
+            }
+            _ => return false,
+        };
+        self.sync_096(srv, id, 1);
+        true
     }
     /// What plugins do with the rage: Scp096RageManager and Scp096TargetsTracker.
     pub(crate) fn command_scp096(&mut self, srv: &mut Server, id: u32, what: u8, target: u32, value: f32) -> Option<()> {
@@ -596,7 +637,7 @@ impl World {
             &rapier3d::prelude::Isometry::from_parts(center.into(), rotation),
             &rapier3d::prelude::Cuboid::new(hitbox.extents.into()),
         );
-        result |= self.strike_096_windows(srv, id, camera, panes, CHARGE_WINDOW_DAMAGE, true);
+        result |= self.strike_096_windows(srv, id, camera, panes, CHARGE_WINDOW_DAMAGE, Scp096Attack::Charge);
         if result != 0 {
             self.hitmarker(srv, id, true);
             self.movement.motors.get_mut(&id).unwrap().rage.audio = result;
@@ -646,7 +687,7 @@ impl World {
         let hit = self.leaves_in_sphere(center.into(), SPHERE_RADIUS);
         self.damage_096_doors(srv, id, hit, SLAP_DOOR_DAMAGE, false);
         let panes = self.layout.scene.glass_in_sphere(center, SPHERE_RADIUS);
-        result |= self.strike_096_windows(srv, id, melee.camera, panes, SLAP_WINDOW_DAMAGE, false);
+        result |= self.strike_096_windows(srv, id, melee.camera, panes, SLAP_WINDOW_DAMAGE, attack);
         let rage = &mut self.movement.motors.get_mut(&id).unwrap().rage;
         rage.hit_result = result;
         rage.audio = result;
@@ -670,8 +711,9 @@ impl World {
         camera: Vector<f32>,
         panes: Vec<geometry::glass::Pane>,
         damage: f32,
-        charge: bool,
+        attack: Scp096Attack,
     ) -> u8 {
+        let charge = attack == Scp096Attack::Charge;
         let mut result = 0;
         let mut struck = Vec::new();
         for pane in panes {
@@ -692,11 +734,11 @@ impl World {
             if lab_ask!(self, srv, WindowAttacking { player, window, hand }).is_none() {
                 continue;
             }
-            let attacker = self.footprint(id);
-            if self.damage_window(srv, pane.window, damage, Some(&attacker)) {
+            let handler = DamageHandler::new(Kind::Scp096(attack), damage, self.footprint(id));
+            if self.damage_window(srv, pane.window, damage, Some(&handler)) {
                 result = 1;
+                lab_tell!(self, srv, WindowAttacked { player, window, hand });
             }
-            lab_tell!(self, srv, WindowAttacked { player, window, hand });
         }
         result
     }
@@ -717,11 +759,14 @@ impl World {
                 continue;
             }
             let (player, hit, hand) = (Player(id), api::Door(door as u32), if charge { 2 } else { 0 });
-            if lab_ask!(self, srv, DoorAttacking { player, door: hit, hand }).is_none() {
+            // Nobody can keep it from running into one, and nobody hears of other kinds.
+            let breakable = self.doors.list[door].kind == doors::Kind::Breakable;
+            if breakable && lab_ask!(self, srv, DoorAttacking { player, door: hit, hand }).is_none() && !charge {
                 continue;
             }
-            self.damage_door(srv, door, damage, doors::damage::SCP_096, Some(id));
-            lab_tell!(self, srv, DoorAttacked { player, door: hit, hand });
+            if self.damage_door(srv, door, damage, doors::damage::SCP_096, Some(id)) && breakable {
+                lab_tell!(self, srv, DoorAttacked { player, door: hit, hand });
+            }
         }
     }
 

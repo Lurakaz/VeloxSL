@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    damage::Footprint,
+    damage::{DamageHandler, Footprint},
     layout::{Behaviour, NetworkWriter, Result, World},
     roles::Team,
 };
@@ -171,8 +171,10 @@ impl Scene {
 }
 
 impl World {
-    /// BreakableGlass.Damage. `None` stands for a handler without attacker.
-    pub(crate) fn damage_window(&mut self, srv: &mut Server, index: usize, damage: f32, attacker: Option<&Footprint>) -> bool {
+    /// BreakableGlass.Damage. `None` stands for a handler without attacker. The damage can be another one than that of the handler.
+    pub(crate) fn damage_window(&mut self, srv: &mut Server, index: usize, damage: f32, handler: Option<&DamageHandler>) -> bool {
+        let handler = handler.filter(|h| h.kind.has_attacker());
+        let attacker = handler.map(|h| &h.attacker);
         let scene = &mut self.layout.scene;
         let window = &mut scene.windows[index];
         if window.health <= 0. {
@@ -185,7 +187,15 @@ impl World {
             }
         }
         let (player, pane) = (attacker.and_then(|a| a.hub).map(Player), api::Window(index as u32));
-        let Some(asked) = ask!(self, srv, WindowDamaging { player, window: pane, amount: damage }) else {
+        // LabAPI's plugins only hear of it if there is an attacker, whom the game knows even if he left.
+        let asked = match handler {
+            Some(handler) => {
+                self.show_damage(handler);
+                ask!(self, srv, WindowDamaging { player, window: pane, amount: damage })
+            }
+            None => ask_others!(self, srv, WindowDamaging { player, window: pane, amount: damage }),
+        };
+        let Some(asked) = asked else {
             return false;
         };
         let amount = asked.amount;
@@ -203,14 +213,20 @@ impl World {
             let (net, component) = window.view;
             self.edit::<Glass>(net, component, 1).0 = true;
         }
-        tell!(self, srv, WindowDamaged { player, window: pane, amount });
+        match handler {
+            Some(handler) => {
+                self.show_damage(handler);
+                tell!(self, srv, WindowDamaged { player, window: pane, amount });
+            }
+            None => tell_others!(self, srv, WindowDamaged { player, window: pane, amount }),
+        }
         true
     }
 
     /// `window.Damage(window.Health, ...)` for every overlapped collider.
-    pub(crate) fn shatter_windows(&mut self, srv: &mut Server, panes: Vec<Pane>, attacker: &Footprint) {
+    pub(crate) fn shatter_windows(&mut self, srv: &mut Server, panes: Vec<Pane>, handler: &DamageHandler) {
         for pane in panes {
-            self.damage_window(srv, pane.window, self.window_health(pane.window), Some(attacker));
+            self.damage_window(srv, pane.window, self.window_health(pane.window), Some(handler));
         }
     }
     pub(crate) fn window_health(&self, index: usize) -> f32 {

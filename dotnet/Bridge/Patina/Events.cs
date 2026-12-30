@@ -1199,13 +1199,13 @@ public sealed partial class RagdollSpawned : Event
     }
 }
 
-/// <summary>Change <c>Role</c>. If this is cancelled it comes again in every frame the player stays there.</summary>
+/// <summary>Change <c>Role</c>, or <c>Scenario</c>, which is what the player reads about it. With <c>null</c> nobody escapes. If this is cancelled it comes again in every frame the player stays there.</summary>
 public sealed partial class PlayerEscaping : CancellableEvent
 {
     public Player Player { get; internal init; } = null!;
     public RoleTypeId Old { get; internal init; }
     public RoleTypeId Role { get; set; }
-    public EscapeScenario Scenario { get; internal init; }
+    public EscapeScenario Scenario { get; set; }
     internal PlayerEscaping() { }
     public const int Index = 55;
     public override bool CanChange => true;

@@ -49,13 +49,15 @@ const AIM: u8 = 30;
 const PACKED: usize = 13;
 
 impl World {
-    /// Who has the item with a serial, or which pickup it is, and what it is.
+    /// Who has the item with a serial, or which pickup it is, and what it is. What waits for a door or a chamber to open is pickup 0.
     pub(crate) fn whereabouts(&self, serial: u16) -> Option<(Result<u32, u32>, ItemType)> {
         if let Some(found) = self.sessions.keys().find_map(|&id| Some((Ok(id), self.inventory(id)?.items.get(serial)?.kind))) {
             return Some(found);
         }
         let info = |net: u32| self.pickup(net).map(|p| p.info).filter(|i| i.serial == serial);
-        self.inventory.pickups.bodies.keys().find_map(|&net| Some((Err(net), info(net)?.kind)))
+        let found = self.inventory.pickups.bodies.keys().find_map(|&net| Some((Err(net), info(net)?.kind)));
+        let waiting = || self.inventory.distributor.kind(serial).or_else(|| self.inventory.lockers.kind(serial));
+        found.or_else(|| Some((Err(0), waiting()?)))
     }
     /// The fields an item has.
     pub(crate) fn item_values(&self, serial: u16, kind: ItemType) -> Vec<(u8, f64)> {
@@ -123,7 +125,7 @@ impl World {
                 let Ok(owner) = place else { return };
                 let radio = self.inventory.radios.entry(serial).or_default();
                 if field == RANGE {
-                    radio.range = value.clamp(0., 3.) as u8;
+                    radio.range = value.clamp(0., (crate::voice::RANGES.len() - 1) as f64) as u8;
                 } else {
                     radio.enabled = on;
                 }
@@ -212,7 +214,7 @@ impl World {
                 self.set_pickup_extra(net, Extra::Radio(on, range));
             }
             (3, Extra::Radio(enabled, _)) => {
-                let range = value.clamp(0., 1.) as u8;
+                let range = value.clamp(0., (crate::voice::RANGES.len() - 1) as f64) as u8;
                 self.inventory.radios.entry(info.serial).or_default().range = range;
                 self.set_pickup_extra(net, Extra::Radio(enabled, range));
             }

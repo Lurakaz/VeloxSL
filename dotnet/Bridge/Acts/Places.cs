@@ -11,6 +11,7 @@ using MapGeneration.Spawnables;
 using Mirror;
 using Patina;
 using PlayerRoles;
+using PlayerRoles.PlayableScps.Scp049.Zombies;
 using PlayerRoles.Ragdolls;
 using PlayerRoles.Voice;
 using PlayerStatsSystem;
@@ -19,6 +20,7 @@ using Respawning;
 using Respawning.Waves;
 using RoundRestarting;
 using Scp914;
+using VeloxSL.Bridge.Engine;
 using VeloxSL.Bridge.Events;
 using VeloxSL.Bridge.Game;
 using UnityEngine;
@@ -36,7 +38,7 @@ namespace VeloxSL.Bridge.Acts
         private static uint? Id(ReferenceHub hub) => hub != null && hub.netId != 0 && !ReferenceEquals(hub, Game.Players.Host) ? hub.netId : (uint?)null;
         private static void Maybe(Writer w, uint? id) { w.Bool(id != null); if (id is uint one) w.UInt(one); }
         /// <summary>Lets a player use something, wherever the player is. True if the server does not know the thing.</summary>
-        private static bool Use(NetworkBehaviour thing, ReferenceHub ply, byte colliderId)
+        internal static bool Use(NetworkBehaviour thing, ReferenceHub ply, byte colliderId)
         {
             if (thing.netId == 0 || !Shared.Knows(thing)) return true;
             if (Id(ply) is uint player) Act.Do(Act.Use, w => { w.UInt(player); w.UInt(thing.netId); w.Byte(colliderId); });
@@ -122,6 +124,31 @@ namespace VeloxSL.Bridge.Acts
         internal static class GeneratorPatches
         {
             [Before] static bool ServerInteract(GeneratorBase self, ReferenceHub ply, byte colliderId) => Use(self, ply, colliderId);
+        }
+#if !V14
+        /// <summary>The generator on the surface. The server says that it starts and does what it is there for as soon as it knows, so nobody else has to.</summary>
+        [On(typeof(EmergencyGenerator))]
+        internal static class SurfacePatches
+        {
+            [Replace] static void set_Activating(EmergencyGenerator self, bool value)
+            {
+                if (value) self._leverStopwatch.Restart();
+                self.ServerSetFlag(GeneratorBase.GeneratorFlags.Activating, value);
+            }
+            [Replace] static void set_Engaged(EmergencyGenerator self, bool value) => self.ServerSetFlag(GeneratorBase.GeneratorFlags.Engaged, value);
+        }
+#endif
+        [On(typeof(BlastDoor))]
+        internal static class BlastPatches
+        {
+            /// <summary>The server asks whether it may move, and tells when it does.</summary>
+            [Replace] static void ServerSetTargetState(BlastDoor self, bool isOpen)
+            {
+                if (self.netId == 0 || !Shared.Knows(self)) { self.Network_isOpen = isOpen; return; }
+                self._isOpen = Act.DoBool(Act.BlastDoor, w => { w.UInt(self.netId); w.Bool(isOpen); });
+            }
+            /// <summary>What the game does wherever the door moved. Here it did already.</summary>
+            [Replace] static void SetDoorState(BlastDoor self, bool _, bool newState) { }
         }
         [On(typeof(MapGeneration.Distributors.Locker))]
         internal static class LockerPatches
@@ -289,6 +316,31 @@ namespace VeloxSL.Bridge.Acts
         /// <summary>What plugins write into bodies that lie around already.</summary>
         internal static class Corpses
         {
+            /// <summary>The bodies the server knows to be eaten.</summary>
+            private static readonly HashSet<BasicRagdoll> eaten = new HashSet<BasicRagdoll>(ReferenceComparer.Instance);
+            private static readonly List<BasicRagdoll> changed = new List<BasicRagdoll>();
+            public static void Eaten(BasicRagdoll body)
+            {
+                if (body == null) return;
+                Look();
+                ZombieConsumeAbility.ConsumedRagdolls.Add(body);
+                eaten.Add(body);
+            }
+            /// <summary>Plugins put bodies into the list of those that were eaten, or take them out.</summary>
+            public static void Look()
+            {
+                var theirs = ZombieConsumeAbility.ConsumedRagdolls;
+                if (theirs.Count == eaten.Count) return;
+                foreach (var body in theirs) if (!eaten.Contains(body)) changed.Add(body);
+                foreach (var body in eaten) if (!theirs.Contains(body)) changed.Add(body);
+                foreach (var body in changed)
+                {
+                    var now = theirs.Contains(body);
+                    if (now) eaten.Add(body); else eaten.Remove(body);
+                    if (body != null && body.netId != 0) Act.Do(Act.Eaten, w => { w.UInt(body.netId); w.Bool(now); });
+                }
+                changed.Clear();
+            }
             public static void Tell(BasicRagdoll body)
             {
                 var info = body.Info;

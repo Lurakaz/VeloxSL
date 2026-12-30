@@ -2,12 +2,12 @@
 use crate::world::Behaviour;
 use sl_mirror::{
     sync::{self, ListOp},
-    NetworkWriter, Result, WireWrite,
+    NetworkReader, NetworkWriter, Result, WireRead, WireWrite,
 };
 
 pub(crate) struct PlayerId(pub i32);
 impl PlayerId {
-    pub(crate) fn read(r: &mut sl_mirror::NetworkReader<'_>) -> Result<Self> {
+    pub(crate) fn read(r: &mut NetworkReader<'_>) -> Result<Self> {
         let mut n = 0i32;
         loop {
             let part = r.read_u8()?;
@@ -16,6 +16,11 @@ impl PlayerId {
                 return Ok(Self(n));
             }
         }
+    }
+}
+impl<'a> WireRead<'a> for PlayerId {
+    fn read_from(r: &mut NetworkReader<'a>) -> Result<Self> {
+        Self::read(r)
     }
 }
 impl WireWrite for PlayerId {
@@ -30,6 +35,11 @@ impl WireWrite for PlayerId {
     }
 }
 pub(crate) struct Item(pub i32, pub u16);
+impl<'a> WireRead<'a> for Item {
+    fn read_from(r: &mut NetworkReader<'a>) -> Result<Self> {
+        Ok(Self(r.read_i32()?, r.read_u16()?))
+    }
+}
 impl WireWrite for Item {
     fn write_to(&self, w: &mut NetworkWriter) -> Result<()> {
         w.write_i32(self.0);
@@ -40,8 +50,8 @@ impl WireWrite for Item {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Text(pub Option<String>);
-impl<'a> sl_mirror::WireRead<'a> for Text {
-    fn read_from(r: &mut sl_mirror::NetworkReader<'a>) -> Result<Self> {
+impl<'a> WireRead<'a> for Text {
+    fn read_from(r: &mut NetworkReader<'a>) -> Result<Self> {
         Ok(Self(r.read_string()?.map(Into::into)))
     }
 }
@@ -72,6 +82,17 @@ macro_rules! vars {
                     $($i=>self.$field.write_to(w),)+
                     _=>unreachable!(),
                 })
+            }
+            fn take(&mut self,r:&mut NetworkReader<'_>)->Result<u64>{
+                const FIELDS: u64 = (0 $(| (1 << $i))+) & if crate::V14 { u64::MAX >> (64 - $older) } else { u64::MAX };
+                let taken = sync::read_sync_vars(r,false,FIELDS,|i,r|{
+                    match i {
+                        $($i=>self.$field = <$ty>::read_from(r)?,)+
+                        _=>unreachable!(),
+                    }
+                    Ok(())
+                })?;
+                Ok(taken & FIELDS)
             }
         }
     }
@@ -144,6 +165,18 @@ pub(crate) struct WarheadInfo {
     pub scenario: u8,
     pub kind: crate::warhead::Scenario,
 }
+impl<'a> WireRead<'a> for WarheadInfo {
+    fn read_from(r: &mut NetworkReader<'a>) -> Result<Self> {
+        use crate::warhead::Scenario;
+        let start = r.read_f64()?;
+        if start == 0. {
+            return Ok(Self { start, ..Default::default() });
+        }
+        let scenario = r.read_u8()?;
+        let kind = [Scenario::Start, Scenario::Resume, Scenario::DeadmanSwitch].get(usize::from(r.read_u8()?)).copied().unwrap_or_default();
+        Ok(Self { start, scenario, kind })
+    }
+}
 impl WireWrite for WarheadInfo {
     fn write_to(&self, w: &mut NetworkWriter) -> Result<()> {
         w.write_f64(self.start);
@@ -156,6 +189,11 @@ impl WireWrite for WarheadInfo {
 }
 vars!(LastHuman {0=>position:TargetPosition=TargetPosition(None),1=>target:u32=0});
 pub(crate) struct TargetPosition(Option<[f32; 3]>);
+impl<'a> WireRead<'a> for TargetPosition {
+    fn read_from(r: &mut NetworkReader<'a>) -> Result<Self> {
+        Ok(Self(if r.read_bool()? { Some(r.read_vector3()?) } else { None }))
+    }
+}
 impl WireWrite for TargetPosition {
     fn write_to(&self, w: &mut NetworkWriter) -> Result<()> {
         w.write_bool(self.0.is_some());
@@ -280,6 +318,12 @@ impl PlayerEffectsController {
     }
     /// Writes an intensity and its SyncList operation.
     fn store(&mut self, index: usize, intensity: u8) {
+        // MaxIntensity of Scp1853 and FogControl.
+        let intensity = intensity.min(match index {
+            0 => 20,
+            41 => 13,
+            _ => u8::MAX,
+        });
         if self.values[index] != intensity && effect_available(index, self.holiday) {
             self.values[index] = intensity;
             self.changes.push(ListOp::Set(effect_position(index, self.holiday) as u32, intensity));
@@ -326,6 +370,12 @@ impl PlayerEffectsController {
     /// StatusEffectBase.TimeLeft; 0 while untimed.
     pub(crate) fn time_left(&self, index: usize) -> f32 {
         self.timed.iter().find(|t| t.0 == index).map_or(0., |t| t.1)
+    }
+    /// StatusEffectBase.TimeLeft, for an effect that runs out.
+    pub(crate) fn set_time_left(&mut self, index: usize, seconds: f32) {
+        if let Some(timer) = self.timed.iter_mut().find(|t| t.0 == index) {
+            timer.1 = seconds;
+        }
     }
     pub(crate) fn scale_time_left(&mut self, index: usize, factor: f32) {
         if let Some(timer) = self.timed.iter_mut().find(|t| t.0 == index) {

@@ -16,7 +16,7 @@ namespace VeloxSL.Bridge.Acts
             SetValue = 214, Use = 216, Flicker = 217, Cassie = 218, Termination = 219, StartWarhead = 220, StopWarhead = 221, BlastDoor = 222, PocketExit = 223, Body = 224,
             FillChamber = 225, DamageDoor = 226, RepairDoor = 227, PryGate = 228, DecontaminationText = 229, LeavePocket = 230, DamageWindow = 231, SendLift = 232, Watch = 233, SpawnDummy = 234, SteerDummy = 235, DummyGait = 236, TuneGun = 237, UseItem = 238, Groups = 239, Lists = 240, MuteUser = 241, Unspawn = 242, Respawn = 243, Scale = 244,
             WorkGun = 245, Shelve = 246, Unshelve = 247, ForceWarhead = 248, Rules = 249, Rename = 250, Rage = 251, BodyInfo = 252, CancelAnnouncement = 253, OrderAnnouncements = 254,
-            PatchGun = 255, PatchPlayer = 256, TuneBlade = 257, PressKey = 258, HideTag = 259, ShowTag = 260, NameUnit = 261, SetUnit = 262, SetLayer = 263, StopSearch = 264, TuneArmor = 265, Explode = 266, PauseFallDamage = 267, Shoot = 268, WayOut = 269, Recontain = 270;
+            PatchGun = 255, PatchPlayer = 256, TuneBlade = 257, PressKey = 258, HideTag = 259, ShowTag = 260, NameUnit = 261, SetUnit = 262, SetLayer = 263, StopSearch = 264, TuneArmor = 265, Explode = 266, PauseFallDamage = 267, Shoot = 268, WayOut = 269, Recontain = 270, Give = 271, SetAbility = 272, PickupOwner = 273, Permissions = 274, GrantExperience = 275, Place = 276, Stock = 277, Candies = 278, Eaten = 279, Loadouts = 280, Hidden = 281;
 
         /// <summary>Asks for a change. What comes back is empty if it has to wait for the end of an event.</summary>
         public static byte[] Do(uint number, Action<Writer> args)

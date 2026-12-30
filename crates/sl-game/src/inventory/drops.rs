@@ -2,7 +2,7 @@
 //! and ServerDropEverything, plus InventoryLimits and BodyArmorUtils limits.
 use super::{
     pickups::{components, quaternion, Info},
-    template, ItemType, World, CATEGORY_ARMOR, INVENTORY,
+    template, AddReason, ItemType, World, CATEGORY_ARMOR, INVENTORY,
 };
 use crate::state::Inventory;
 use rapier3d::prelude::Vector;
@@ -170,10 +170,12 @@ impl World {
         let net = self.server_drop_item(srv, id, serial);
         self.user_inventory(id).send_items = true;
         if let Some(net) = net {
+            // LabAPI's plugins hear of it before it is thrown, and can keep it from that.
+            tell_more!(self, srv, false, PlayerDroppedItem { player, pickup: Pickup(net), kind, throw: asked.throw });
             if asked.throw {
                 self.throw_dropped(srv, id, item.kind, net);
             }
-            tell!(self, srv, PlayerDroppedItem { player, pickup: Pickup(net), kind, throw: asked.throw });
+            tell_others!(self, srv, PlayerDroppedItem { player, pickup: Pickup(net), kind, throw: asked.throw });
         }
     }
     /// The throw of Inventory.UserCode_CmdDropItem.
@@ -182,6 +184,11 @@ impl World {
             return;
         };
         if lab_ask!(self, srv, ItemThrowing { player: Player(id), pickup: Pickup(net) }).is_none() {
+            // The game gives back what must not be thrown, unless a plugin only wanted it to fall.
+            let falls = self.lab_answer() == Some(true);
+            if let Some((info, extra)) = self.pickup(net).filter(|_| !falls).map(|p| (p.info, p.extra)) {
+                self.take_pickup(srv, id, net, info, extra, AddReason::PickedUp);
+            }
             return;
         }
         let velocity = self.hub_velocity(id);
@@ -202,12 +209,13 @@ impl World {
             body.angular = angular;
             body.wake();
         }
+        lab_tell!(self, srv, ItemThrown { player: Player(id), pickup: Pickup(net) });
     }
 
     /// Inventory.UserCode_CmdDropAmmo.
     pub(crate) fn cmd_drop_ammo(&mut self, srv: &mut Server, id: u32, kind: ItemType, amount: u16) {
         let player = Player(id);
-        let Some(asked) = ask!(self, srv, PlayerDroppingAmmo { player, kind, amount }) else {
+        let Some(asked) = ask_others!(self, srv, PlayerDroppingAmmo { player, kind, amount }) else {
             self.user_inventory(id).send_ammo = true;
             return;
         };
@@ -216,11 +224,11 @@ impl World {
                 Some(super::pickups::Extra::Ammo(amount)) => amount,
                 _ => 0,
             };
-            tell!(self, srv, PlayerDroppedAmmo { player, kind, amount, pickup: Pickup(net) });
+            tell_others!(self, srv, PlayerDroppedAmmo { player, kind, amount, pickup: Pickup(net) });
         }
     }
 
-    /// InventoryExtensions.ServerDropAmmo.
+    /// InventoryExtensions.ServerDropAmmo. LabAPI's plugins hear of it whoever wants that, also when somebody dies.
     pub(crate) fn server_drop_ammo(
         &mut self,
         srv: &mut Server,
@@ -251,6 +259,11 @@ impl World {
             }
         }
         let mut remaining = amount.min(reserve);
+        let player = Player(id);
+        if !propose!(self, srv, false, true, PlayerDroppingAmmo { player, kind, amount: remaining }).allowed {
+            self.user_inventory(id).send_ammo = true;
+            return spawned;
+        }
         let inv = self.user_inventory(id);
         if let Some(entry) = inv.ammo.iter_mut().find(|a| a.0 == kind) {
             entry.1 = reserve - remaining;
@@ -276,6 +289,7 @@ impl World {
                         body.previous_owner = Some(id);
                     }
                     self.set_pickup_extra(net, super::pickups::Extra::Ammo(saved));
+                    tell_more!(self, srv, false, PlayerDroppedAmmo { player, kind, amount: saved, pickup: Pickup(net) });
                     spawned.push(net);
                     remaining -= saved;
                 }

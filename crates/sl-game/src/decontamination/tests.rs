@@ -159,7 +159,8 @@ mod older {
     const SUBTITLE: &str = "Subtitles.SubtitleMessage";
 
     fn at(l: &mut Lobby, seconds: f32) {
-        l.world.decon.older.start = l.server.local_time() - f64::from(seconds);
+        // It only runs from a time above zero on, and the test has just begun.
+        l.world.decon.older.offset = seconds - (l.server.local_time() - l.world.decon.older.start) as f32;
         l.world.update_decon(&mut l.server, 0.02);
     }
     fn heard(l: &mut Lobby, id: u32) -> Vec<Vec<u8>> {

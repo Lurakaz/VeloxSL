@@ -1,6 +1,12 @@
 //! Shared server camera, VisionInformation, movement history and hit feedback.
 use super::{Motor, SpawnPoint, World};
-use crate::{join::FIXED_STEP, layout::Layout, state::AspectRatioSync, V14};
+use crate::{
+    damage::{DamageHandler, Kind, KILL},
+    join::FIXED_STEP,
+    layout::Layout,
+    state::AspectRatioSync,
+    V14,
+};
 use rapier3d::prelude::Vector;
 use sl_core::{Server, RELIABLE};
 use sl_mirror::{message_id, NetworkReader, NetworkWriter};
@@ -167,6 +173,13 @@ impl World {
         let rotation = rapier3d::na::UnitQuaternion::from_axis_angle(&Vector::y_axis(), yaw)
             * rapier3d::na::UnitQuaternion::from_axis_angle(&Vector::x_axis(), -pitch.to_radians());
         Some((self.camera(srv, id)?, rotation))
+    }
+
+    /// The height of the camera above the middle of an FPC, before its scale, and its angle: up is more than zero.
+    pub(crate) fn eyes(&self, id: u32) -> Option<[f32; 2]> {
+        let m = self.movement.motors.get(&id)?;
+        let scale = if m.scale[1] == 0. { 1. } else { m.scale[1] };
+        Some([m.camera_height() / scale, f32::from(m.look[1]) / 65535. * 176. - 88.])
     }
 
     /// ReferenceHub.GenerateTracerBounds of the hub positions.
@@ -480,7 +493,14 @@ impl World {
             let capsule = rapier3d::prelude::Capsule::new(a.into(), b.into(), LEAP_RADIUS);
             let panes = self.layout.scene.overlap_glass(&Default::default(), &capsule);
             if !panes.is_empty() {
-                self.shatter_windows(srv, panes, &self.footprint(id));
+                let attacker = self.footprint(id);
+                let handler = if self.lunging(id) {
+                    let kind = Kind::Scp939 { kind: 15, rotation: 0, hit: SpawnPoint::default() };
+                    DamageHandler::new(kind, 120., attacker)
+                } else {
+                    DamageHandler::new(Kind::Scp953 { kind: 2, rotation: 0 }, KILL, attacker)
+                };
+                self.shatter_windows(srv, panes, &handler);
             }
         }
     }
@@ -608,10 +628,9 @@ impl Melee {
         &self,
         world: &mut World,
         srv: &mut Server,
-        id: u32,
         offset: f32,
         size: f32,
-        damage: f32,
+        handler: &DamageHandler,
     ) -> u8 {
         let center = self.camera + self.rotation * Vector::z() * offset;
         let mut panes = world.layout.scene.glass_in_sphere(center, size);
@@ -619,20 +638,18 @@ impl Melee {
         if panes.is_empty() {
             return 0;
         }
-        let attacker = world.footprint(id);
         for pane in panes {
-            world.damage_window(srv, pane.window, damage, Some(&attacker));
+            world.damage_window(srv, pane.window, handler.damage, Some(handler));
         }
         1
     }
 
     /// Damages the first pane of DetectDestructibles that can be damaged.
-    pub(crate) fn strike_window(&self, world: &mut World, srv: &mut Server, id: u32, offset: f32, size: f32, damage: f32) -> bool {
+    pub(crate) fn strike_window(&self, world: &mut World, srv: &mut Server, offset: f32, size: f32, handler: &DamageHandler) -> bool {
         let center = self.camera + self.rotation * Vector::z() * offset;
         let mut panes = world.layout.scene.glass_in_sphere(center, size);
         panes.retain(|pane| world.layout.scene.pane_visible(self.camera, pane));
-        let attacker = world.footprint(id);
-        panes.iter().any(|pane| world.damage_window(srv, pane.window, damage, Some(&attacker)))
+        panes.iter().any(|pane| world.damage_window(srv, pane.window, handler.damage, Some(handler)))
     }
 
     /// ScpAttackAbilityBase.DetectDestructibles: any hitbox inside the attack
@@ -695,7 +712,8 @@ mod tests {
         let (camera, rotation) = l.world.camera_pose(&l.server, id).unwrap();
         let attack = Melee::from_pose(camera, rotation);
         let health = l.world.window_health(window);
-        assert_eq!(attack.strike_windows(&mut l.world, &mut l.server, id, 0.8, 1., 1.), 1);
+        let claw = DamageHandler::new(Kind::Scp1507, 1., l.world.footprint(id));
+        assert_eq!(attack.strike_windows(&mut l.world, &mut l.server, 0.8, 1., &claw), 1);
         assert_eq!(l.world.window_health(window), health - 1.);
         // Walking next to the glass leaves it alone, lunging breaks it.
         l.world.leap_through_glass(&mut l.server, id, 0.02);
@@ -703,7 +721,7 @@ mod tests {
         l.world.force_lunge(id);
         l.world.leap_through_glass(&mut l.server, id, 0.02);
         assert!(l.world.window_health(window) <= 0.);
-        assert_eq!(attack.strike_windows(&mut l.world, &mut l.server, id, 0.8, 0.1, 1.), 0);
+        assert_eq!(attack.strike_windows(&mut l.world, &mut l.server, 0.8, 0.1, &claw), 0);
     }
 
     #[test]

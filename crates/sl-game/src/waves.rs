@@ -413,7 +413,10 @@ impl World {
                 let wave = WaveKind::ALL[i];
                 if !allowed!(self, srv, WaveArriving { wave }) {
                     self.waves.queue = Queue::Idle;
-                    self.reset_timer(srv, i, true);
+                    // For LabAPI's plugins it is asked again, as in the game.
+                    if !self.lab_wants::<sl_plugin::events::WaveArriving>() {
+                        self.reset_timer(srv, i, true);
+                    }
                     return;
                 }
                 let i = self.lab_answer().map(|i: u8| i.into()).filter(|&i: &usize| i < 4).unwrap_or(i);

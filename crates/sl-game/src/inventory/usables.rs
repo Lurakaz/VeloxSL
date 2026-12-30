@@ -645,7 +645,8 @@ impl World {
                     srv.send_bytes(session.conn, status(CANCEL, current.serial).as_slice(), RELIABLE);
                 }
                 let (player, item) = (Player(id), api::Item(current.serial.into()));
-                tell!(self, srv, PlayerCancelledItem { player, item, kind: current.kind });
+                // The game has no event for it.
+                tell_others!(self, srv, PlayerCancelledItem { player, item, kind: current.kind });
                 continue;
             }
             let speed = self.item_speed_multiplier(id, current.kind);

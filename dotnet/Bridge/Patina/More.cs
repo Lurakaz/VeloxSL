@@ -331,6 +331,25 @@ public sealed partial class ItemThrowing : CancellableEvent
     }
 }
 
+public sealed partial class ItemThrown : Event
+{
+    public Player Player { get; internal init; } = null!;
+    public Pickup Pickup { get; internal init; } = null!;
+    internal ItemThrown() { }
+    public const int Index = 526;
+    public override bool CanChange => false;
+    internal static ItemThrown Read(ref Reader r) => new()
+    {
+        Player = new Player(r.UInt()),
+        Pickup = new Pickup(r.UInt()),
+    };
+    internal override void Write(Writer w)
+    {
+        w.UInt(Player.Id);
+        w.UInt(Pickup.Id);
+    }
+}
+
 /// <summary><c>Kind</c>: 0 killing an enemy, 1 escaping, 2 a generator, 3 damage to an SCP, 4 an item of an SCP. Change <c>Player</c>, <c>Faction</c>, <c>Influence</c>, <c>Time</c> and <c>Show</c>.</summary>
 public sealed partial class ObjectiveCompleting : CancellableEvent
 {
@@ -346,7 +365,7 @@ public sealed partial class ObjectiveCompleting : CancellableEvent
     public RoleTypeId New { get; internal init; }
     public bool Show { get; set; }
     internal ObjectiveCompleting() { }
-    public const int Index = 526;
+    public const int Index = 527;
     public override bool CanChange => true;
     internal static ObjectiveCompleting Read(ref Reader r) => new()
     {
@@ -394,7 +413,7 @@ public sealed partial class ObjectiveCompleted : Event
     public RoleTypeId New { get; internal init; }
     public bool Show { get; internal init; }
     internal ObjectiveCompleted() { }
-    public const int Index = 527;
+    public const int Index = 528;
     public override bool CanChange => false;
     internal static ObjectiveCompleted Read(ref Reader r) => new()
     {
@@ -429,7 +448,7 @@ public sealed partial class ObjectiveCompleted : Event
 public sealed partial class CassieCleared : Event
 {
     internal CassieCleared() { }
-    public const int Index = 528;
+    public const int Index = 529;
     public override bool CanChange => false;
     internal static CassieCleared Read(ref Reader r) => new()
     {
@@ -445,7 +464,7 @@ public sealed partial class GrenadeExploded : Event
     public Player? Player { get; internal init; }
     public Vector3 Position { get; internal init; }
     internal GrenadeExploded() { }
-    public const int Index = 529;
+    public const int Index = 530;
     public override bool CanChange => false;
     internal static GrenadeExploded Read(ref Reader r) => new()
     {
@@ -467,7 +486,7 @@ public sealed partial class BlastDoorChanging : CancellableEvent
     public int Object { get; internal init; }
     public bool Open { get; set; }
     internal BlastDoorChanging() { }
-    public const int Index = 530;
+    public const int Index = 531;
     public override bool CanChange => true;
     internal static BlastDoorChanging Read(ref Reader r) => new()
     {
@@ -488,7 +507,7 @@ public sealed partial class BlastDoorChanged : Event
     public int Object { get; internal init; }
     public bool Open { get; internal init; }
     internal BlastDoorChanged() { }
-    public const int Index = 531;
+    public const int Index = 532;
     public override bool CanChange => false;
     internal static BlastDoorChanged Read(ref Reader r) => new()
     {
@@ -507,7 +526,7 @@ public sealed partial class CheckpointChanged : Event
     public Door Door { get; internal init; } = null!;
     public int Sequence { get; internal init; }
     internal CheckpointChanged() { }
-    public const int Index = 532;
+    public const int Index = 533;
     public override bool CanChange => false;
     internal static CheckpointChanged Read(ref Reader r) => new()
     {
@@ -527,7 +546,7 @@ public sealed partial class PeanutSounding : CancellableEvent
     public Player Player { get; internal init; } = null!;
     public int Sound { get; set; }
     internal PeanutSounding() { }
-    public const int Index = 533;
+    public const int Index = 534;
     public override bool CanChange => true;
     internal static PeanutSounding Read(ref Reader r) => new()
     {
@@ -548,7 +567,7 @@ public sealed partial class PeanutSounded : Event
     public Player Player { get; internal init; } = null!;
     public int Sound { get; internal init; }
     internal PeanutSounded() { }
-    public const int Index = 534;
+    public const int Index = 535;
     public override bool CanChange => false;
     internal static PeanutSounded Read(ref Reader r) => new()
     {
@@ -567,7 +586,7 @@ public sealed partial class ShootingTargetUsing : CancellableEvent
     public Player Player { get; internal init; } = null!;
     public Toy Toy { get; internal init; } = null!;
     internal ShootingTargetUsing() { }
-    public const int Index = 535;
+    public const int Index = 536;
     public override bool CanChange => true;
     internal static ShootingTargetUsing Read(ref Reader r) => new()
     {
@@ -588,7 +607,7 @@ public sealed partial class ShootingTargetUsed : Event
     public Player Player { get; internal init; } = null!;
     public Toy Toy { get; internal init; } = null!;
     internal ShootingTargetUsed() { }
-    public const int Index = 536;
+    public const int Index = 537;
     public override bool CanChange => false;
     internal static ShootingTargetUsed Read(ref Reader r) => new()
     {
@@ -608,7 +627,7 @@ public sealed partial class MilestoneReaching : CancellableEvent
     public int Threshold { get; internal init; }
     public int Number { get; internal init; }
     internal MilestoneReaching() { }
-    public const int Index = 537;
+    public const int Index = 538;
     public override bool CanChange => true;
     internal static MilestoneReaching Read(ref Reader r) => new()
     {
@@ -632,7 +651,7 @@ public sealed partial class MilestoneReached : Event
     public int Threshold { get; internal init; }
     public int Number { get; internal init; }
     internal MilestoneReached() { }
-    public const int Index = 538;
+    public const int Index = 539;
     public override bool CanChange => false;
     internal static MilestoneReached Read(ref Reader r) => new()
     {
@@ -654,7 +673,7 @@ public sealed partial class DoorAttacking : CancellableEvent
     public Door Door { get; internal init; } = null!;
     public int Hand { get; internal init; }
     internal DoorAttacking() { }
-    public const int Index = 539;
+    public const int Index = 540;
     public override bool CanChange => true;
     internal static DoorAttacking Read(ref Reader r) => new()
     {
@@ -678,7 +697,7 @@ public sealed partial class DoorAttacked : Event
     public Door Door { get; internal init; } = null!;
     public int Hand { get; internal init; }
     internal DoorAttacked() { }
-    public const int Index = 540;
+    public const int Index = 541;
     public override bool CanChange => false;
     internal static DoorAttacked Read(ref Reader r) => new()
     {
@@ -700,7 +719,7 @@ public sealed partial class WindowAttacking : CancellableEvent
     public Window Window { get; internal init; } = null!;
     public int Hand { get; internal init; }
     internal WindowAttacking() { }
-    public const int Index = 541;
+    public const int Index = 542;
     public override bool CanChange => true;
     internal static WindowAttacking Read(ref Reader r) => new()
     {
@@ -724,7 +743,7 @@ public sealed partial class WindowAttacked : Event
     public Window Window { get; internal init; } = null!;
     public int Hand { get; internal init; }
     internal WindowAttacked() { }
-    public const int Index = 542;
+    public const int Index = 543;
     public override bool CanChange => false;
     internal static WindowAttacked Read(ref Reader r) => new()
     {
@@ -747,7 +766,7 @@ public sealed partial class Seeing : Event
     public List<Player> Targets { get; internal init; } = [];
     public List<bool> Visible { get; internal init; } = [];
     internal Seeing() { }
-    public const int Index = 543;
+    public const int Index = 544;
     public override bool CanChange => true;
     internal static Seeing Read(ref Reader r) => new()
     {
@@ -769,7 +788,7 @@ public sealed partial class AdminListing : Event
     public Player Player { get; internal init; } = null!;
     public string Text { get; set; } = "";
     internal AdminListing() { }
-    public const int Index = 544;
+    public const int Index = 545;
     public override bool CanChange => true;
     internal static AdminListing Read(ref Reader r) => new()
     {
@@ -794,7 +813,7 @@ public sealed partial class AdminListLine : CancellableEvent
     public string Body { get; set; } = "";
     public string After { get; set; } = "";
     internal AdminListLine() { }
-    public const int Index = 545;
+    public const int Index = 546;
     public override bool CanChange => true;
     internal static AdminListLine Read(ref Reader r) => new()
     {
@@ -830,7 +849,7 @@ public sealed partial class AdminInfoAsking : CancellableEvent
     public bool UserIds { get; set; }
     public string Text { get; set; } = "";
     internal AdminInfoAsking() { }
-    public const int Index = 546;
+    public const int Index = 547;
     public override bool CanChange => true;
     internal static AdminInfoAsking Read(ref Reader r) => new()
     {
@@ -867,7 +886,7 @@ public sealed partial class AdminInfoAsked : Event
     public string Ip { get; set; } = "";
     public string User { get; set; } = "";
     internal AdminInfoAsked() { }
-    public const int Index = 547;
+    public const int Index = 548;
     public override bool CanChange => true;
     internal static AdminInfoAsked Read(ref Reader r) => new()
     {
@@ -902,7 +921,7 @@ public sealed partial class ItemEffectsApplying : CancellableEvent
     public Item Item { get; internal init; } = null!;
     public bool Again { get; set; }
     internal ItemEffectsApplying() { }
-    public const int Index = 548;
+    public const int Index = 549;
     public override bool CanChange => true;
     internal static ItemEffectsApplying Read(ref Reader r) => new()
     {
@@ -925,7 +944,7 @@ public sealed partial class RevolverSpinning : CancellableEvent
     public Player Player { get; internal init; } = null!;
     public Item Item { get; internal init; } = null!;
     internal RevolverSpinning() { }
-    public const int Index = 549;
+    public const int Index = 550;
     public override bool CanChange => true;
     internal static RevolverSpinning Read(ref Reader r) => new()
     {
@@ -946,7 +965,7 @@ public sealed partial class RevolverSpun : Event
     public Player Player { get; internal init; } = null!;
     public Item Item { get; internal init; } = null!;
     internal RevolverSpun() { }
-    public const int Index = 550;
+    public const int Index = 551;
     public override bool CanChange => false;
     internal static RevolverSpun Read(ref Reader r) => new()
     {
@@ -966,7 +985,7 @@ public sealed partial class DisruptorModeChanged : Event
     public Item Item { get; internal init; } = null!;
     public bool Single { get; internal init; }
     internal DisruptorModeChanged() { }
-    public const int Index = 551;
+    public const int Index = 552;
     public override bool CanChange => false;
     internal static DisruptorModeChanged Read(ref Reader r) => new()
     {
@@ -990,7 +1009,7 @@ public sealed partial class AttachmentsWanting : CancellableEvent
     public int Old { get; internal init; }
     public int Code { get; set; }
     internal AttachmentsWanting() { }
-    public const int Index = 552;
+    public const int Index = 553;
     public override bool CanChange => true;
     internal static AttachmentsWanting Read(ref Reader r) => new()
     {
@@ -1017,7 +1036,7 @@ public sealed partial class AttachmentsWanted : Event
     public int Old { get; internal init; }
     public int Code { get; internal init; }
     internal AttachmentsWanted() { }
-    public const int Index = 553;
+    public const int Index = 554;
     public override bool CanChange => false;
     internal static AttachmentsWanted Read(ref Reader r) => new()
     {
@@ -1044,7 +1063,7 @@ public sealed partial class BladeUsing : CancellableEvent
     public bool Attack { get; set; }
     public bool Inspect { get; set; }
     internal BladeUsing() { }
-    public const int Index = 554;
+    public const int Index = 555;
     public override bool CanChange => true;
     internal static BladeUsing Read(ref Reader r) => new()
     {
@@ -1072,7 +1091,7 @@ public sealed partial class BladeUsed : Event
     public Item Item { get; internal init; } = null!;
     public int Message { get; internal init; }
     internal BladeUsed() { }
-    public const int Index = 555;
+    public const int Index = 556;
     public override bool CanChange => false;
     internal static BladeUsed Read(ref Reader r) => new()
     {
@@ -1097,7 +1116,7 @@ public sealed partial class Resurrecting : CancellableEvent
     public Player? Revived { get; set; }
     public RoleTypeId Role { get; set; }
     internal Resurrecting() { }
-    public const int Index = 556;
+    public const int Index = 557;
     public override bool CanChange => true;
     internal static Resurrecting Read(ref Reader r) => new()
     {
@@ -1127,7 +1146,7 @@ public sealed partial class Resurrected : Event
     public Player Revived { get; internal init; } = null!;
     public RoleTypeId Role { get; internal init; }
     internal Resurrected() { }
-    public const int Index = 557;
+    public const int Index = 558;
     public override bool CanChange => false;
     internal static Resurrected Read(ref Reader r) => new()
     {
@@ -1154,7 +1173,7 @@ public sealed partial class ThrownCardUsing : CancellableEvent
     public Door Door { get; internal init; } = null!;
     public bool CanOpen { get; set; }
     internal ThrownCardUsing() { }
-    public const int Index = 558;
+    public const int Index = 559;
     public override bool CanChange => true;
     internal static ThrownCardUsing Read(ref Reader r) => new()
     {
@@ -1177,7 +1196,7 @@ public sealed partial class ThrownCardUsed : Event
     public Pickup Pickup { get; internal init; } = null!;
     public Door Door { get; internal init; } = null!;
     internal ThrownCardUsed() { }
-    public const int Index = 559;
+    public const int Index = 560;
     public override bool CanChange => false;
     internal static ThrownCardUsed Read(ref Reader r) => new()
     {
@@ -1199,7 +1218,7 @@ public sealed partial class GunTalking : CancellableEvent
     public int Line { get; set; }
     public int Priority { get; set; }
     internal GunTalking() { }
-    public const int Index = 560;
+    public const int Index = 561;
     public override bool CanChange => true;
     internal static GunTalking Read(ref Reader r) => new()
     {
@@ -1226,7 +1245,7 @@ public sealed partial class GunTalked : Event
     public int Line { get; internal init; }
     public int Priority { get; internal init; }
     internal GunTalked() { }
-    public const int Index = 561;
+    public const int Index = 562;
     public override bool CanChange => false;
     internal static GunTalked Read(ref Reader r) => new()
     {
@@ -1250,7 +1269,7 @@ public sealed partial class ObserverRemoving : CancellableEvent
     public Player Player { get; internal init; } = null!;
     public Player Target { get; internal init; } = null!;
     internal ObserverRemoving() { }
-    public const int Index = 562;
+    public const int Index = 563;
     public override bool CanChange => true;
     internal static ObserverRemoving Read(ref Reader r) => new()
     {
@@ -1272,7 +1291,7 @@ public sealed partial class RageChanging : CancellableEvent
     public Player Player { get; internal init; } = null!;
     public int State { get; internal init; }
     internal RageChanging() { }
-    public const int Index = 563;
+    public const int Index = 564;
     public override bool CanChange => true;
     internal static RageChanging Read(ref Reader r) => new()
     {
@@ -1293,7 +1312,7 @@ public sealed partial class CryingStarting : CancellableEvent
 {
     public Player Player { get; internal init; } = null!;
     internal CryingStarting() { }
-    public const int Index = 564;
+    public const int Index = 565;
     public override bool CanChange => true;
     internal static CryingStarting Read(ref Reader r) => new()
     {
@@ -1314,7 +1333,7 @@ public sealed partial class CorpseTrying : Event
     public Ragdoll Ragdoll { get; internal init; } = null!;
     public int Error { get; set; }
     internal CorpseTrying() { }
-    public const int Index = 565;
+    public const int Index = 566;
     public override bool CanChange => true;
     internal static CorpseTrying Read(ref Reader r) => new()
     {
@@ -1335,7 +1354,7 @@ public sealed partial class CorpseEating : Event
     public Player Player { get; internal init; } = null!;
     public Ragdoll Ragdoll { get; internal init; } = null!;
     internal CorpseEating() { }
-    public const int Index = 566;
+    public const int Index = 567;
     public override bool CanChange => false;
     internal static CorpseEating Read(ref Reader r) => new()
     {
@@ -1355,7 +1374,7 @@ public sealed partial class DanceStarting : CancellableEvent
     public Player Player { get; internal init; } = null!;
     public int Dance { get; set; }
     internal DanceStarting() { }
-    public const int Index = 567;
+    public const int Index = 568;
     public override bool CanChange => true;
     internal static DanceStarting Read(ref Reader r) => new()
     {
@@ -1377,7 +1396,7 @@ public sealed partial class StrangleEnding : CancellableEvent
     public Player Player { get; internal init; } = null!;
     public Player Target { get; internal init; } = null!;
     internal StrangleEnding() { }
-    public const int Index = 568;
+    public const int Index = 569;
     public override bool CanChange => true;
     internal static StrangleEnding Read(ref Reader r) => new()
     {
@@ -1398,7 +1417,7 @@ public sealed partial class LockdownEnding : CancellableEvent
     public Player Player { get; internal init; } = null!;
     public Room Room { get; internal init; } = null!;
     internal LockdownEnding() { }
-    public const int Index = 569;
+    public const int Index = 570;
     public override bool CanChange => true;
     internal static LockdownEnding Read(ref Reader r) => new()
     {
@@ -1420,7 +1439,7 @@ public sealed partial class BanReplacing : CancellableEvent
     public Ban Ban { get; set; } = null!;
     public Ban Old { get; internal init; } = null!;
     internal BanReplacing() { }
-    public const int Index = 570;
+    public const int Index = 571;
     public override bool CanChange => true;
     internal static BanReplacing Read(ref Reader r) => new()
     {
@@ -1441,7 +1460,7 @@ public sealed partial class BanReplaced : Event
     public Ban Ban { get; internal init; } = null!;
     public Ban Old { get; internal init; } = null!;
     internal BanReplaced() { }
-    public const int Index = 571;
+    public const int Index = 572;
     public override bool CanChange => false;
     internal static BanReplaced Read(ref Reader r) => new()
     {
@@ -1463,7 +1482,7 @@ public sealed partial class TerminationQueuing : CancellableEvent
     public List<(int, List<string?>)> Parts { get; set; } = [];
     public Damage Damage { get; internal init; } = null!;
     internal TerminationQueuing() { }
-    public const int Index = 572;
+    public const int Index = 573;
     public override bool CanChange => true;
     internal static TerminationQueuing Read(ref Reader r) => new()
     {
@@ -1490,7 +1509,7 @@ public sealed partial class TerminationQueued : Event
     public List<(int, List<string?>)> Parts { get; internal init; } = [];
     public Damage Damage { get; internal init; } = null!;
     internal TerminationQueued() { }
-    public const int Index = 573;
+    public const int Index = 574;
     public override bool CanChange => false;
     internal static TerminationQueued Read(ref Reader r) => new()
     {
@@ -1514,7 +1533,7 @@ public sealed partial class HazardLeaving : CancellableEvent
     public Player Player { get; internal init; } = null!;
     public Hazard Hazard { get; internal init; } = null!;
     internal HazardLeaving() { }
-    public const int Index = 574;
+    public const int Index = 575;
     public override bool CanChange => true;
     internal static HazardLeaving Read(ref Reader r) => new()
     {
@@ -1537,7 +1556,7 @@ public sealed partial class CheckpointChanging : CancellableEvent
     public int Old { get; internal init; }
     public int Sequence { get; set; }
     internal CheckpointChanging() { }
-    public const int Index = 575;
+    public const int Index = 576;
     public override bool CanChange => true;
     internal static CheckpointChanging Read(ref Reader r) => new()
     {
@@ -1562,7 +1581,7 @@ public sealed partial class VigorChanging : CancellableEvent
     public float Old { get; internal init; }
     public float Value { get; set; }
     internal VigorChanging() { }
-    public const int Index = 576;
+    public const int Index = 577;
     public override bool CanChange => true;
     internal static VigorChanging Read(ref Reader r) => new()
     {
@@ -1586,7 +1605,7 @@ public sealed partial class VigorChanged : Event
     public float Old { get; internal init; }
     public float Value { get; internal init; }
     internal VigorChanged() { }
-    public const int Index = 577;
+    public const int Index = 578;
     public override bool CanChange => false;
     internal static VigorChanged Read(ref Reader r) => new()
     {
@@ -1607,7 +1626,7 @@ public sealed partial class SinkholeChanging : CancellableEvent
     public Player Player { get; internal init; } = null!;
     public bool Submerged { get; internal init; }
     internal SinkholeChanging() { }
-    public const int Index = 578;
+    public const int Index = 579;
     public override bool CanChange => true;
     internal static SinkholeChanging Read(ref Reader r) => new()
     {
@@ -1628,7 +1647,7 @@ public sealed partial class SinkholeChanged : Event
     public Player Player { get; internal init; } = null!;
     public bool Submerged { get; internal init; }
     internal SinkholeChanged() { }
-    public const int Index = 579;
+    public const int Index = 580;
     public override bool CanChange => false;
     internal static SinkholeChanged Read(ref Reader r) => new()
     {
@@ -1650,7 +1669,7 @@ public sealed partial class HitmarkerChecked : Event
     public Damage Damage { get; internal init; } = null!;
     public bool Result { get; internal init; }
     internal HitmarkerChecked() { }
-    public const int Index = 580;
+    public const int Index = 581;
     public override bool CanChange => false;
     internal static HitmarkerChecked Read(ref Reader r) => new()
     {
@@ -1676,7 +1695,7 @@ public sealed partial class LiftPassenger : Event
     public Pickup? Pickup { get; internal init; }
     public bool Inside { get; internal init; }
     internal LiftPassenger() { }
-    public const int Index = 581;
+    public const int Index = 582;
     public override bool CanChange => false;
     internal static LiftPassenger Read(ref Reader r) => new()
     {
@@ -1701,7 +1720,7 @@ public sealed partial class ToyPassenger : Event
     public Pickup? Pickup { get; internal init; }
     public bool Inside { get; internal init; }
     internal ToyPassenger() { }
-    public const int Index = 582;
+    public const int Index = 583;
     public override bool CanChange => false;
     internal static ToyPassenger Read(ref Reader r) => new()
     {
@@ -1729,7 +1748,7 @@ public sealed partial class AdminListAsking : CancellableEvent
     public bool Global { get; set; }
     public string Text { get; set; } = "";
     internal AdminListAsking() { }
-    public const int Index = 583;
+    public const int Index = 584;
     public override bool CanChange => true;
     internal static AdminListAsking Read(ref Reader r) => new()
     {
@@ -1759,7 +1778,7 @@ public sealed partial class LungeChanging : CancellableEvent
     public Player Player { get; internal init; } = null!;
     public int State { get; set; }
     internal LungeChanging() { }
-    public const int Index = 584;
+    public const int Index = 585;
     public override bool CanChange => true;
     internal static LungeChanging Read(ref Reader r) => new()
     {
@@ -1780,7 +1799,7 @@ public sealed partial class LungeChanged : Event
     public Player Player { get; internal init; } = null!;
     public int State { get; internal init; }
     internal LungeChanged() { }
-    public const int Index = 585;
+    public const int Index = 586;
     public override bool CanChange => false;
     internal static LungeChanged Read(ref Reader r) => new()
     {
@@ -1800,7 +1819,7 @@ public sealed partial class CloudWanting : Event
     public Player Player { get; internal init; } = null!;
     public bool Wanted { get; set; }
     internal CloudWanting() { }
-    public const int Index = 586;
+    public const int Index = 587;
     public override bool CanChange => true;
     internal static CloudWanting Read(ref Reader r) => new()
     {
@@ -1821,7 +1840,7 @@ public sealed partial class SoundImitating : CancellableEvent
     public int Sound { get; set; }
     public float Cooldown { get; set; }
     internal SoundImitating() { }
-    public const int Index = 587;
+    public const int Index = 588;
     public override bool CanChange => true;
     internal static SoundImitating Read(ref Reader r) => new()
     {
@@ -1844,7 +1863,7 @@ public sealed partial class SoundImitated : Event
     public Player Player { get; internal init; } = null!;
     public int Sound { get; internal init; }
     internal SoundImitated() { }
-    public const int Index = 588;
+    public const int Index = 589;
     public override bool CanChange => false;
     internal static SoundImitated Read(ref Reader r) => new()
     {
@@ -1867,7 +1886,7 @@ public sealed partial class CorpseFinishing : CancellableEvent
     public bool Add { get; set; }
     public bool Again { get; set; }
     internal CorpseFinishing() { }
-    public const int Index = 589;
+    public const int Index = 590;
     public override bool CanChange => true;
     internal static CorpseFinishing Read(ref Reader r) => new()
     {
@@ -1894,7 +1913,7 @@ public sealed partial class StareChanged : Event
     public Player Player { get; internal init; } = null!;
     public bool Looking { get; internal init; }
     internal StareChanged() { }
-    public const int Index = 590;
+    public const int Index = 591;
     public override bool CanChange => false;
     internal static StareChanged Read(ref Reader r) => new()
     {
@@ -1915,7 +1934,7 @@ public sealed partial class EnergyChanging : CancellableEvent
     public float Old { get; internal init; }
     public float Value { get; set; }
     internal EnergyChanging() { }
-    public const int Index = 591;
+    public const int Index = 592;
     public override bool CanChange => true;
     internal static EnergyChanging Read(ref Reader r) => new()
     {
@@ -1939,7 +1958,7 @@ public sealed partial class EnergyChanged : Event
     public float Old { get; internal init; }
     public float Value { get; internal init; }
     internal EnergyChanged() { }
-    public const int Index = 592;
+    public const int Index = 593;
     public override bool CanChange => false;
     internal static EnergyChanged Read(ref Reader r) => new()
     {
@@ -1960,7 +1979,7 @@ public sealed partial class MapShown : Event
     public Player Player { get; internal init; } = null!;
     public bool Open { get; internal init; }
     internal MapShown() { }
-    public const int Index = 593;
+    public const int Index = 594;
     public override bool CanChange => false;
     internal static MapShown Read(ref Reader r) => new()
     {
@@ -1982,7 +2001,7 @@ public sealed partial class ScanWaiting : Event
     public int Zones { get; internal init; }
     public float Cooldown { get; set; }
     internal ScanWaiting() { }
-    public const int Index = 594;
+    public const int Index = 595;
     public override bool CanChange => true;
     internal static ScanWaiting Read(ref Reader r) => new()
     {
@@ -2007,7 +2026,7 @@ public sealed partial class ScanTeamChosen : Event
     public int Place { get; internal init; }
     public bool On { get; internal init; }
     internal ScanTeamChosen() { }
-    public const int Index = 595;
+    public const int Index = 596;
     public override bool CanChange => false;
     internal static ScanTeamChosen Read(ref Reader r) => new()
     {
@@ -2029,7 +2048,7 @@ public sealed partial class ScanZoneChosen : Event
     public int Place { get; internal init; }
     public bool On { get; internal init; }
     internal ScanZoneChosen() { }
-    public const int Index = 596;
+    public const int Index = 597;
     public override bool CanChange => false;
     internal static ScanZoneChosen Read(ref Reader r) => new()
     {
@@ -2051,7 +2070,7 @@ public sealed partial class GogglesDetected : Event
     public Player Player { get; internal init; } = null!;
     public Player Target { get; internal init; } = null!;
     internal GogglesDetected() { }
-    public const int Index = 597;
+    public const int Index = 598;
     public override bool CanChange => false;
     internal static GogglesDetected Read(ref Reader r) => new()
     {
@@ -2078,7 +2097,7 @@ public sealed partial class AnnouncementQueuing : CancellableEvent
     public float Glitch { get; set; }
     public bool Other { get; set; }
     internal AnnouncementQueuing() { }
-    public const int Index = 598;
+    public const int Index = 599;
     public override bool CanChange => true;
     internal static AnnouncementQueuing Read(ref Reader r) => new()
     {
@@ -2112,7 +2131,7 @@ public sealed partial class AnnouncementQueued : Event
 {
     public int Id { get; internal init; }
     internal AnnouncementQueued() { }
-    public const int Index = 599;
+    public const int Index = 600;
     public override bool CanChange => false;
     internal static AnnouncementQueued Read(ref Reader r) => new()
     {
@@ -2134,7 +2153,7 @@ public sealed partial class AnnouncementPlaying : CancellableEvent
     public bool Other { get; set; }
     public bool Ready { get; set; }
     internal AnnouncementPlaying() { }
-    public const int Index = 600;
+    public const int Index = 601;
     public override bool CanChange => true;
     internal static AnnouncementPlaying Read(ref Reader r) => new()
     {
@@ -2165,7 +2184,7 @@ public sealed partial class AnnouncementPlayed : Event
     public double Finish { get; internal init; }
     public double Next { get; internal init; }
     internal AnnouncementPlayed() { }
-    public const int Index = 601;
+    public const int Index = 602;
     public override bool CanChange => false;
     internal static AnnouncementPlayed Read(ref Reader r) => new()
     {
@@ -2187,7 +2206,7 @@ public sealed partial class AnnouncementFinished : Event
 {
     public int Id { get; internal init; }
     internal AnnouncementFinished() { }
-    public const int Index = 602;
+    public const int Index = 603;
     public override bool CanChange => false;
     internal static AnnouncementFinished Read(ref Reader r) => new()
     {
@@ -2207,7 +2226,7 @@ public sealed partial class ShotLanding : CancellableEvent
     public List<(int, int, int, Vector3, Vector3, float)> Hits { get; internal init; } = [];
     public List<bool> Kept { get; set; } = [];
     internal ShotLanding() { }
-    public const int Index = 603;
+    public const int Index = 604;
     public override bool CanChange => true;
     internal static ShotLanding Read(ref Reader r) => new()
     {
@@ -2233,7 +2252,7 @@ public sealed partial class SummaryShowing : Event
     public LeadingTeam Leading { get; internal init; }
     public bool Show { get; set; }
     internal SummaryShowing() { }
-    public const int Index = 604;
+    public const int Index = 605;
     public override bool CanChange => true;
     internal static SummaryShowing Read(ref Reader r) => new()
     {
@@ -2244,5 +2263,182 @@ public sealed partial class SummaryShowing : Event
     {
         w.UInt((uint)Leading);
         w.Bool(Show);
+    }
+}
+
+/// <summary>Somebody is gone, who may never have been a player. A new round does not end connections.</summary>
+public sealed partial class ConnectionLost : Event
+{
+    public int Connection { get; internal init; }
+    internal ConnectionLost() { }
+    public const int Index = 606;
+    public override bool CanChange => false;
+    internal static ConnectionLost Read(ref Reader r) => new()
+    {
+        Connection = r.Int(),
+    };
+    internal override void Write(Writer w)
+    {
+        w.Int(Connection);
+    }
+}
+
+/// <summary>Somebody did nothing for too long and is about to be kicked.</summary>
+public sealed partial class AfkKicking : Event
+{
+    public Player Player { get; internal init; } = null!;
+    internal AfkKicking() { }
+    public const int Index = 607;
+    public override bool CanChange => false;
+    internal static AfkKicking Read(ref Reader r) => new()
+    {
+        Player = new Player(r.UInt()),
+    };
+    internal override void Write(Writer w)
+    {
+        w.UInt(Player.Id);
+    }
+}
+
+/// <summary>DoorEvents.TriggerAction: a door opened, closed or broke, let nobody in, or was locked or unlocked.</summary>
+public sealed partial class DoorActed : Event
+{
+    public Door Door { get; internal init; } = null!;
+    public int Action { get; internal init; }
+    public Player? Player { get; internal init; }
+    internal DoorActed() { }
+    public const int Index = 608;
+    public override bool CanChange => false;
+    internal static DoorActed Read(ref Reader r) => new()
+    {
+        Door = new Door(r.UInt()),
+        Action = (int)r.Byte(),
+        Player = (r.Bool() ? new Player(r.UInt()) : (Player?)null),
+    };
+    internal override void Write(Writer w)
+    {
+        w.UInt(Door.Id);
+        w.Byte((byte)Math.Clamp(Action, 0, 0xff));
+        { if (Player is { } v0) { w.Bool(true); w.UInt(v0.Id); } else { w.Bool(false); } }
+    }
+}
+
+/// <summary>DoorVariant.ServerChangeLock, whether or not it changed something.</summary>
+public sealed partial class DoorLockSet : Event
+{
+    public Door Door { get; internal init; } = null!;
+    public int Reason { get; internal init; }
+    public bool On { get; internal init; }
+    internal DoorLockSet() { }
+    public const int Index = 609;
+    public override bool CanChange => false;
+    internal static DoorLockSet Read(ref Reader r) => new()
+    {
+        Door = new Door(r.UInt()),
+        Reason = (int)r.UInt(),
+        On = r.Bool(),
+    };
+    internal override void Write(Writer w)
+    {
+        w.UInt(Door.Id);
+        w.UInt((uint)Math.Clamp(Reason, 0, 0xffff));
+        w.Bool(On);
+    }
+}
+
+/// <summary>The warhead or the decontamination opens and locks doors.</summary>
+public sealed partial class DoorsTriggered : Event
+{
+    public int Kind { get; internal init; }
+    internal DoorsTriggered() { }
+    public const int Index = 610;
+    public override bool CanChange => false;
+    internal static DoorsTriggered Read(ref Reader r) => new()
+    {
+        Kind = (int)r.Byte(),
+    };
+    internal override void Write(Writer w)
+    {
+        w.Byte((byte)Math.Clamp(Kind, 0, 0xff));
+    }
+}
+
+/// <summary>SCP-079 opened or closed a door (0), or a lockdown locked one (1).</summary>
+public sealed partial class ComputerUsedDoor : Event
+{
+    public Player Player { get; internal init; } = null!;
+    public Door Door { get; internal init; } = null!;
+    public int Kind { get; internal init; }
+    internal ComputerUsedDoor() { }
+    public const int Index = 611;
+    public override bool CanChange => false;
+    internal static ComputerUsedDoor Read(ref Reader r) => new()
+    {
+        Player = new Player(r.UInt()),
+        Door = new Door(r.UInt()),
+        Kind = (int)r.Byte(),
+    };
+    internal override void Write(Writer w)
+    {
+        w.UInt(Player.Id);
+        w.UInt(Door.Id);
+        w.Byte((byte)Math.Clamp(Kind, 0, 0xff));
+    }
+}
+
+/// <summary>A flamingo called.</summary>
+public sealed partial class Vocalized : Event
+{
+    public Player Player { get; internal init; } = null!;
+    internal Vocalized() { }
+    public const int Index = 612;
+    public override bool CanChange => false;
+    internal static Vocalized Read(ref Reader r) => new()
+    {
+        Player = new Player(r.UInt()),
+    };
+    internal override void Write(Writer w)
+    {
+        w.UInt(Player.Id);
+    }
+}
+
+/// <summary>A shot did its damage. The hits are those of ShotLanding.</summary>
+public sealed partial class ShotLanded : Event
+{
+    public Player Player { get; internal init; } = null!;
+    public Item Item { get; internal init; } = null!;
+    public List<(int, int, int, Vector3, Vector3, float)> Hits { get; internal init; } = [];
+    internal ShotLanded() { }
+    public const int Index = 613;
+    public override bool CanChange => false;
+    internal static ShotLanded Read(ref Reader r) => new()
+    {
+        Player = new Player(r.UInt()),
+        Item = new Item(r.UInt()),
+        Hits = r.List(static (ref Reader r) => ((int)r.Byte(), (int)r.UInt(), (int)r.Byte(), r.Vector3(), r.Vector3(), r.Float())),
+    };
+    internal override void Write(Writer w)
+    {
+        w.UInt(Player.Id);
+        w.UInt(Item.Id);
+        w.UInt((uint)Hits.Count); foreach (var v0 in Hits) { w.Byte((byte)Math.Clamp(v0.Item1, 0, 0xff)); w.UInt((uint)v0.Item2); w.Byte((byte)Math.Clamp(v0.Item3, 0, 0xff)); w.Vector3(v0.Item4); w.Vector3(v0.Item5); w.Float(v0.Item6); }
+    }
+}
+
+/// <summary>An item of the map was made that waits for somebody to open a door.</summary>
+public sealed partial class ItemHidden : Event
+{
+    public int Serial { get; internal init; }
+    internal ItemHidden() { }
+    public const int Index = 614;
+    public override bool CanChange => false;
+    internal static ItemHidden Read(ref Reader r) => new()
+    {
+        Serial = (int)r.UInt(),
+    };
+    internal override void Write(Writer w)
+    {
+        w.UInt((uint)Serial);
     }
 }

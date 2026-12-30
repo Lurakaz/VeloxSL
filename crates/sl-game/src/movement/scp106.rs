@@ -364,7 +364,7 @@ impl World {
         self.set_stalk(srv, id, !m.effects.stalking);
     }
 
-    fn set_stalk(&mut self, srv: &mut Server, id: u32, active: bool) {
+    pub(super) fn set_stalk(&mut self, srv: &mut Server, id: u32, active: bool) {
         let player = Player(id);
         if !allowed!(self, srv, Scp106ChangingStalk { player, active }) {
             return;

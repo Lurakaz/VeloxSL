@@ -5,7 +5,7 @@ use crate::HashMap;
 use crate::{
     damage::{translations, DamageHandler, KILL},
     inventory::{template, ItemType},
-    layout::{doors::Crusher, geometry::{self, Pose}},
+    layout::{doors::Crusher, geometry::Pose},
     roles::{RoleTypeId as Role, Team},
     stats::admin,
     world::World,
@@ -62,6 +62,8 @@ struct Gate {
 struct DoorCrusher {
     door: usize,
     volume: Volume,
+    /// MinCrushThreshold and MaxCrushThreshold.
+    between: (f32, f32),
     /// ScpCrushDamage and IgnoreScps.
     scp_damage: f32,
     ignore_scps: bool,
@@ -95,15 +97,33 @@ impl Triggers {
             None => self.wires.push(volume),
         }
     }
-    pub(crate) fn add_crusher(&mut self, door: usize, root: &Pose, crusher: Crusher) {
-        let Crusher(_, _, scp_damage, ignore, (center, rotation, half)) = crusher;
+    pub(crate) fn add_crusher(&mut self, door: usize, (pose, half): (Pose, Vector<f32>), crusher: Crusher) {
+        let Crusher(min, max, scp_damage, ignore, _) = crusher;
         self.crushers.push(DoorCrusher {
             door,
-            volume: Volume { pose: root * geometry::pose(center, rotation), half: half.into() },
+            volume: Volume { pose, half },
+            between: (min, max),
             scp_damage,
             ignore_scps: ignore != 0,
             players: Vec::new(),
         });
+    }
+    pub(crate) fn remove_crusher(&mut self, door: usize) {
+        self.crushers.retain(|c| c.door != door);
+    }
+    /// What plugins find in the doors that crush: the door and MinCrushThreshold, MaxCrushThreshold, ScpCrushDamage, IgnoreScps.
+    pub(crate) fn crusher_values(&self) -> impl Iterator<Item = (usize, [f64; 4])> + '_ {
+        self.crushers.iter().map(|c| (c.door, [c.between.0.into(), c.between.1.into(), c.scp_damage.into(), f64::from(u8::from(c.ignore_scps))]))
+    }
+    pub(crate) fn set_crusher_value(&mut self, door: usize, field: u8, value: f64) -> Option<()> {
+        let c = self.crushers.iter_mut().find(|c| c.door == door)?;
+        match field {
+            0 => c.between.0 = value as f32,
+            1 => c.between.1 = value as f32,
+            2 => c.scp_damage = value as f32,
+            _ => c.ignore_scps = value != 0.,
+        }
+        Some(())
     }
 }
 
@@ -146,8 +166,8 @@ impl World {
     /// also enters everyone already standing in it.
     fn update_crushers(&mut self, srv: &mut Server, ids: &[u32]) {
         for c in 0..self.hazards.triggers.crushers.len() {
-            let door = self.hazards.triggers.crushers[c].door;
-            if !self.doors.crushing(door) {
+            let DoorCrusher { door, between, .. } = self.hazards.triggers.crushers[c];
+            if !self.doors.crushing(door, between) {
                 self.hazards.triggers.crushers[c].players.clear();
                 continue;
             }

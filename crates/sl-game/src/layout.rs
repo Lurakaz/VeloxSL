@@ -19,6 +19,7 @@ mod rooms;
 mod structures;
 mod lights;
 mod workstations;
+mod added;
 mod generators;
 pub(crate) mod rigs;
 pub(crate) mod recontainer;
@@ -237,8 +238,7 @@ impl Part {
     /// transform.position of a component with an extracted `pose`, which is
     /// relative to the room even when nested identities hold the component.
     fn world(&self, spawn: &Spawn) -> Vec3 {
-        let local = self.pose.expect("component transform").0;
-        (spawn.room_pose * rapier3d::prelude::Point::from(local)).coords.into()
+        spawn.point(self.pose.expect("component transform").0).coords.into()
     }
     /// Snowpile._remainingUses, after the pose set by ServerUpdate.
     fn snow_uses(&self) -> i32 {
@@ -529,6 +529,8 @@ pub(crate) struct Layout {
     grids: HashMap<RoleTypeId, Vec<Vec<SpawnGrid>>>,
     /// DoorRandomInitialStateExtension results, drawn in Start order.
     opened: HashMap<doors::ObjectKey, bool>,
+    /// What plugins added to the map, with the colliders that never move.
+    added: HashMap<u32, Vec<rapier3d::prelude::ColliderHandle>>,
 }
 
 struct Spawn {
@@ -541,6 +543,19 @@ struct Spawn {
     template: &'static Template,
     position: Vec3,
     rotation: [f32; 4],
+    /// The number of an object a plugin added, or 0.
+    added: u32,
+    /// Its size, if the plugin wants another one.
+    size: Option<geometry::Size>,
+}
+impl Spawn {
+    /// Where a part of it is.
+    fn at(&self, part: geometry::Pose) -> geometry::Pose {
+        self.size.map_or_else(|| self.room_pose * part, |size| size.pose(part))
+    }
+    fn point(&self, point: Vec3) -> rapier3d::prelude::Point<f32> {
+        self.size.map_or_else(|| self.room_pose * rapier3d::prelude::Point::from(point), |size| size.point(point))
+    }
 }
 impl Layout {
     #[cfg(test)]
@@ -675,6 +690,8 @@ impl Layout {
                     template: t,
                     position: t.local,
                     rotation: t.rotation,
+                    added: 0,
+                    size: None,
                 });
             }
         }
@@ -944,10 +961,11 @@ impl Layout {
     pub(crate) fn room_position(&self, name: u8) -> Option<Vec3> {
         self.named.get(&name).copied()
     }
-    /// Every room: the place of its prefab in the game's files, zone, position, yaw, the first asset id of its objects and
-    /// how many it has.
-    pub(crate) fn placed(&self) -> Vec<(u32, u8, Vec3, f32, u32, u32)> {
-        self.rooms.iter().map(|r| (r.key, r.zone, r.position, r.yaw, r.first, r.room.objects.len() as u32)).collect()
+    /// Every room: the place of its prefab in the game's files, zone, position, yaw, the first asset id of its objects, how
+    /// many it has, and the corners of the box around it.
+    pub(crate) fn placed(&self) -> Vec<(u32, u8, Vec3, f32, u32, u32, (Vec3, Vec3))> {
+        let rooms = self.rooms.iter().enumerate();
+        rooms.map(|(i, r)| (r.key, r.zone, r.position, r.yaw, r.first, r.room.objects.len() as u32, self.room_bounds(i))).collect()
     }
     /// The rooms next to each other, as pairs of their numbers.
     pub(crate) fn neighbours(&self) -> Vec<[u32; 2]> {
@@ -1045,6 +1063,8 @@ struct Registration {
     /// The world positions of the LandlinePhones that share a prefab name, in
     /// Start order. A phone that nested identities list twice counts once.
     phones: HashMap<&'static str, Vec<Vec3>>,
+    /// What a plugin wrote into the components of the object that comes next.
+    given: std::collections::VecDeque<Option<Vec<u8>>>,
 }
 impl Registration {
     fn new(stream: &[Spawn]) -> Self {
@@ -1062,6 +1082,7 @@ impl Registration {
         r
     }
     fn component(&mut self, part: &'static Part, spawn: &Spawn) -> Component {
+        let given = self.given.pop_front().flatten().filter(|g| g.len() == part.initial.len());
         if matches!(part.kind.as_str(), "AlphaWarheadNukesitePanel" | "AlphaWarheadActivationPanel") {
             return Component::new(crate::state::WarheadPanel { enabled: part.initial[0] != 0 });
         }
@@ -1075,7 +1096,7 @@ impl Registration {
             return Component::new(crate::state::Generator::from_prefab(part));
         }
         if part.kind == "WorkstationController" {
-            return Component::new(crate::state::Workstation { status: part.initial[0] });
+            return Component::new(crate::state::Workstation { status: given.map_or(part.initial[0], |g| g[0]) });
         }
         if part.kind == "RoomLightController" {
             return Component::new(crate::state::RoomLight::from_prefab(part));
@@ -1112,9 +1133,9 @@ impl Registration {
         }
         if part.kind == "StructurePositionSync" {
             let (p, q) = part.pose.expect("the place of a structure");
-            return Component::new(crate::state::StructurePosition::new(spawn.room_pose * geometry::pose(p, q)));
+            return Component::new(crate::state::StructurePosition::new(spawn.at(geometry::pose(p, q))));
         }
-        let mut bytes = part.initial.clone();
+        let mut bytes = given.unwrap_or_else(|| part.initial.clone());
         if part.door {
             let key = doors::object_key(part, spawn);
             let clock = &mut self.door;
@@ -1175,11 +1196,10 @@ impl World {
         let Some(data) = &part.locker else {
             return;
         };
-        let world = |p| (spawn.room_pose * rapier3d::prelude::Point::from(p)).coords.into();
-        let colliders = part.colliders.iter().map(|&(id, p)| (id, world(p))).collect();
+        let colliders = part.colliders.iter().map(|&(id, p)| (id, spawn.point(p).coords.into())).collect();
         self.inventory
             .lockers
-            .register((net, component), &part.kind, data, spawn.room_pose, colliders, &self.layout.scene);
+            .register((net, component), &part.kind, data, (spawn.room_pose, spawn.size), colliders, &self.layout.scene);
     }
 
     fn spawn_layout_identity(&mut self, srv: &mut Server, registration: &mut Registration, spawn: &Spawn) -> u32 {
@@ -1292,6 +1312,7 @@ impl World {
         let chambers = self.layout.build_scene();
         let stream = std::mem::take(&mut self.layout.stream);
         self.inventory.lockers = Default::default();
+        self.inventory.distributor = Default::default();
         self.teslas = Default::default();
         self.intercom = Default::default();
         self.landlines = Default::default();

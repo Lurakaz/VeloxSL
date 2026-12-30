@@ -33,7 +33,7 @@ namespace VeloxSL.Bridge.Acts
     internal static class Shared
     {
         public const byte Round = 0, OfDoor = 1, Stop = 2, Lift = 3, OfGenerator = 4, Chamber = 5, Light = 6, OfTesla = 7, OfWindow = 8, Wave = 9, OfWarhead = 10, Machine = 11, Speaker = 12, Gas = 13, OfServer = 14, Exit = 15, Body = 16, Use = 17,
-            Hazard = 18, Pickup = 19, Projectile = 20, Station = 21, Shield = 22, Person = 23;
+            Hazard = 18, Pickup = 19, Projectile = 20, Station = 21, Shield = 22, Person = 23, Process = 24, Effect = 25, Crusher = 26, Timed = 27;
         private sealed class Known
         {
             public byte Kind;
@@ -75,6 +75,24 @@ namespace VeloxSL.Bridge.Acts
         }
         public static bool Begun { get; private set; }
         public static void Take(uint id) => theirs.Add(id);
+        /// <summary>A plugin took away what it had added to the map.</summary>
+        public static void Forget(UnityEngine.GameObject gone)
+        {
+            for (var i = all.Count - 1; i >= 0; i--)
+            {
+                if (!(all[i].Thing is UnityEngine.Component part) || part == null || !part.transform.IsChildOf(gone.transform)) continue;
+                known.Remove((all[i].Kind, all[i].Index));
+                all.RemoveAt(i);
+            }
+        }
+        /// <summary>Whether something is new here, and full of what a plugin wrote into it before.</summary>
+        private static bool Fresh(byte kind, uint index, UnityEngine.Object thing)
+        {
+            if (Made(kind)) return theirs.Remove(index);
+            // A door or a locker is several things at once.
+            return (kind == OfDoor || kind == Crusher || kind == Chamber) && theirs.Count > 0 && thing is UnityEngine.Component part && part != null &&
+                part.GetComponentInParent<NetworkIdentity>() is NetworkIdentity identity && identity != null && theirs.Contains(identity.netId);
+        }
         public static void News(ref Reader r, Queue<Action> todo)
         {
             for (var count = r.UInt(); count > 0; count--)
@@ -87,7 +105,7 @@ namespace VeloxSL.Bridge.Acts
                     if (one.Thing == null) one.Thing = Find(kind, index, values);
                     // What a plugin wrote since the last time stays, whatever else is new, and the server gets it afterwards.
                     List<(byte, double)> wrote = null;
-                    var fresh = one.Last == null && Made(kind) && theirs.Remove(index);
+                    var fresh = one.Last == null && Fresh(kind, index, one.Thing);
                     var last = fresh ? values : one.Last;
                     if (last != null && last.Length == values.Length)
                     {
@@ -95,6 +113,8 @@ namespace VeloxSL.Bridge.Acts
                         var there = Get(one, now);
                         // A hazard only works from its first frame on, which the copy may not have had yet.
                         if (fresh && kind == Hazard) now[5] = last[5];
+                        // The same goes for chambers without a door, which are open then.
+                        if (fresh && kind == Chamber) { if (now[0] == 0) now[0] = last[0]; now[2] = last[2]; now[3] = last[3]; }
                         if (there)
                             for (byte i = 0; i < last.Length; i++)
                                 if (!now[i].Equals(last[i]) && now[i] != values[i]) (wrote = wrote ?? new List<(byte, double)>()).Add((i, now[i]));
@@ -139,6 +159,22 @@ namespace VeloxSL.Bridge.Acts
             one.Last = null;
             if (Get(one, values)) one.Last = values;
         }
+        /// <summary>The synchronized fields of a component that are not among these, though others are.</summary>
+        public static ulong Rest(NetworkBehaviour component)
+        {
+            switch (component)
+            {
+                case RoundSummary _: case RoundStart _: return ~1ul;
+                case RoomLightController _: return ~3ul;
+                case Hazards.EnvironmentalHazard _: return ~0ul;
+                default: return 0;
+            }
+        }
+#if V14
+        private const ulong ElevatorText = 2;
+#else
+        private const ulong ElevatorText = 1;
+#endif
         /// <summary>A plugin wrote into a component. False if its fields are not among these.</summary>
         public static bool Written(NetworkBehaviour component)
         {
@@ -150,7 +186,7 @@ namespace VeloxSL.Bridge.Acts
                 case Intercom _: return Compare(Speaker);
                 case IntercomDisplay display: Patina.Intercom.SetText(string.IsNullOrEmpty(display._overrideText) ? null : display._overrideText); return true;
                 case DecontaminationController decontamination:
-                    if ((decontamination.syncVarDirtyBits & 1) != 0)
+                    if ((decontamination.syncVarDirtyBits & ElevatorText) != 0)
                         Act.Do(Act.DecontaminationText, w => { var text = decontamination.
 #if V14
                             _elevatorsLockedText;
@@ -164,7 +200,7 @@ namespace VeloxSL.Bridge.Acts
                     return (settings.syncVarDirtyBits & ~1ul) == 0 && settings.syncObjectDirtyBits == 0;
                 case PlayerRoles.Ragdolls.BasicRagdoll body: if (!Knows(body)) return false; Places.Corpses.Tell(body); return true;
                 case InventorySystem.Items.Pickups.ItemPickupBase pickup: return Pickups.Written(pickup);
-                case BlastDoor door: Act.Do(Act.BlastDoor, w => { w.UInt(door.netId); w.Bool(door._isOpen); }); return true;
+                case BlastDoor door: if (!Knows(door)) return false; Act.Do(Act.BlastDoor, w => { w.UInt(door.netId); w.Bool(door._isOpen); }); return true;
                 case BaseLocker locker:
                     if (!(Map.To(locker) is Patina.Locker known)) return false;
                     Shelves.Look(locker);
@@ -176,12 +212,12 @@ namespace VeloxSL.Bridge.Acts
             return found;
         }
         /// <summary>One as the server has it at this moment, for those that change all the time.</summary>
-        public static double Ask(byte kind, uint index, byte field)
+        public static double Ask(byte kind, uint index, byte field, double without = 0)
         {
             var w = Wire.Args();
             w.Byte(kind); w.UInt(index); w.Byte(field);
             var answer = Wire.Ask(Native.Op.Value, w);
-            return answer.Left > 0 ? answer.Double() : 0;
+            return answer.Left > 0 ? answer.Double() : without;
         }
         public static void Tell(byte kind, uint index, byte field, double value) => Act.Do(Act.SetValue, w => { w.Byte(kind); w.UInt(index); w.Byte(field); w.Double(value); });
 
@@ -207,6 +243,8 @@ namespace VeloxSL.Bridge.Acts
             // Equals, because a number that is none is not even the same as itself.
             for (byte i = 0; i < last.Length; i++) if (!now[i].Equals(last[i])) (news = news ?? new List<byte>()).Add(i);
             if (news == null) return;
+            // How much time a generator has left counts from how much it takes.
+            if (one.Kind == OfGenerator) news.Reverse();
             // What the server makes of the first can come back before the second is on its way.
             var wrote = new double[last.Length];
             Array.Copy(now, wrote, last.Length);
@@ -229,6 +267,8 @@ namespace VeloxSL.Bridge.Acts
                 case Hazard: return Copies.Find(index)?.GetComponent<Hazards.EnvironmentalHazard>();
                 case Projectile: return Copies.Find(index)?.GetComponent<InventorySystem.Items.ThrowableProjectiles.ThrownProjectile>();
                 case Station: return Copies.Find(index)?.GetComponentInChildren<InventorySystem.Items.Firearms.Attachments.WorkstationController>(true);
+                case Crusher: return Map.Part<DoorVariant>(Map.Doors, index)?.GetComponentInChildren<DoorCrusherExtension>(true);
+                case Timed: return Map.Part<DoorVariant>(Map.Doors, index);
                 case Exit:
                     var at = new UnityEngine.Vector3((float)values[0], (float)values[1], (float)values[2]);
                     PocketDimensionTeleport found = null;
@@ -275,6 +315,16 @@ namespace VeloxSL.Bridge.Acts
                         if (checkpoint.SequenceCtrl != null) { v[11] = checkpoint.SequenceCtrl.OpenLoopTime; v[12] = checkpoint.SequenceCtrl.WarningTime; v[13] = checkpoint.SequenceCtrl.RemainingTime; }
                     }
                     return true;
+                case Crusher:
+                    if (!(one.Thing is DoorCrusherExtension crusher)) return false;
+                    v[0] = crusher.MinCrushThreshold; v[1] = crusher.MaxCrushThreshold; v[2] = crusher.ScpCrushDamage; v[3] = On(crusher.IgnoreScps);
+                    return true;
+#if V14
+                case Timed:
+                    if (!(one.Thing is Timed173PryableDoor late)) return false;
+                    v[0] = late.TimeMark; v[1] = On(late.SmartOpen);
+                    return true;
+#endif
                 case Stop:
                     if (!(one.Thing is DoorVariant stop)) return false;
                     v[0] = On(stop.TargetState); v[1] = stop.ActiveLocks;
@@ -302,7 +352,7 @@ namespace VeloxSL.Bridge.Acts
                     return true;
                 case OfTesla:
                     if (!(one.Thing is TeslaGate tesla)) return false;
-                    v[0] = tesla.InactiveTime;
+                    (v[0], v[1], v[2], v[3], v[4]) = (tesla.InactiveTime, tesla.sizeOfTrigger, tesla.distanceToIdle, tesla.windupTime, tesla.cooldownTime);
                     return true;
                 case OfWindow:
                     if (!(one.Thing is BreakableGlass window)) return false;
@@ -336,6 +386,9 @@ namespace VeloxSL.Bridge.Acts
                 case Gas:
                     if (!(DecontaminationController.Singleton is DecontaminationController gas) || gas == null) return false;
                     v[0] = (double)gas._decontaminationOverride;
+#if V14
+                    (v[1], v[2]) = (gas._timeOffset, gas.RoundStartTime);
+#endif
                     return true;
                 case OfServer:
                     v[0] = On(ServerConsole.FriendlyFire); v[1] = CustomNetworkManager.slots; v[2] = CustomNetworkManager.reservedSlots; v[3] = ServerStatic._serverTickrate;
@@ -365,7 +418,7 @@ namespace VeloxSL.Bridge.Acts
                     v[0] = station.Status; v[1] = station.KnownUser == null ? 0 : station.KnownUser.netId;
                     return true;
                 case Shield:
-                    if (!(Copies.Hub(one.Index)?.roleManager.CurrentRole is IHumeShieldedRole shielded) || !(shielded.HumeShieldModule is DynamicHumeShieldController shield)) return false;
+                    if (!(Copies.Hub(one.Index)?.roleManager._curRole is IHumeShieldedRole shielded) || !(shielded.HumeShieldModule is DynamicHumeShieldController shield)) return false;
                     v[0] = shield.RegenerationRate; v[1] = shield.RegenerationCooldown;
                     return true;
                 case Exit:
@@ -409,6 +462,16 @@ namespace VeloxSL.Bridge.Acts
                         if (checkpoint.SequenceCtrl != null) { checkpoint.SequenceCtrl.OpenLoopTime = (float)v[11]; checkpoint.SequenceCtrl.WarningTime = (float)v[12]; checkpoint.SequenceCtrl.RemainingTime = (float)v[13]; }
                     }
                     return true;
+                case Crusher:
+                    if (!(one.Thing is DoorCrusherExtension crusher)) return false;
+                    (crusher.MinCrushThreshold, crusher.MaxCrushThreshold, crusher.ScpCrushDamage, crusher.IgnoreScps) = ((float)v[0], (float)v[1], (float)v[2], v[3] != 0);
+                    return true;
+#if V14
+                case Timed:
+                    if (!(one.Thing is Timed173PryableDoor late)) return false;
+                    (late.TimeMark, late.SmartOpen) = ((float)v[0], v[1] != 0);
+                    return true;
+#endif
                 case Stop:
                     if (!(one.Thing is DoorVariant stop)) return false;
                     stop.TargetState = v[0] != 0; stop.ActiveLocks = (ushort)v[1];
@@ -433,7 +496,8 @@ namespace VeloxSL.Bridge.Acts
                     return true;
                 case Chamber:
                     if (!(one.Thing is LockerChamber chamber)) return false;
-                    chamber.IsOpen = v[0] != 0; chamber.RequiredPermissions = (DoorPermissionFlags)(ushort)v[1]; chamber.TargetCooldown = (float)v[2]; chamber.WasEverOpened = v[3] != 0;
+                    // The door only moves if it is not there already.
+                    chamber.IsOpen = chamber._prevDoor = v[0] != 0; chamber.RequiredPermissions = (DoorPermissionFlags)(ushort)v[1]; chamber.TargetCooldown = (float)v[2]; chamber.WasEverOpened = v[3] != 0;
                     return true;
                 case Light:
                     if (!(one.Thing is RoomLightController light)) return false;
@@ -444,7 +508,7 @@ namespace VeloxSL.Bridge.Acts
                     return true;
                 case OfTesla:
                     if (!(one.Thing is TeslaGate tesla)) return false;
-                    tesla.InactiveTime = (float)v[0];
+                    (tesla.InactiveTime, tesla.sizeOfTrigger, tesla.distanceToIdle, tesla.windupTime, tesla.cooldownTime) = ((float)v[0], (float)v[1], (float)v[2], (float)v[3], (float)v[4]);
                     return true;
                 case OfWindow:
                     if (!(one.Thing is BreakableGlass window)) return false;
@@ -485,6 +549,9 @@ namespace VeloxSL.Bridge.Acts
                 case Gas:
                     if (!(DecontaminationController.Singleton is DecontaminationController gas) || gas == null) return false;
                     gas._decontaminationOverride = (DecontaminationStatus)(byte)v[0];
+#if V14
+                    (gas._timeOffset, gas.RoundStartTime) = ((float)v[1], v[2]);
+#endif
                     return true;
                 case OfServer:
                     ServerConsole.FriendlyFire = v[0] != 0; CustomNetworkManager.slots = (int)v[1]; CustomNetworkManager.reservedSlots = (int)v[2]; ServerStatic._serverTickrate = (short)v[3]; Engine.ApplicationPatches.Rate = (int)v[3];
@@ -512,7 +579,7 @@ namespace VeloxSL.Bridge.Acts
                     station.Status = (byte)v[0]; station.KnownUser = Copies.Hub((uint)v[1]);
                     return true;
                 case Shield:
-                    if (!(Copies.Hub(one.Index)?.roleManager.CurrentRole is IHumeShieldedRole shielded) || !(shielded.HumeShieldModule is DynamicHumeShieldController shield)) return false;
+                    if (!(Copies.Hub(one.Index)?.roleManager._curRole is IHumeShieldedRole shielded) || !(shielded.HumeShieldModule is DynamicHumeShieldController shield)) return false;
                     shield.RegenerationRate = (float)v[0]; shield.RegenerationCooldown = (float)v[1];
                     return true;
                 case Exit:

@@ -58,6 +58,21 @@ pub(crate) struct Computer {
     /// Scp079LandlinePhoneAbility.CurPhone.
     phone: Option<usize>,
 }
+impl Computer {
+    /// Scp079DoorLockChanger._cooldown.
+    pub(crate) fn lock_cooldown(&mut self) -> &mut crate::subroutines::AbilityCooldown {
+        &mut self.cooldown
+    }
+    /// When an ability can be used again, or the signal is back.
+    pub(crate) fn time(&mut self, class: &str) -> Option<&mut f64> {
+        Some(match class {
+            "Scp079LockdownRoomAbility" => &mut self.next_lockdown,
+            "Scp079TeslaAbility" => &mut self.next_tesla,
+            "Scp079LostSignalHandler" => &mut self.recovery,
+            _ => return None,
+        })
+    }
+}
 
 impl Computer {
     fn write_camera(&self, w: &mut NetworkWriter, error: u8) {

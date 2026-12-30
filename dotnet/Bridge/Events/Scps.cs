@@ -32,7 +32,10 @@ namespace VeloxSL.Bridge.Events
                 if (a.IsSenseTarget != More(Yes) || a.CooldownTime != 1.5f) Give(w => { w.Bool(a.IsSenseTarget); w.Float(a.CooldownTime); });
             });
             After(Scp049Events.Attacked, (P.Scp049Attacked e) => new(Of.Hub(e.Player), Of.Hub(e.Target), e.InstantKill, More(Yes)));
-            Before(Scp049Events.StartingResurrection, (P.Scp049StartingResurrection e) => new(true, Of.Ragdoll(e.Ragdoll), Of.Hub(e.Target), Of.Hub(e.Player)), (a, e) => e.Allowed &= a.CanResurrect);
+            Before(Scp049Events.StartingResurrection, (P.Scp049StartingResurrection e) => new(Marked, Of.Ragdoll(e.Ragdoll), Of.Hub(e.Target), Of.Hub(e.Player)), (a, e) =>
+            {
+                if (a.CanResurrect != Marked) Give(w => w.Bool(a.CanResurrect));
+            });
             Before(Scp049Events.ResurrectingBody, (P.Scp049Resurrecting e) => new(W.Ragdoll.Get(Of.Ragdoll(e.Ragdoll)), Of.Hub(e.Target), Of.Hub(e.Player)), (a, e) =>
             {
                 if (a.Target != null && a.Target.NetworkId != e.Target.Id) Give(w => w.UInt(a.Target.NetworkId));
@@ -40,11 +43,12 @@ namespace VeloxSL.Bridge.Events
             After(Scp049Events.ResurrectedBody, (P.Scp049Resurrected e) => new(Of.Hub(e.Target), Of.Hub(e.Player)));
             Before(Scp049Events.UsingDoctorsCall, (P.Scp049UsingCall e) => new(Of.Hub(e.Player)));
             After(Scp049Events.UsedDoctorsCall, (P.Scp049UsedCall e) => new(Of.Hub(e.Player)));
-            Before(Scp049Events.UsingSense, (P.Scp049UsingSense e) => new(Of.Hub(e.Player), Of.Hub(e.Target)), (a, e) =>
+            // The game says nothing if it was for nobody.
+            Before(Scp049Events.UsingSense, (P.Scp049UsingSense e) => e.Target is null ? null : new(Of.Hub(e.Player), Of.Hub(e.Target)), (a, e) =>
             {
                 if (a.Target != null && a.Target.NetworkId != e.Target?.Id) Give(w => w.UInt(a.Target.NetworkId));
             });
-            After(Scp049Events.UsedSense, (P.Scp049UsedSense e) => new(Of.Hub(e.Player), Of.Hub(e.Target)));
+            After(Scp049Events.UsedSense, (P.Scp049UsedSense e) => e.Target is null ? null : new(Of.Hub(e.Player), Of.Hub(e.Target)));
             After(Scp049Events.SenseLostTarget, (P.Scp049LostTarget e) => new(Of.Hub(e.Player), Of.Hub(e.Target)));
             After(Scp049Events.SenseKilledTarget, (P.Scp049KilledTarget e) => new(Of.Hub(e.Player), Of.Hub(e.Target)));
             Before(Scp0492Events.ConsumingCorpse, (P.CorpseFinishing e) => new(Of.Hub(e.Player), Of.Ragdoll(e.Ragdoll), e.Heal), (a, e) =>

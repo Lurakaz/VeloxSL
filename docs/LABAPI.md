@@ -50,12 +50,17 @@ through whole rounds in which players left and came back.
 ## What works
 
 - **Events.** LabAPI has 417 for 15.0 and 377 for 14.2.9. Almost all of them come when they come in the game, and plugins can change or stop what they are about.
+  They also hear of what somebody tries in vain, as on the official server: a door that is locked, or the key for noclip without the right to use it.
+  The events of the game's own classes that plugins use besides come as well.
 - **Players, items, doors, rooms and everything else.** What a plugin reads is what the server knows at that moment, and what it changes happens on the
   server. That includes the numbers custom items are made of: damage, range, magazines, armor, how long a grenade burns, how a Jailbird wears.
 - **Commands** for the console, the Remote Admin panel and players, with LabAPI's permissions.
 - **Patches with Harmony.** Popular plugins change the game's code in more than a hundred places. The server asks these patches when it gets there: who may
   do what, how much damage something does, who sees or hears whom, what is in the lists of the admin panel, what the game says over its speakers…
 - **Hints, broadcasts, voices, settings pages, toys, rays, collisions and coroutines**, and the web for plugins that need it.
+- **DisplayKit** of 15.0. What a plugin draws with it appears, changes and goes, also for whoever joins later. Nothing has to be added for that.
+- **Doors, lockers and workstations that a plugin adds to the map,** as ProjectMER does. They are as large as the plugin wants, open for whoever has the
+  rights for them, and hold what the plugin put in.
 - **Errors of plugins** are in the console. The official server writes many of them to a file instead. One that comes again and again is shown once a
   minute, with how often it came.
 
@@ -65,11 +70,13 @@ through whole rounds in which players left and came back.
   this, so this patch only does something where plugins call the method.` The rest of the plugin works. If something is missing because of it, open an issue.
 - **New bodies for the physics engine.** Something a plugin builds out of parts of Unity does not fall, and players walk through it. Zones that do
   something with whoever walks into them work, and toys and pickups are as solid as ever.
-- **Doors, lockers, generators and workstations that a plugin adds to the map** can be seen, but not used. Those of the map can be changed in any way.
-- **Items behind doors nobody has opened yet,** as in the armories, are not in LabAPI's lists before the door opens. On the official server they are, although
-  no player gets them earlier there either.
-- **Most numbers of SCPs' abilities** that a plugin writes into the game's own classes. The console says so when one tries. What LabAPI has for them works.
-- **Asset bundles**, pictures and animations. No client sees those of a server.
+- **Generators that a plugin adds to the map** can be seen, but not used. Those of the map can be changed in any way.
+- **A few lockers in rooms nobody has opened yet,** like the cafeteria, are not in LabAPI's lists before the door opens. On the official server they are.
+  Items behind such doors, as in the armories, are in the lists from the start, and so is what lies in all other lockers.
+- **Some numbers of SCPs' abilities** that a plugin writes into the game's own classes, such as how far one reaches. The console says so when one tries. Cooldowns,
+  what an SCP is doing right now, and what LabAPI has for them work.
+- **Animations out of files.** A schematic of ProjectMER that is moved by an animator appears with all its parts, but stands still. What a plugin moves itself
+  moves. Pictures and effects in asset bundles do nothing, and no client would see those of a server.
 
 ## What it costs
 

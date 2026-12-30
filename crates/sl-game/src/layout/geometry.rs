@@ -817,18 +817,66 @@ struct Rigged {
     bone: Option<u8>,
     extents: Option<u8>,
     local: Pose,
+    size: Option<Size>,
+}
+/// Where a prefab is that a plugin made larger or smaller than it is.
+#[derive(Clone, Copy)]
+pub(crate) struct Size {
+    /// The place of its own root, and from the root its parts are relative to to that one.
+    place: Pose,
+    own: Pose,
+    by: Vector<f32>,
+}
+impl Size {
+    /// None if it is as large as ever.
+    pub(super) fn new(place: Pose, own: Pose, scale: Vec3, usual: Vec3) -> Option<Self> {
+        let by = Vector::from(scale).component_div(&Vector::from(usual));
+        // Nothing is without a size, and no shape is turned inside out.
+        let by = by.map(|v| if v.is_finite() { v.clamp(-1e3, 1e3) } else { 1. });
+        ((by - Vector::repeat(1.)).amax() > 1e-3).then_some(Self { place, own, by })
+    }
+    pub(crate) fn pose(&self, part: Pose) -> Pose {
+        let mut at = self.own * part;
+        at.translation.vector.component_mul_assign(&self.by);
+        self.place * at
+    }
+    pub(crate) fn point(&self, point: Vec3) -> Point<f32> {
+        self.place * Point::from((self.own * Point::from(point)).coords.component_mul(&self.by))
+    }
+    /// Transform.lossyScale of a part.
+    pub(crate) fn of(&self, part: &Pose) -> Vector<f32> {
+        let turned = (self.own.rotation * part.rotation).to_rotation_matrix();
+        let axis = |i: usize| (0..3).map(|j| self.by[j] * turned[(j, i)] * turned[(j, i)]).sum::<f32>().abs().max(1e-3);
+        Vector::new(axis(0), axis(1), axis(2))
+    }
+    fn shape(&self, shape: &SharedShape, part: &Pose) -> SharedShape {
+        let by = self.of(part);
+        let larger = match (shape.as_cuboid(), shape.as_convex_polyhedron(), shape.as_ball(), shape.as_capsule(), shape.as_trimesh()) {
+            (Some(b), ..) => Some(SharedShape::new(b.scaled(&by))),
+            (_, Some(hull), ..) => hull.clone().scaled(&by).map(SharedShape::new),
+            (_, _, Some(ball), ..) => Some(SharedShape::ball(ball.radius * by.max())),
+            (_, _, _, Some(c), _) => {
+                let (a, b) = (c.segment.a.coords.component_mul(&by), c.segment.b.coords.component_mul(&by));
+                let along = (c.segment.b - c.segment.a).iamax();
+                Some(SharedShape::capsule(a.into(), b.into(), c.radius * by[(along + 1) % 3].max(by[(along + 2) % 3])))
+            }
+            (.., Some(mesh)) => Some(SharedShape::new(mesh.clone().scaled(&by))),
+            _ => None,
+        };
+        larger.unwrap_or_else(|| shape.clone())
+    }
 }
 impl Scene {
     #[cfg(test)]
     pub(crate) fn room(key: u32, origin: Vec3) -> Self {
         let mut scene = Self::default();
-        scene.place(key, Pose::new(origin.into(), Vector::zeros()), 0, |_| {});
+        scene.place(key, Pose::new(origin.into(), Vector::zeros()), 0, None, |_| {});
         scene.queries.update(&scene.colliders);
         scene
     }
     pub(super) fn movable(&mut self, key: u32, transform: Pose) -> Vec<ColliderHandle> {
         let mut handles = Vec::new();
-        self.place(key, transform, 0, |h| handles.push(h));
+        self.place(key, transform, 0, None, |h| handles.push(h));
         handles
     }
     fn place(
@@ -836,15 +884,20 @@ impl Scene {
         key: u32,
         transform: Pose,
         walls: u8,
+        size: Option<Size>,
         mut on_insert: impl FnMut(ColliderHandle),
     ) {
         for record in library().prefabs.get(&key).into_iter().flatten() {
             if (walls == 0 && record.wall != 0) || (walls != 0 && record.wall & walls == 0) {
                 continue;
             }
+            let (shape, at) = match &size {
+                Some(size) => (size.shape(&record.shape, &record.local), size.pose(record.local)),
+                None => (record.shape.clone(), transform * record.local),
+            };
             let handle = self.colliders.insert(
-                ColliderBuilder::new(record.shape.clone())
-                    .position(transform * record.local)
+                ColliderBuilder::new(shape)
+                    .position(at)
                     .contact_skin(library().contact_offset)
                     .user_data(record.flags),
             );
@@ -854,6 +907,7 @@ impl Scene {
                     bone,
                     extents,
                     local: record.local,
+                    size,
                 });
             }
             on_insert(handle);
@@ -873,15 +927,21 @@ impl Scene {
         for part in parts {
             let mut local = part.local;
             if let Some(extents) = part.extents {
-                let (center, half) = posed.extents(extents);
+                let (center, mut half) = posed.extents(extents);
                 local.translation.vector = center;
+                if let Some(size) = &part.size {
+                    half.component_mul_assign(&size.of(&local));
+                }
                 let shape = self.colliders[part.handle].shape().as_cuboid();
                 if shape.is_none_or(|c| (c.half_extents - half).norm_squared() > 1e-10) {
                     self.queries.evict(part.handle);
                     self.colliders[part.handle].set_shape(SharedShape::cuboid(half.x, half.y, half.z));
                 }
             }
-            let pose = root * posed.carry(part.bone) * local;
+            let pose = match &part.size {
+                Some(size) => size.pose(posed.carry(part.bone) * local),
+                None => root * posed.carry(part.bone) * local,
+            };
             self.colliders[part.handle].set_position(pose);
             handles.push(part.handle);
         }
@@ -893,6 +953,13 @@ impl Scene {
     /// Object.Instantiate of a prefab into the running scene.
     pub(super) fn instantiate(&mut self, key: u32, root: Pose) -> Vec<ColliderHandle> {
         let handles = self.movable(key, root);
+        self.queries.update_incremental(&self.colliders, &handles);
+        handles
+    }
+    /// The same for one that a plugin adds. The walls of a connector are no part of it without them.
+    pub(super) fn instantiate_sized(&mut self, key: u32, root: Pose, walls: u8, size: Option<Size>) -> Vec<ColliderHandle> {
+        let mut handles = Vec::new();
+        self.place(key, root, walls, size, |h| handles.push(h));
         self.queries.update_incremental(&self.colliders, &handles);
         handles
     }
@@ -998,6 +1065,14 @@ impl Scene {
             self.queries.group_pits();
             self.colliders.remove(h, &mut islands, &mut bodies, false);
         }
+    }
+    /// Whether anything on the way stops a player.
+    #[cfg(test)]
+    pub(crate) fn blocks(&self, from: Vec3, way: Vec3) -> bool {
+        let way = Vector::from(way);
+        let ray = Ray::new(from.into(), way.normalize());
+        let solid = |c: &Collider| c.user_data & PLAYER_SOLID != 0 && c.user_data & OPEN == 0;
+        self.colliders.iter().any(|(_, c)| solid(c) && c.shape().cast_ray(c.position(), &ray, way.norm(), true).is_some())
     }
     #[cfg(test)]
     pub(super) fn center(&self, handle: ColliderHandle) -> Vec3 {
@@ -1121,6 +1196,21 @@ impl Scene {
             self.queries.evict(h);
         }
         self.cleared.insert(net);
+    }
+    /// Takes everything out that belongs to an object a plugin added, and `own` with it.
+    pub(super) fn take_out(&mut self, net: u32, own: &[ColliderHandle]) {
+        let leaves = self.doors.iter().filter(|((n, _), _)| *n == net).flat_map(|(_, h)| h.iter());
+        let gone: crate::HashSet<_> = own.iter().chain(leaves).copied().collect();
+        self.frames.retain(|_, n| *n != net);
+        self.leaves.retain(|_, view| view.0 != net);
+        self.doors.retain(|view, _| view.0 != net);
+        self.slowdowns.retain(|h, _| !gone.contains(h));
+        self.rigged.retain(|_, parts| {
+            parts.retain(|p| !gone.contains(&p.handle));
+            !parts.is_empty()
+        });
+        self.cleared.remove(&net);
+        self.remove(&gone.into_iter().collect::<Vec<_>>());
     }
     pub(super) fn set_slowdown(&mut self, net: u32, index: usize, slowdown: (f32, bool)) {
         for &h in self.doors.get(&(net, index)).into_iter().flatten() {
@@ -1550,11 +1640,15 @@ impl Scene {
         });
         found
     }
-    fn walls(&self, chambers: &Scene, spawn: &Spawn, origins: [Vec3; 2]) -> u8 {
+    /// The sides of a connector a plugin adds where nothing is, and that get a wall.
+    pub(super) fn free_sides(&self, spawn: &Spawn, scale: Vec3, origins: [Vec3; 2]) -> u8 {
+        self.walls(&Scene::default(), spawn, scale, origins)
+    }
+    fn walls(&self, chambers: &Scene, spawn: &Spawn, scale: Vec3, origins: [Vec3; 2]) -> u8 {
         let t = pose(spawn.position, spawn.rotation);
         let forward = t * Vector::z();
         let [a, b] = origins.map(|o| {
-            t * Point::from(Vector::from(o).component_mul(&Vector::from(spawn.template.scale)))
+            t * Point::from(Vector::from(o).component_mul(&Vector::from(scale)))
         });
         let hit = |ray| self.hit(ray) || chambers.hit(ray);
         u8::from(!hit(Ray::new(a, forward))) | (u8::from(!hit(Ray::new(b, -forward))) << 1)
@@ -1565,7 +1659,7 @@ impl Layout {
         let mut scene = Scene::default();
         let mut handles = Vec::new();
         for (index, room) in self.rooms.iter().enumerate() {
-            scene.place(room.key, room.pose(), 0, |h| handles.push(h));
+            scene.place(room.key, room.pose(), 0, None, |h| handles.push(h));
             for h in handles.drain(..) {
                 scene.colliders[h].user_data |= (index as u128 + 1) << ROOM_SHIFT;
             }
@@ -1593,7 +1687,7 @@ impl Layout {
                 }
             }
             if spawn.asset >= 100000 {
-                scene.place(spawn.asset, root, 0, |h| spawn.frames.push(h));
+                scene.place(spawn.asset, root, 0, None, |h| spawn.frames.push(h));
             }
         }
         // Door extensions start before the chambers ElevatorManager spawns last.
@@ -1607,13 +1701,14 @@ impl Layout {
         let mut added = Vec::new();
         for spawn in &mut self.stream {
             if let Some(origins) = spawn.template.parts.iter().find_map(|p| p.rays) {
-                spawn.walls = scene.walls(&roots, spawn, origins);
+                spawn.walls = scene.walls(&roots, spawn, spawn.template.scale, origins);
                 if spawn.walls != 0 {
                     added.clear();
                     scene.place(
                         spawn.asset,
                         pose(spawn.position, spawn.rotation),
                         spawn.walls,
+                        None,
                         |h| added.push(h),
                     );
                     scene.queries.update_incremental(&scene.colliders, &added);
@@ -1686,7 +1781,7 @@ fn seed_one_wall_masks() {
         .enumerate()
     {
         assert_eq!(
-            empty.walls(&roots, spawn, origins),
+            empty.walls(&roots, spawn, spawn.template.scale, origins),
             if i == 0 { 2 } else { 3 }
         );
     }

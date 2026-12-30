@@ -721,6 +721,16 @@ impl World {
         self.inventory.scp330.bowls.clear();
     }
 
+    /// PreviousUses as a plugin wants it: who took a candy in this life, and how many seconds ago.
+    pub(crate) fn set_candies_taken(&mut self, net: u32, taken: &[(u32, f64)]) {
+        let now = self.inventory.usables.time;
+        let there = taken.iter().filter(|(id, ago)| self.current_role(*id).is_some() && ago.is_finite());
+        let uses = there.take(1000).map(|&(id, ago)| (id, now - ago.max(0.))).collect();
+        if let Some(bowl) = self.inventory.scp330.bowls.iter_mut().find(|b| b.net == net) {
+            bowl.uses = uses;
+        }
+    }
+
     /// A new life no longer matches its previous Footprint.LifeIdentifier.
     pub(super) fn scp330_life_changed(&mut self, id: u32) {
         for bowl in &mut self.inventory.scp330.bowls {
@@ -945,6 +955,24 @@ mod tests {
         l.world.inventory.usables.time += 1.;
         l.world.interact_scp330(&mut l.server, a, 0);
         assert_eq!(l.world.bag_candies(bag).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_plugin_forgives_who_took_candies() {
+        let (mut l, a) = lobby().await;
+        l.world.register_scp330_bowl(9999, 0, [0.; 3]);
+        let take = |l: &mut Lobby| {
+            l.world.inventory.usables.time += 1.;
+            l.world.interact_scp330(&mut l.server, a, 0);
+            l.world.inventory.scp330.bowls[0].uses.len()
+        };
+        assert_eq!((take(&mut l), take(&mut l)), (1, 2));
+        l.world.set_candies_taken(9999, &[]);
+        assert_eq!((take(&mut l), take(&mut l)), (1, 2));
+        // The one for whom there is nobody does not count, and neither does what is no time.
+        l.world.set_candies_taken(9999, &[(a, 5.), (a, f64::NAN), (77_777, 1.)]);
+        assert_eq!(take(&mut l), 2);
+        assert_eq!(take(&mut l), 0);
     }
 
     #[tokio::test]

@@ -1,4 +1,4 @@
-//! Christmas.Scp2536.Gifts.AbilityCooldownReset: the SCP cooldowns it clears.
+//! The cooldowns of the abilities of SCPs: Christmas.Scp2536.Gifts.AbilityCooldownReset clears them, and plugins write into them.
 use super::{scp049, scp173, scp939, Role};
 use crate::{subroutines::Recipients::Ready, World};
 use sl_core::Server;
@@ -57,6 +57,45 @@ impl World {
             }
             _ => {}
         }
+    }
+    /// Takes over what a plugin wrote into an ability, by the names of the class and the field in the game: a cooldown with the
+    /// time of its end and that of its start, or a state. False if the server has nothing of the kind.
+    pub(crate) fn set_ability(&mut self, srv: &mut Server, id: u32, class: &str, field: &str, [value, start]: [f64; 2]) -> bool {
+        let Some(role) = self.current_role(id).map(|r| r.role) else { return false };
+        if !value.is_finite() || !start.is_finite() {
+            return false;
+        }
+        let m = &mut self.movement;
+        let cooldown = match role {
+            Role::Scp049 => m.doctors.get_mut(&id).and_then(|d| d.cooldown(class, field)),
+            Role::Scp079 if class == "Scp079DoorLockChanger" => self.computers.get_mut(&id).map(|c| c.lock_cooldown()),
+            Role::Scp096 => m.motors.get_mut(&id).and_then(|m| m.rage.cooldown(class, field)),
+            Role::Scp106 if class == "Scp106SinkholeController" => m.motors.get_mut(&id).map(|m| &mut m.sinkhole.cooldown),
+            Role::Scp173 => m.statues.get_mut(&id).and_then(|s| s.cooldown(class, field)),
+            Role::Scp939 => m.dogs.get_mut(&id).and_then(|d| d.cooldown(class, field)),
+            Role::Scp3114 => m.skeletons.get_mut(&id).and_then(|s| s.cooldown(class, field)),
+            Role::Scp953 => m.foxes.get_mut(&id).and_then(|f| f.cooldown(class, field)),
+            _ if class == "Scp1507VocalizeAbility" => m.flamingos.get_mut(&id).map(|f| f.vocalize()),
+            _ => None,
+        };
+        if let Some(cooldown) = cooldown {
+            (cooldown.next_use, cooldown.initial) = (value, start);
+            return true;
+        }
+        let on = value != 0.;
+        match (role, class) {
+            (Role::Scp079, _) => match self.computers.get_mut(&id).and_then(|c| c.time(class)) {
+                Some(time) => *time = value,
+                None => return false,
+            },
+            (Role::Scp049, scp049::SENSE) if !on => self.lose_target(srv, id),
+            (Role::Scp096, "Scp096StateController") => return self.set_096_state(srv, id, field == "AbilityState", value as u8),
+            (Role::Scp106, "Scp106StalkAbility") if self.movement.motors.get(&id).is_some_and(|m| m.effects.stalking != on) => self.set_stalk(srv, id, on),
+            (Role::Scp173, scp173::BREAKNECK) => self.set_breakneck(srv, id, on),
+            (Role::Scp173, "Scp173BlinkTimer") => return self.movement.statues.get_mut(&id).is_some_and(|s| s.set_blink(field, value)),
+            _ => return false,
+        }
+        true
     }
     #[cfg(test)]
     pub(crate) fn start_ability_cooldowns(&mut self, id: u32, now: f64) {

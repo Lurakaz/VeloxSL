@@ -276,10 +276,12 @@ impl World {
         if at(self.warhead.surface, 0) { Some(false) } else { at(self.warhead.lever, 1).then_some(true) }
     }
     /// BlastDoor.ServerSetTargetState.
-    pub(crate) fn set_blast_door(&mut self, srv: &mut Server, net: u32, open: bool) {
-        if let Some(i) = self.warhead.blast_doors.iter().position(|d| d.0 == net) {
-            self.move_blast_door(srv, i, open);
-        }
+    /// Whether it is open then.
+    pub(crate) fn set_blast_door(&mut self, srv: &mut Server, net: u32, open: bool) -> bool {
+        let Some(i) = self.warhead.blast_doors.iter().position(|d| d.0 == net) else { return open };
+        self.move_blast_door(srv, i, open);
+        let (_, component, _) = self.warhead.blast_doors[i];
+        self.get::<BlastDoor>(net, component).map_or(open, |door| door.open)
     }
     fn move_blast_door(&mut self, srv: &mut Server, index: usize, open: bool) {
         let object = self.warhead.blast_doors[index].0;
@@ -326,7 +328,8 @@ impl World {
         info.start = now;
         self.lab_extra(&(silent, info.start, info.scenario, info.kind as u8));
         if !allowed!(self, srv, WarheadStarting { player: by, automatic }) {
-            if automatic {
+            // For LabAPI's plugins it is asked again, as in the game.
+            if automatic && !self.lab_wants::<sl_plugin::events::WarheadStarting>() {
                 self.warhead.automatic_at = None;
             }
             return;
@@ -701,9 +704,9 @@ impl World {
                 let by = Player(player);
                 let ready = if V14 { matches!(self.warhead.lever_at, 0 | LEVER_FRAMES) } else { self.uptime - self.warhead.last_switch >= delay };
                 if ready {
+                    self.warhead.last_switch = self.uptime;
                     let asked = ask!(self, srv, PlayerUsingWarheadLever { player: by, enabled: !enabled });
                     let Some(enabled) = asked.map(|e| e.enabled) else { return true };
-                    self.warhead.last_switch = self.uptime;
                     if self.warhead_switch(false) != enabled || !V14 {
                         self.edit::<WarheadPanel>(target, panel.component, 1).enabled = enabled;
                     }

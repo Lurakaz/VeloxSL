@@ -19,6 +19,8 @@ pub(crate) struct Rules {
     pub idle_paused: bool,
     /// AttackerDamageHandler._ffMultiplier, if a plugin wrote another one into it. As soon as the settings are looked at again theirs counts.
     pub friendly_fire: Option<f32>,
+    /// StartingInventories.DefinedInventories, once a plugin wrote something else into it.
+    pub loadouts: Option<Vec<(Role, crate::inventory::Things)>>,
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WaveRules {
@@ -47,10 +49,18 @@ impl Default for Rules {
             ],
             idle_paused: false,
             friendly_fire: None,
+            loadouts: None,
         }
     }
 }
 impl Rules {
+    /// The items and the ammo somebody with a role begins with. None if the game defines nothing for it.
+    pub(crate) fn loadout(&self, role: Role) -> Option<crate::inventory::Things> {
+        match &self.loadouts {
+            Some(all) => all.iter().find(|l| l.0 == role).map(|l| l.1.clone()),
+            None => crate::inventory::loadout(role).map(|(items, ammo)| (items.to_vec(), ammo.to_vec())),
+        }
+    }
     /// Bounds.Contains for any of the escape zones.
     pub(crate) fn may_escape(&self, at: [f32; 3]) -> bool {
         self.escape_zones.iter().any(|(centre, half)| (0..3).all(|i| (at[i] - centre[i]).abs() <= half[i]))

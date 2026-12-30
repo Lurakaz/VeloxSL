@@ -71,6 +71,7 @@ impl World {
             let was = !self.inventory.lights.off.contains(&serial);
             let asked = ask!(self, srv, PlayerTogglingLight { player, item, enabled: on });
             // The client that asked already switched it.
+            let refused = asked.is_none();
             let on = asked.map_or(was, |e| e.enabled);
             if on {
                 self.inventory.lights.off.remove(&serial);
@@ -78,8 +79,8 @@ impl World {
                 self.inventory.lights.off.insert(serial);
             }
             self.send_light_status(srv, serial, on);
-            if on != was {
-                tell!(self, srv, PlayerToggledLight { player, item, enabled: on });
+            if !refused {
+                tell_more!(self, srv, on != was, PlayerToggledLight { player, item, enabled: on });
             }
         }
     }

@@ -41,7 +41,7 @@ namespace VeloxSL.Bridge.Acts
         internal static class ListPatches
         {
             [Before] static void Awake(ItemPickupBase self) => All.Add(self);
-            [Before] static void OnDestroy(ItemPickupBase self) => All.Remove(self);
+            [Before] static void OnDestroy(ItemPickupBase self) => Leave(self);
         }
 #else
         public static List<ItemPickupBase> All => ItemPickupBase._allInstances;
@@ -49,9 +49,67 @@ namespace VeloxSL.Bridge.Acts
         internal static class ListPatches
         {
             // In the game a pickup leaves the list when it destroys itself. Here it is mostly the server that does that.
-            [Before] static void OnDestroy(ItemPickupBase self) => All.Remove(self);
+            [Before] static void OnDestroy(ItemPickupBase self) => Leave(self);
         }
 #endif
+        private sealed class Same : IEqualityComparer<ItemPickupBase>
+        {
+            public bool Equals(ItemPickupBase a, ItemPickupBase b) => ReferenceEquals(a, b);
+            public int GetHashCode(ItemPickupBase pickup) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(pickup);
+        }
+        /// <summary>What the server and the bridge agree on about a pickup. Plugins write into these fields without telling anybody.</summary>
+        private sealed class Agreed
+        {
+            public ItemPickupBase Pickup;
+            public PickupSyncInfo Info;
+            public uint Owner;
+            public bool Gone;
+        }
+        private static readonly Dictionary<ItemPickupBase, Agreed> agreed = new Dictionary<ItemPickupBase, Agreed>(new Same());
+        private static readonly List<Agreed> watched = new List<Agreed>();
+        private static void Leave(ItemPickupBase pickup)
+        {
+            All.Remove(pickup);
+            if (!agreed.TryGetValue(pickup, out var known)) return;
+            known.Gone = true;
+            agreed.Remove(pickup);
+        }
+        /// <summary>What the server knows of a pickup.</summary>
+        public static PickupSyncInfo Known(ItemPickupBase pickup) => agreed.TryGetValue(pickup, out var known) ? known.Info : pickup.Info;
+        /// <summary>The server or a plugin has just said what a pickup is.</summary>
+        public static void Said(ItemPickupBase pickup) { if (agreed.TryGetValue(pickup, out var known)) known.Info = pickup.Info; }
+        /// <summary>The server put a pickup into the world. It knows who had it before, and the game keeps that in a field.</summary>
+        public static void Met(ItemPickupBase pickup, bool initial)
+        {
+            if (pickup == null || agreed.ContainsKey(pickup)) return;
+            var known = new Agreed { Pickup = pickup, Info = pickup.Info };
+            if (!initial && To(pickup)?.PreviousOwner is Patina.Player owner && Of.Hub(owner) is ReferenceHub hub)
+            {
+                known.Owner = hub.netId;
+                if (!pickup.PreviousOwner.IsSet) pickup.PreviousOwner = new Footprinting.Footprint(hub);
+            }
+            agreed[pickup] = known;
+            watched.Add(known);
+        }
+        public static void Look()
+        {
+            for (var i = watched.Count - 1; i >= 0; i--)
+            {
+                var known = watched[i];
+                if (known.Gone)
+                {
+                    watched[i] = watched[watched.Count - 1];
+                    watched.RemoveAt(watched.Count - 1);
+                    continue;
+                }
+                var pickup = known.Pickup;
+                if (pickup.Info.SyncedFlags != known.Info.SyncedFlags || pickup.Info.WeightKg != known.Info.WeightKg) pickup.NetworkInfo = pickup.Info;
+                var owner = pickup.PreviousOwner.NetId;
+                if (owner == known.Owner) continue;
+                known.Owner = owner;
+                Act.Do(Act.PickupOwner, w => { w.UInt(pickup.netId); w.Bool(owner != 0); if (owner != 0) w.UInt(owner); });
+            }
+        }
         public static ItemPickupBase With(ushort serial)
         {
             foreach (var pickup in All) if (pickup != null && pickup.netId != 0 && pickup.Info.Serial == serial) return pickup;
@@ -252,8 +310,8 @@ namespace VeloxSL.Bridge.Acts
         {
             AttachmentCodeSync.ReceivedCodes[serial] = code;
             if (Handlers.Quiet || serial == 0 || Values.Get(serial, Values.Code, -1) == code) return;
-            if (Players.Item(serial) != null) Values.Item(serial).Attachments = (int)code;
-            else if (Pickups.With(serial) != null) Values.Set(serial, Values.Code, code);
+            if (Players.Item(serial) != null) { Values.Later(serial, Values.Code, code); Values.Item(serial).Attachments = (int)code; }
+            else if (Pickups.With(serial) != null || Hidden.With(serial) != null || Shelves.With(serial) != null) Values.Set(serial, Values.Code, code);
         }
         [Replace] static bool TryGet(ushort serial, out uint code)
         {
@@ -273,8 +331,10 @@ namespace VeloxSL.Bridge.Acts
         [Replace] static void set_Rotation(ItemPickupBase self, Quaternion value) => self.transform.rotation = value;
         [Replace] static void set_NetworkInfo(ItemPickupBase self, PickupSyncInfo value)
         {
-            var before = self.Info;
+            // Some plugins write into the field first, and then into the property.
+            var before = Pickups.Known(self);
             self.Info = value;
+            Pickups.Said(self);
             if (!(Pickups.To(self) is P.Pickup pickup)) return;
             if (before.Locked != value.Locked) pickup.IsLocked = value.Locked;
             if (before.WeightKg != value.WeightKg) Pickups.Tell(self, Pickups.Weight, value.WeightKg);
@@ -302,6 +362,11 @@ namespace VeloxSL.Bridge.Acts
         [Replace] static void ServerActivate(TimeGrenade self) { }
         [Replace] static bool ServerFuseEnd(TimeGrenade self)
         {
+            var e = new LabApi.Events.Arguments.ServerEvents.ProjectileExplodingEventArgs(self, self.PreviousOwner.Hub, self.transform.position);
+            LabApi.Events.Handlers.ServerEvents.OnProjectileExploding(e);
+            if (!e.IsAllowed) return false;
+            if (self.PreviousOwner.Hub != e.Player?.ReferenceHub) self.PreviousOwner = new Footprint(e.Player?.ReferenceHub);
+            self.transform.position = e.Position;
             if (Pickups.To(self) is P.Pickup pickup) Act.Do(Act.Fuse, w => { w.UInt(pickup.Id); w.Double(0); });
             return true;
         }

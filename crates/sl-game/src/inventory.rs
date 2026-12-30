@@ -170,6 +170,8 @@ pub(crate) fn available(item: ItemType, holiday: crate::Holiday) -> bool {
 
 /// InventoryRoleInfo: items, then ammo in dictionary insertion order.
 pub type Loadout = (&'static [ItemType], &'static [(ItemType, u16)]);
+/// The same, as plugins want it.
+pub(crate) type Things = (Vec<ItemType>, Vec<(ItemType, u16)>);
 
 /// StartingInventories.DefinedInventories.
 pub fn loadout(role: Role) -> Option<Loadout> {
@@ -278,6 +280,8 @@ pub struct Stored {
     pub kind: ItemType,
     /// IAcquisitionConfirmationTrigger.AcquisitionAlreadyReceived.
     pub acquired: bool,
+    /// ServerAddReason.
+    pub reason: AddReason,
 }
 
 /// `Dictionary<ushort, ItemBase>` with .NET enumeration order: removed slots
@@ -442,10 +446,14 @@ impl World {
         if !payload.is_empty() || self.uptime - *last < COIN_RATE_LIMIT {
             return;
         }
-        *last = self.uptime;
+        let before = std::mem::replace(last, self.uptime);
         let (player, item) = (Player(id), api::Item(serial.into()));
         let tails = crate::unity_random::stream().value() >= 0.5;
-        let Some(asked) = ask!(self, srv, PlayerFlippingCoin { player, item, tails }) else { return };
+        let Some(asked) = ask!(self, srv, PlayerFlippingCoin { player, item, tails }) else {
+            // It did not fly, so it can right away.
+            self.inventory.coin_last_use.entry(serial).and_modify(|last| *last = before);
+            return;
+        };
         let mut w = NetworkWriter::with_capacity(7);
         w.write_u16(const { sl_mirror::message_id(AUTOSYNC) });
         w.write_u16(serial);
@@ -526,10 +534,7 @@ impl World {
         let template = template?;
         self.process_card(srv, kind, serial, Some(id), None);
         let inv = self.user_inventory(id);
-        let item = Stored {
-            kind,
-            acquired: false,
-        };
+        let item = Stored { kind, acquired: false, reason };
         inv.items.insert(serial, item);
         inv.send_items = true;
         if kind == ItemType::Coin {
@@ -689,13 +694,17 @@ impl World {
         role: Role,
         reset: bool,
     ) {
-        let (items, ammo) = loadout(role).unwrap_or_default();
         let player = Player(id);
-        let (mut items, mut ammo, mut reset) = (items.to_vec(), ammo.to_vec(), reset);
-        if role.team() != Team::Dead && role != Role::None {
-            let Some(asked) = ask!(self, srv, PlayerReceivingLoadout { player, items, ammo, clear: reset }) else { return };
-            (items, ammo, reset) = (asked.items, asked.ammo, asked.clear);
+        let ((mut items, mut ammo), mut reset) = (self.plugins.rules.loadout(role).unwrap_or_default(), reset);
+        // LabAPI's plugins hear of it even if there is nothing to get.
+        let alive = role.team() != Team::Dead && role != Role::None;
+        let jobs = self.plugin_jobs();
+        let asked = propose!(self, srv, alive, true, PlayerReceivingLoadout { player, items, ammo, clear: reset });
+        self.plugins_first(srv, jobs);
+        if !asked.allowed {
+            return;
         }
+        (items, ammo, reset) = (asked.items, asked.ammo, asked.clear);
         if reset {
             while let Some((serial, _)) = self.inventory(id).and_then(|inv| inv.items.iter().next())
             {
@@ -712,9 +721,7 @@ impl World {
         for &kind in &items {
             self.server_add_item(srv, id, kind);
         }
-        if role.team() != Team::Dead && role != Role::None {
-            tell!(self, srv, PlayerReceivedLoadout { player, items, ammo, clear: reset });
-        }
+        tell_more!(self, srv, alive, PlayerReceivedLoadout { player, items, ammo, clear: reset });
     }
 
     /// Inventory.ServerSelectItem.
@@ -748,7 +755,13 @@ impl World {
         };
         let handle = |serial: u16| (serial != 0).then_some(api::Item(serial.into()));
         let (player, old, new) = (Player(id), handle(cur), handle(item.1));
-        if !allowed!(self, srv, PlayerChangingItem { player, old, item: new }) {
+        // The game says nothing when somebody lets go of something he does not have any more.
+        let known = serial == 0 || next.is_some();
+        let fine = match known {
+            true => allowed!(self, srv, PlayerChangingItem { player, old, item: new }),
+            false => ask_others!(self, srv, PlayerChangingItem { player, old, item: new }).is_some(),
+        };
+        if !fine {
             return;
         }
         self.holster_firearm(srv, id, cur);
@@ -763,7 +776,10 @@ impl World {
         if let Some(next) = next {
             self.light_equipped(srv, equipped, next.kind);
         }
-        tell!(self, srv, PlayerChangedItem { player, old, item: new });
+        match known {
+            true => tell!(self, srv, PlayerChangedItem { player, old, item: new }),
+            false => tell_others!(self, srv, PlayerChangedItem { player, old, item: new }),
+        }
         // WhiteCandy drops whatever its owner selects.
         if equipped != 0 && self.effect(id, effects::index::WHITE_CANDY) != 0 {
             self.server_drop_item(srv, id, equipped);
@@ -1073,10 +1089,7 @@ mod tests {
     #[test]
     fn dictionary_order_reuses_freed_slots_last_in_first_out() {
         let mut items = Items::default();
-        let item = |kind| Stored {
-            kind,
-            acquired: false,
-        };
+        let item = |kind| Stored { kind, acquired: false, reason: AddReason::Undefined };
         for serial in 1..=3 {
             items.insert(serial, item(ItemType::Coin));
         }

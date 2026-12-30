@@ -8,7 +8,7 @@ use crate::{round::RoundEvent, stats::StatId, World};
 use sl_core::Server;
 
 /// What a value belongs to.
-mod kind {
+pub(in crate::plugins) mod kind {
     pub const ROUND: u8 = 0;
     pub const DOOR: u8 = 1;
     /// A door of a lift.
@@ -44,6 +44,15 @@ mod kind {
     pub const SHIELD: u8 = 22;
     /// What else there is to know about a player. Only on request.
     pub const PERSON: u8 = 23;
+    /// A part of somebody's artificial health, by its kill code. Only on request.
+    pub const PROCESS: u8 = 24;
+    /// How long an effect of a player lasts altogether, by the player and the number of the effect. Only on request, and what is written is how long it still
+    /// lasts.
+    pub const EFFECT: u8 = 25;
+    /// What a door does to whoever stands in it while it closes, by the number of the door.
+    pub const CRUSHER: u8 = 26;
+    /// The gate of SCP-173 in 14.2.9, which opens later than the round starts, by the number of the door.
+    pub const TIMED: u8 = 27;
 }
 
 fn on(b: bool) -> f64 {
@@ -82,6 +91,12 @@ impl World {
         for i in 0..self.doors.len() {
             show(kind::DOOR, i as u32, &self.door_values(i));
         }
+        for (i, values) in self.hazards.triggers.crusher_values() {
+            show(kind::CRUSHER, i as u32, &values);
+        }
+        for &(i, after, open) in &self.doors.timed {
+            show(kind::TIMED, i as u32, &[after.into(), on(open)]);
+        }
         for (i, (lift, stop, _)) in self.lift_stops().enumerate() {
             show(kind::STOP, i as u32, &self.lift_stop_values(lift, stop));
         }
@@ -102,7 +117,8 @@ impl World {
             show(kind::LIGHT, i as u32, &self.light_values(i));
         }
         for i in 0..self.teslas.gates.len() {
-            show(kind::TESLA, i as u32, &[self.tesla_inactive(i).into()]);
+            let [trigger, idle, windup, cooldown] = self.teslas.gates[i].numbers.map(f64::from);
+            show(kind::TESLA, i as u32, &[self.tesla_inactive(i).into(), trigger, idle, windup, cooldown]);
         }
         for i in 0..self.layout.scene.window_count() {
             show(kind::WINDOW, i as u32, &[self.window_health(i).into()]);
@@ -116,8 +132,8 @@ impl World {
         let machine = [f64::from(self.knob() as u8), knob, duration, close, upgrade, open, on(self.scp914_state().0), 0.];
         show(kind::MACHINE, 0, &machine);
         show(kind::INTERCOM, 0, &[self.intercom.state.into(), self.intercom.next]);
-        // Only DecontaminationController of 14.2.9 has a TimeOffset.
-        let gas = [self.decon_status().into(), self.decon_offset().into()];
+        // Only DecontaminationController of 14.2.9 has a TimeOffset and a RoundStartTime.
+        let gas = [self.decon_status().into(), self.decon_offset().into(), self.decon_start()];
         show(kind::DECONTAMINATION, 0, if crate::V14 { &gas } else { &gas[..1] });
         for (i, exit) in self.pocket.teleports.iter().enumerate() {
             let [x, y, z] = exit.position.map(f64::from);
@@ -231,7 +247,7 @@ impl World {
         }
     }
     /// One of them as it is now.
-    pub(super) fn lab_value(&self, kind: u8, index: u32, field: u8) -> Option<f64> {
+    pub(in crate::plugins) fn lab_value(&self, srv: &Server, kind: u8, index: u32, field: u8) -> Option<f64> {
         if kind == kind::WAVE {
             return (index < 4).then(|| self.wave_values(index as usize)).and_then(|v| v.get(usize::from(field)).copied());
         }
@@ -244,6 +260,15 @@ impl World {
             let values = [x, y, z, a, b, c, f32::from(u8::from(body.sleeping)), f32::from(u8::from(body.kinematic)), body.mass(), f32::from(u8::from(body.weightless)), f32::from(body.locks)];
             return values.get(usize::from(field)).copied().map(f64::from);
         }
+        if kind == kind::PROCESS {
+            let mut all = self.hub_ids().into_iter().filter_map(|id| self.stats(id)).flat_map(|s| s.ahp_processes());
+            let mut process = *all.find(|p| p.kill_code as u32 == index)?;
+            return process.number(field).map(|n| f64::from(*n));
+        }
+        if kind == kind::EFFECT {
+            let effects = self.get::<crate::state::PlayerEffectsController>(index, 2)?;
+            return Some(effects.duration(field.into()).into());
+        }
         if kind == kind::HAZARD {
             return self.hazard_values(index)?.get(usize::from(field)).copied().map(f64::from);
         }
@@ -254,9 +279,10 @@ impl World {
             let stats = self.stats(index)?;
             let (left, total) = self.scp096_rage(index);
             let (form, changing) = self.fox_form(index);
+            let voice = &self.sessions.get(&index)?.voice;
             let values = [
                 stats.max(StatId::Ahp),
-                f32::from(u8::from(self.sessions.get(&index)?.voice.global)),
+                f32::from(u8::from(voice.global)),
                 stats.cur(StatId::Vigor),
                 stats.cur(StatId::Essence),
                 stats.max(StatId::Essence),
@@ -266,6 +292,9 @@ impl World {
                 changing,
                 self.scan_filters(index).into(),
                 f32::from(u8::from(self.motor_capsule(index).is_some_and(|(_, _, grounded, _)| grounded))),
+                voice.last_channel().into(),
+                f32::from(u8::from(voice.sending(srv.local_time()))),
+                self.sessions.get(&index)?.aspect,
             ];
             return values.get(usize::from(field)).copied().map(f64::from);
         }
@@ -281,7 +310,7 @@ impl World {
         found
     }
     /// Takes over what a plugin wrote.
-    pub(super) fn set_lab_value(&mut self, srv: &mut Server, kind: u8, index: u32, field: u8, value: f64) -> Option<()> {
+    pub(in crate::plugins) fn set_lab_value(&mut self, srv: &mut Server, kind: u8, index: u32, field: u8, value: f64) -> Option<()> {
         if !value.is_finite() {
             return None;
         }
@@ -315,6 +344,14 @@ impl World {
                 }
             },
             kind::DOOR => self.set_door_value(i, field, value),
+            kind::CRUSHER => return self.hazards.triggers.set_crusher_value(i, field, value),
+            kind::TIMED => {
+                let gate = self.doors.timed.iter_mut().find(|t| t.0 == i)?;
+                match field {
+                    0 => gate.1 = value as f32,
+                    _ => gate.2 = yes,
+                }
+            }
             kind::STOP => {
                 let (lift, stop, _) = self.lift_stops().nth(i)?;
                 self.set_lift_stop_value(lift, stop, field, value);
@@ -323,7 +360,8 @@ impl World {
             kind::GENERATOR if i < self.generator_count() => self.set_generator_value(srv, i, field, value),
             kind::CHAMBER => self.set_chamber_value(srv, i >> 8, i & 0xff, field, value),
             kind::LIGHT if i < self.light_count() => self.set_light_value(i, field, value),
-            kind::TESLA if i < self.teslas.gates.len() => self.set_tesla_inactive(i, value as f32),
+            kind::TESLA if i < self.teslas.gates.len() && field == 0 => self.set_tesla_inactive(i, value as f32),
+            kind::TESLA => *self.teslas.gates.get_mut(i)?.numbers.get_mut(usize::from(field) - 1)? = (value as f32).clamp(0., 1e4),
             kind::WINDOW if i < self.layout.scene.window_count() => {
                 let damage = self.window_health(i) - value as f32;
                 self.damage_window(srv, i, damage, None);
@@ -338,6 +376,7 @@ impl World {
                 _ => self.intercom.next = value,
             },
             kind::DECONTAMINATION if crate::V14 && field == 1 => self.offset_decon(value as f32),
+            kind::DECONTAMINATION if crate::V14 && field == 2 => self.start_decon(value),
             kind::DECONTAMINATION => self.override_decon(srv, value as u8),
             kind::SERVER => return self.set_server_value(field, value),
             kind::EXIT if field == 3 => self.set_teleport(i, yes),
@@ -360,9 +399,17 @@ impl World {
                     _ => return None,
                 };
             }
+            kind::PROCESS => {
+                let whose = self.hub_ids().into_iter().find(|&id| self.stats(id).is_some_and(|s| s.has_ahp_process(index as i32)))?;
+                *self.stats_mut(whose).ahp_process_mut(index as i32)?.number(field)? = value as f32;
+            }
             kind::SHIELD => {
                 self.hume_numbers(index)?;
                 *self.stats_mut(index).hume_tuned.get_mut(usize::from(field))? = Some(value as f32);
+            }
+            kind::EFFECT => {
+                self.get::<crate::state::PlayerEffectsController>(index, 2)?;
+                self.edit::<crate::state::PlayerEffectsController>(index, 2, 0).set_time_left(field.into(), (value as f32).max(0.));
             }
             kind::STATION => match field {
                 0 => self.change_station(srv, index, Some(value as u8), None),
