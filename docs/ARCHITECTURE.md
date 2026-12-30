@@ -20,6 +20,22 @@ from values extracted from the game's assets (see [`data/README.md`](../data/REA
 | `sl-plugins` | Loads plugin libraries and runs their handlers | `LabApi.Loader` |
 | `sl-dotnet` | VeloxSL: starts the .NET runtime of the dedicated server, for plugins made for LabAPI | `UnityPlayer` |
 
+## Two versions of the game
+
+There is one source for both servers. The feature `v14` of the crates makes the one for SCP:SL 14.2.9, and without it, it is the one for 15.0:
+
+- **Code.** `crate::V14` is a constant, so `if crate::V14 { … }` costs nothing and both sides are always compiled. `#[cfg]` is only used where a type or a
+  whole file is missing in one version.
+- **Data.** `data` is from 15.0 and `data/14.2.9` from 14.2.9, both made with [`tools/asset-dump`](../tools/asset-dump).
+- **Tests** run for both. Where the numbers differ, they say `by_version(<14.2.9>, <15.0>)`, and what 14.2.9 does not have is ignored there.
+- **Plugins for LabAPI.** `dotnet/build.sh` makes one bridge for each version, against the DLLs of that version. In C# the difference is `#if V14`.
+- **The launcher** looks for `SCPSL_Data/Managed/Northwood.SCPSL.dll`, which only 15.0 has, and starts `sl-server` or `sl-server-14.2.9`.
+
+```sh
+cargo test -p sl-game                      # 15.0
+cargo test -p sl-game --features v14       # 14.2.9
+```
+
 ## Plugins
 
 The plugin API is called Patina, and [`PLUGINS.md`](PLUGINS.md) is the guide for authors. This is how it

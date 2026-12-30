@@ -11,17 +11,17 @@ OUT=$(realpath "$3")
 TEMP=$(mktemp -d)
 python3 "$HERE/third_party.py" "$TEMP/THIRD-PARTY.txt"
 one() {
-    # <package> <folder of its programs> <name of the server> <name of the launcher>
+    # <package> <folder of its programs> <what their names end with>
     local folder=$TEMP/$1
     mkdir "$folder"
-    cp "$PROGRAMS/$2/$3" "$PROGRAMS/$2/$4" "$ROOT/LICENSE" "$TEMP/THIRD-PARTY.txt" "$folder/"
-    sed "s/@VERSION@/$VERSION/g; s/@SERVER@/$3/g; s/@LAUNCHER@/$4/g" "$HERE/INSTALL.txt" > "$folder/INSTALL.txt"
+    cp "$PROGRAMS/$2/overseer$3" "$PROGRAMS/$2/sl-server$3" "$PROGRAMS/$2/sl-server-14.2.9$3" "$ROOT/LICENSE" "$TEMP/THIRD-PARTY.txt" "$folder/"
+    sed "s/@VERSION@/$VERSION/g; s/@EXE@/$3/g" "$HERE/INSTALL.txt" > "$folder/INSTALL.txt"
 }
 for level in x86-64-v3 x86-64; do
     [ $level = x86-64 ] && more=-older-processors || more=
-    one "VeloxSL-$VERSION-linux$more" linux-$level sl-server overseer
+    one "VeloxSL-$VERSION-linux$more" linux-$level ""
     tar -C "$TEMP" --owner=0 --group=0 -czf "$OUT/VeloxSL-$VERSION-linux$more.tar.gz" "VeloxSL-$VERSION-linux$more"
-    one "VeloxSL-$VERSION-windows$more" windows-$level sl-server.exe overseer.exe
+    one "VeloxSL-$VERSION-windows$more" windows-$level .exe
     sed -i 's/$/\r/' "$TEMP/VeloxSL-$VERSION-windows$more"/*.txt
     rm -f "$OUT/VeloxSL-$VERSION-windows$more.zip"
     (cd "$TEMP" && zip -q9r "$OUT/VeloxSL-$VERSION-windows$more.zip" "VeloxSL-$VERSION-windows$more")

@@ -2,15 +2,15 @@
 
 <p align="left">
   <a href="https://github.com/Lurakaz/VeloxSL/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/Lurakaz/VeloxSL?label=download&color=7c3aed&style=for-the-badge"></a>
-  <img alt="Game" src="https://img.shields.io/badge/SCP%3A%20Secret%20Laboratory-15.0%20beta-ef4444?style=for-the-badge">
+  <img alt="Game" src="https://img.shields.io/badge/SCP%3A%20Secret%20Laboratory-14.2.9%20%7C%2015.0%20beta-ef4444?style=for-the-badge">
   <img alt="Runs on" src="https://img.shields.io/badge/runs%20on-Windows%20%7C%20Linux-0ea5e9?style=for-the-badge">
   <a href="docs/LABAPI.md"><img alt="Plugins" src="https://img.shields.io/badge/plugins-LabAPI-f59e0b?style=for-the-badge"></a>
   <a href="https://github.com/rustsl-labs/rust-sl"><img alt="Built on" src="https://img.shields.io/badge/built%20on-rust--sl%201.6.0-64748b?style=for-the-badge"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-CC%20BY--NC--SA%204.0-16a34a?style=for-the-badge"></a>
 </p>
 
-**VeloxSL is a dedicated server for SCP: Secret Laboratory, rebuilt to be fast.** It takes the place of the official server's program,
-speaks the same language as the game, and runs the plugins you already have: those made for LabAPI.
+**VeloxSL is a dedicated server for SCP: Secret Laboratory, rebuilt to be fast,** for **14.2.9** and for the **15.0 public beta**. It takes the
+place of the official server's program, speaks the same language as the game, and runs the plugins you already have: those made for LabAPI.
 
 > ✅ **Measured against rust-sl 1.6.0, the server it is built on,** with 100 players connected over the network: VeloxSL needs **11.5% of one
 > processor core instead of 29%**. Others see you move **after 18 milliseconds instead of 24** in the worst of a hundred cases. When
@@ -19,13 +19,13 @@ speaks the same language as the game, and runs the plugins you already have: tho
 > 🧩 **Plugins made for LabAPI run on it as they are,** also CedMod, and also those that change the game's code. rust-sl cannot load them.
 > [Which ones work, and what they cost](docs/LABAPI.md)
 
-> 🧪 **All numbers here are from test runs with simulated players as of 12/29/2026**, not from a real server with real players.
+> 🧪 **All numbers here are from test runs with simulated players as of 12/30/2026**, not from a real server with real players.
 >
 > **VeloxSL is vibecoded:** what is new in it was written with AI (Claude).
 
 **It is built on [rust-sl](https://github.com/rustsl-labs/rust-sl) by [TryPr0x](https://trypr0x.lol).** The rules of the game, the maps, the
 items and the protocol are rust-sl's work. VeloxSL replaces the machinery underneath: how players move through the map, how the server works out who
-sees whom, how it talks to the network, and how the program is compiled. It adds the plugins, and fixes exploits and bugs.
+sees whom, how it talks to the network, and how the program is compiled. It adds the plugins and the server for 14.2.9, and fixes exploits and bugs.
 
 <p align="center">
   <img alt="Three charts, rust-sl and VeloxSL: the work for the server and the delay until others see you move, both with 1 to 200 players, and the longest stop while players respawn" src="docs/results.png" width="860"><br>
@@ -34,12 +34,15 @@ sees whom, how it talks to the network, and how the program is compiled. It adds
 
 ## Before you use it
 
-- **Nobody has played on it with the real game yet.** It sends what rust-sl sends, which was checked message by message, but that is not the same.
-- **Plugins for EXILED do not run on it.** Those for LabAPI do, if they are made for SCP:SL 15.0.
+- **Nobody has played on it with the real game yet.** For 15.0 it sends what rust-sl sends, which was checked message by message. For 14.2.9 the game's own
+  code has read everything it sends. Neither is the same as playing.
+- **The server for 14.2.9 is the newer of the two.** rust-sl has none for that version, so there was nothing to compare it with.
+  [How it was checked](docs/CHANGES.md#the-server-for-1429)
+- **Plugins for EXILED do not run on it.** Those for LabAPI do, if they are made for the version of your server.
 - **Plugins were tried with a .NET runtime built from Unity's public source,** because the one that comes with the game's server was not at hand.
 - **It can be in the public server list if Northwood agrees.** You ask for that [the same way as with rust-sl](https://github.com/rustsl-labs/rust-sl#public-server-list).
   Nobody has tried it with VeloxSL. Until then, players join with *Direct Connect*.
-- **Only for SCP:SL 15.0** (public beta).
+- **Only for SCP:SL 14.2.9 and 15.0** (public beta).
 - **For non-commercial use only**, like rust-sl.
 
 ## Results
@@ -77,6 +80,9 @@ for longer than 25. VeloxSL's longest frame takes 18 milliseconds, where 17 are 
 | 50 | 6.5 | 12.0 | 29.5 |
 | 100 | 11.5 | 15.2 | 40.0 |
 
+**The server for 14.2.9** needs about as much as the one for 15.0: 14.1 and 12.7% of a core with 100 players, 24.0 and 24.4% with 200, measured in
+turns. It takes 40 MB less memory. rust-sl has none for that version, so there is nothing else to compare it with.
+
 **What does not get better:** both start in 0.2 seconds, and VeloxSL takes about 30 MB more memory (248 instead of 221 MB with 100 players), because
 it prepares the whole map at the start.
 
@@ -87,9 +93,9 @@ at least 1.7 times as much. The clients ran on the same machine, so there was no
 
 ## Install
 
-1. **Get the dedicated server** from Steam (*SCP: Secret Laboratory Dedicated Server*, public beta branch for 15.0). VeloxSL needs its
+1. **Get the dedicated server** from Steam (*SCP: Secret Laboratory Dedicated Server*, for 15.0 its public beta branch). VeloxSL needs its
    configuration files, and its .NET files if you have plugins for LabAPI.
-2. **Download the package for your system** from [Releases](https://github.com/Lurakaz/VeloxSL/releases/latest) and copy the two programs in it into the folder of the dedicated server:
+2. **Download the package for your system** from [Releases](https://github.com/Lurakaz/VeloxSL/releases/latest) and copy the three programs in it into the folder of the dedicated server:
 
    | Your server | Package |
    |---|---|
@@ -98,22 +104,22 @@ at least 1.7 times as much. The clients ran on the same machine, so there was no
    | A processor without AVX2 (Intel before 2013, AMD before 2015) | the same with `-older-processors` |
 
    If you take the wrong one, it says so when it starts. Linux needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12).
-3. **Start `overseer`** in that folder and give it the port, usually `7777`. It starts the server, shows its console, and starts it again if it
-   crashes. On Linux: `./overseer 7777`.
+3. **Start `overseer`** in that folder and give it the port, usually `7777`. It sees which version of the game the folder has, starts the server
+   for it, shows its console, and starts it again if it crashes. On Linux: `./overseer 7777`.
 
 It uses the configuration and the plugins of the official server, in the same place (`%AppData%\SCP Secret Laboratory` on Windows,
 `~/.config/SCP Secret Laboratory` on Linux). To go back, start LocalAdmin as before. Nothing of the official server is changed.
 
-`sl-server -port7777` starts the server without the launcher. Its other arguments are those of rust-sl:
-[quick start](https://github.com/rustsl-labs/rust-sl#quick-start).
+`sl-server -port7777` starts the server without the launcher, and `sl-server-14.2.9 -port7777` the one for that version. Their other arguments are those of
+rust-sl: [quick start](https://github.com/rustsl-labs/rust-sl#quick-start).
 
 ## Plugins
 
 | Made for | Runs |
 |---|---|
-| **LabAPI**, also with Harmony | Yes. They stay in `LabAPI/plugins`, with their settings. [Which ones were tried, and what does not work](docs/LABAPI.md) |
+| **LabAPI**, also with Harmony | Yes, those for the version of your server. They stay in `LabAPI/plugins`, with their settings. [Which ones were tried, and what does not work](docs/LABAPI.md) |
 | **CedMod** | Yes. It was tried against a stand-in for its panel. |
-| **rust-sl**, in Rust or C# | Yes, [like there](docs/PLUGINS.md) |
+| **rust-sl**, in Rust or C# | Yes, [like there](docs/PLUGINS.md), on both versions |
 | **EXILED** | No |
 
 If there is no plugin for LabAPI, .NET is not even started, and the server is as fast and as small as in the tables above.
@@ -133,9 +139,9 @@ Everything in detail: **[docs/CHANGES.md](docs/CHANGES.md)**.
 
 ## Exploits and bugs
 
-VeloxSL was attacked for days with garbage, with sensible messages at the wrong time, and with far too many of both. Somebody with a changed game could
-stop rust-sl, double items, or keep others from picking something up. That is fixed, and so are some things that rust-sl does differently from the
-official server. [The list](docs/CHANGES.md#exploits)
+VeloxSL was tested with garbage, with sensible messages at the wrong time, and with far too many of both. Somebody with a changed game could stop
+rust-sl, double items, or keep others from picking something up. That is fixed, and so are some things that rust-sl does differently from the official
+server. [The list](docs/CHANGES.md#exploits)
 
 ## Is it still the same game?
 
@@ -143,6 +149,11 @@ Yes, and that was checked, not assumed. The same 23 rounds were played on rust-s
 doors, with dummies who shoot, and with clients who send garbage. Every message to every client and the place of every object were the same, bit by
 bit, in all 18,700 frames, once rust-sl had the same six bugs fixed. How that works, and where the last digit can still differ:
 [docs/CHANGES.md](docs/CHANGES.md#why-the-game-stays-the-same).
+
+For 14.2.9 there is no such server to compare with. Its maps, items and roles come from the files of that version, and the rules from its code: every
+class of the two versions was compared, and where they differ, the server does what 14.2.9 does. Its map was held against real servers, which had measured
+one in 427 test runs of [another tool](https://github.com/Lurakaz/scpsl-auto-tune): the same doors, windows and lifts, the same places to stand, and as
+many items.
 
 ## Questions
 
@@ -168,11 +179,14 @@ Needs Rust 1.98 or newer and clang. (Rust 1.97 works as well with `--ignore-rust
 is a little slower than the packages:
 
 ```sh
-cargo build --release -p sl-server -p sl-overseer
+cargo build --release -p sl-server -p sl-overseer          # 15.0
+cargo build --release -p sl-server --features v14          # 14.2.9
 ```
 
+Both servers are called `sl-server` then. The launcher looks for the second one as `sl-server-14.2.9`.
+
 [`tools/release`](tools/release) has the way the packages were made, and [`dotnet/build.sh`](dotnet/build.sh) makes the two .NET files for LabAPI's plugins,
-which are in the repository as well. rust-sl's documents still hold: [architecture](docs/ARCHITECTURE.md), [what is implemented](docs/STATUS.md),
+which are in the repository as well, for both versions. rust-sl's documents still hold: [architecture](docs/ARCHITECTURE.md), [what is implemented](docs/STATUS.md),
 [movement](docs/FPC.md), [plugins](docs/PLUGINS.md).
 
 ## Credits

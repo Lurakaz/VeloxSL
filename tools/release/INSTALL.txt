@@ -1,17 +1,19 @@
 VeloxSL @VERSION@
-A dedicated server for SCP: Secret Laboratory 15.0 (public beta), built on rust-sl 1.6.0 by TryPr0x.
+A dedicated server for SCP: Secret Laboratory 15.0 (public beta) and 14.2.9, built on rust-sl 1.6.0 by TryPr0x.
 
 INSTALL
-1. Get the dedicated server from Steam (SCP: Secret Laboratory Dedicated Server, public beta branch).
-2. Copy @SERVER@ and @LAUNCHER@ into its folder.
-3. Start @LAUNCHER@ there and give it the port, usually 7777.
+1. Get the dedicated server from Steam (SCP: Secret Laboratory Dedicated Server; the public beta branch for 15.0).
+2. Copy overseer@EXE@, sl-server@EXE@ and sl-server-14.2.9@EXE@ into its folder.
+3. Start overseer@EXE@ there and give it the port, usually 7777.
 
+overseer@EXE@ starts the server for the version it finds in the folder: sl-server@EXE@ for 15.0, sl-server-14.2.9@EXE@ for 14.2.9.
 It uses the configuration the official server has for that port. To go back, start LocalAdmin as before:
 nothing of the official server is changed.
 
 GOOD TO KNOW
 - Plugins for LabAPI run on it as they are, also CedMod. They stay where they are: LabAPI/plugins/<port> or LabAPI/plugins/global,
-  next to the configuration. The first start with plugins takes some seconds longer. Plugins for EXILED do not run on it.
+  next to the configuration. They have to be made for the version of the server, as on the official one. The first start with plugins
+  takes some seconds longer. Plugins for EXILED do not run on it.
 - Players join with Direct Connect, unless Northwood has the server in the public list.
 - For non-commercial use only. The license is in LICENSE, and those of the libraries in it are in THIRD-PARTY.txt.
 - Not made by or affiliated with Northwood Studios or rust-sl.

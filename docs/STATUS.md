@@ -4,6 +4,10 @@ Every subsystem below is implemented and reviewed against the decompiled C#, the
 assets and the automated test suite. Known differences from the original are in the
 [README of rust-sl](https://github.com/rustsl-labs/rust-sl#known-limitations).
 
+This is the server for 15.0. The one for 14.2.9 has the same subsystems without what is
+only in 15.0, with the numbers and rules of 14.2.9:
+[what is different](CHANGES.md#the-server-for-1429).
+
 ## Networking
 
 **LiteNetLib transport.** Six channels, MTU 1024, timings from the `Loader` prefab,

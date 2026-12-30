@@ -1,11 +1,12 @@
 # What VeloxSL changes
 
 VeloxSL 1.0.0 is [rust-sl 1.6.0](https://github.com/rustsl-labs/rust-sl) (commit `21f20d2`) by TryPr0x with the parts below
-rebuilt or added. The rules of the game, the data, the protocol, the console, the configuration and the plugin API Patina are rust-sl's. The history of
+rebuilt or added, and a second server for SCP:SL 14.2.9. The rules of the game, the data, the protocol, the console, the configuration and the plugin API Patina are rust-sl's. The history of
 this repository has rust-sl 1.4.2 and 1.6.0 as they were, so `git diff` against them shows every change.
 
 - [Rebuilt to be fast](#rebuilt-to-be-fast)
 - [Plugins made for LabAPI](#plugins-made-for-labapi)
+- [The server for 14.2.9](#the-server-for-1429)
 - [Exploits](#exploits)
 - [Bugs](#bugs)
 - [Why the game stays the same](#why-the-game-stays-the-same)
@@ -34,9 +35,37 @@ this repository has rust-sl 1.4.2 and 1.6.0 as they were, so `git diff` against 
 New, and in no way part of rust-sl: [LABAPI.md](LABAPI.md) says what works and how. The Rust side is `crates/sl-dotnet` and
 `crates/sl-game/src/plugins/lab`, the .NET side is `dotnet`. Without such a plugin none of it is loaded.
 
+## The server for 14.2.9
+
+rust-sl is for 15.0. `sl-server-14.2.9` is made from the same source with the feature `v14` (`cargo build --release -p sl-server --features v14`), so
+everything on this page holds for both. What takes the place of 15.0's in it:
+
+| | |
+|---|---|
+| **The map and all things in it** | `data/14.2.9`, extracted from the dedicated server of that version with the scripts in [`tools/asset-dump`](../tools/asset-dump): rooms, doors, elevators, items, roles, animations and hit boxes. |
+| **The rules** | Every class of the two versions was compared. Where they differ, the server does what 14.2.9 does: damage, speeds, abilities of the SCPs, weapons, effects, SCP-914, waves and influence, the warhead, decontamination, when a round ends and who has won. The helicopter lands on the surface, and the van of the Chaos Insurgency runs over whoever is in its way. |
+| **The messages** | What the game of that version sends and understands, and how players are kicked and get into the next round: they leave and come back, unless `enable_fast_round_restart` is on. |
+| **What is only in 15.0** | Is not there: SCP-953, the car, landline phones, outlines, essence and the rest. |
+| **Plugins** | A second [`dotnet/Bridge`](../dotnet/Bridge) for the game's files of 14.2.9 and its LabAPI 1.1.7. |
+
+**How it was checked:**
+
+- **Its map against real servers.** The benchmark of [SCPSL Auto-Tune](https://github.com/Lurakaz/scpsl-auto-tune) runs on a server for 14.2.9 with a
+  fixed map seed, and measures the map before it begins. The results of 427 runs on the computers of its users were at hand. The same plugin on VeloxSL
+  finds the same map: 147 doors that can break, 37 windows, 11 lifts, all 5,155 places to stand in the two parts it uses (the room of the Micro H.I.D. and the
+  surface), and 145 points on the floors, each within a centimetre. As many items lie around, too: 305 on average, there and here.
+- **Its messages with the game's own code.** All kinds of messages the server sends in the tests were read by the code of 14.2.9, and nothing was missing or
+  left over. What clients send was compared the same way.
+- **The tests** run for both versions, with the numbers of each. The 21 rounds of garbage and of sensible messages at the wrong time did not bring it down.
+- **Simulated players** of that version walked through its map, also with plugins, and went through whole rounds with waves, decontamination and the warhead,
+  while others kept leaving and joining. A restart ended each of them. Nobody has played on it with the real game yet.
+
+**What it does like 15.0 on purpose:** everything under [Exploits](#exploits), text of an admin can be as long as there, and hidden badges are only shown to
+those who may see them.
+
 ## Exploits
 
-VeloxSL was attacked for days: by clients that send garbage, sensible messages at the wrong time and too many of both, and by plugins that call
+VeloxSL was tested with clients that send garbage, sensible messages at the wrong time and too many of both, and with plugins that call
 everything with everything. What came out of that is fixed, and has a test:
 
 | Somebody with a changed game could | Now |
@@ -62,10 +91,12 @@ These came up while VeloxSL was compared with the code of the official server fo
 |---|---|
 | **Effects** | Bleeding, hemorrhage, asphyxiation, barbed wire and decontamination hurt nobody if an admin gives them. Exhaustion takes no stamina at first, and anomalous regeneration does not fill the shield. |
 | **Phones** | Players do not learn that one rings. |
+| **Radios** | Only who carries one hears it, not those who stand next to a radio in somebody's hand or on the floor. One on the floor never runs out. |
 | **Jailbirds** | One that lies on the floor is sent in a way the game cannot read. |
 | **Roles** | Admins can make flamingos outside of Christmas, when the game has none. Whoever gets a role of the MTF from an admin belongs to the first unit instead of the latest. |
 | **Joining** | If many join at the same moment, more get in than there are places. |
 | **Hints** | Those that the game itself translates do not appear. |
+| **Sleep** | An empty server only sleeps if nobody has joined since it started or since the last round began. The official one does as soon as the last player has left. |
 | **Reloading** | What the games of the players know of the settings, like the reasons for bans in the panel, stays as it was after `reload config`. |
 | **C.A.S.S.I.E.** | A long text with many glitches gets larger than a message may be. |
 | **Console** | Messages of PhysX go past the log, with paths from the computer it was built on. |
@@ -87,8 +118,8 @@ apart, or with another contact. In 48 of those the player stands exactly on an e
 hundredths of a millimeter to the side. That leaves 3. For comparison: rust-sl ends up more than a centimeter from the original server in 0.05% of the
 steps, which is about 165 of as many.
 
-**The tests.** All 803 tests of rust-sl and of the new parts pass on Linux, and 800 on Windows (under Wine, without the three
-examples of the documentation).
+**The tests.** All tests of rust-sl and of the new parts pass on Linux: 807 for 15.0, and 767 for 14.2.9, which does not have everything the others
+are about. For Windows 800 of them ran under Wine, before 14.2.9 was added. Since then both servers were tried there with simulated players.
 
 ## What is different after all
 

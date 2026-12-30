@@ -22,8 +22,8 @@ they are: no other version of a plugin, nothing to compile.
 Without a LabAPI plugin nothing of this starts, and the server is as fast as without it. Plugins of rust-sl ([PLUGINS.md](PLUGINS.md)) and of LabAPI can run
 at the same time.
 
-**Is the plugin for 15.0?** Many are still made for 14.2. The game has moved some of its classes since then, so these do not load on the official 15.0 server
-either. Their authors have to publish a version for 15.0.
+**Is the plugin for your version of the game?** 15.0 has moved some of the game's classes, so most plugins made for 14.2 do not load on a server for 15.0, and
+the other way round. That is the same on the official server. Many are still only out for 14.2: those are for the server for 14.2.9.
 
 ## Which plugins work
 
@@ -38,18 +38,26 @@ compiled for 15.0, with the names changed that the game has changed.
 
 FeatherLab switches most of its parts off, because the code they speed up does not run here. Its console notes say which.
 
+**On the server for 14.2.9** these were tried, compiled from their source for that version: **CedMod** 3.4.33, **FeatherLab** 1.2.0, **RueI**,
+**HintServiceMeow** 5.5.0, **UncomplicatedCustomItems** 4.1.0, **UncomplicatedCustomRoles** 9.7.1, **ProjectMER** 2025.11.2.1 and **AutoEvent** 10.3.0. All of them
+start and run, also together and with players. The table above is from 15.0. Both servers do the same for plugins, so there is no known reason why the others
+should not run in their versions for 14.2, but nobody has tried them there, and that includes Tribunal.
+
 CedMod was tried against a stand-in for its panel, because the test machine cannot reach the real one: joining, bans, mutes, groups with badges, commands
-from the panel, reports, voices, and its checks for doors and pickups.
+from the panel, reports, voices, and its checks for doors and pickups. On 14.2.9 that was joining, bans, kicks, mutes, groups with badges and commands,
+through whole rounds in which players left and came back.
 
 ## What works
 
-- **Events.** LabAPI has 417. Almost all of them come when they come in the game, and plugins can change or stop what they are about.
+- **Events.** LabAPI has 417 for 15.0 and 377 for 14.2.9. Almost all of them come when they come in the game, and plugins can change or stop what they are about.
 - **Players, items, doors, rooms and everything else.** What a plugin reads is what the server knows at that moment, and what it changes happens on the
   server. That includes the numbers custom items are made of: damage, range, magazines, armor, how long a grenade burns, how a Jailbird wears.
 - **Commands** for the console, the Remote Admin panel and players, with LabAPI's permissions.
 - **Patches with Harmony.** Popular plugins change the game's code in more than a hundred places. The server asks these patches when it gets there: who may
   do what, how much damage something does, who sees or hears whom, what is in the lists of the admin panel, what the game says over its speakers…
 - **Hints, broadcasts, voices, settings pages, toys, rays, collisions and coroutines**, and the web for plugins that need it.
+- **Errors of plugins** are in the console. The official server writes many of them to a file instead. One that comes again and again is shown once a
+  minute, with how often it came.
 
 ## What does not
 
@@ -58,6 +66,8 @@ from the panel, reports, voices, and its checks for doors and pickups.
 - **New bodies for the physics engine.** Something a plugin builds out of parts of Unity does not fall, and players walk through it. Zones that do
   something with whoever walks into them work, and toys and pickups are as solid as ever.
 - **Doors, lockers, generators and workstations that a plugin adds to the map** can be seen, but not used. Those of the map can be changed in any way.
+- **Items behind doors nobody has opened yet,** as in the armories, are not in LabAPI's lists before the door opens. On the official server they are, although
+  no player gets them earlier there either.
 - **Most numbers of SCPs' abilities** that a plugin writes into the game's own classes. The console says so when one tries. What LabAPI has for them works.
 - **Asset bundles**, pictures and animations. No client sees those of a server.
 
